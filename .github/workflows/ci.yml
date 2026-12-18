@@ -24,3 +24,89 @@ jobs:
       - run: npm run test:cov
 
       - run: npm run build
+
+  # Gate de dependencias (Fase 2, secao 4.9): falha somente em
+  # vulnerabilidade alta ou critica. Severidades menores aparecem no
+  # relatorio do job sem travar o merge; a politica e esta, registrada
+  # aqui e em docs/ambientes.md.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - run: npm audit --audit-level=high
+
+  # Gate de segredos (Fase 2, secao 4.8/4.9): nenhum segredo pode viver
+  # no repositorio nem no historico. Placeholders ficticios conhecidos
+  # (senhas de exemplo e do seed de staging) sao permitidos por regex
+  # em .gitleaks.toml - qualquer outro achado trava o PR.
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Gate de migrations + seed (Fase 2, secoes 2.2 e 4.9): prova a cada
+  # PR que o banco de staging nasce so do repositorio - cadeia completa
+  # de migrations do zero num Postgres descartavel, seed de staging
+  # aplicado duas vezes (idempotencia) e numeros centrais conferidos.
+  # Fecha com um smoke test do app respondendo contra esse banco.
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: wefinance_ci
+          POSTGRES_PASSWORD: wefinance_ci
+          POSTGRES_DB: wefinance_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wefinance_ci -d wefinance_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://wefinance_ci:wefinance_ci@localhost:5432/wefinance_ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - run: npm ci
+
+      - name: Cadeia de migrations do zero + seed de staging (2x) + numeros
+        run: node scripts/verificar-migrations.mjs
+
+      - name: Build do app
+        run: npm run build
+
+      - name: Smoke test - app responde contra o banco semeado
+        env:
+          NEXTAUTH_SECRET: ci-apenas-nao-e-segredo-real
+          NEXTAUTH_URL: http://localhost:3000
+        run: |
+          npm run start > /tmp/app.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf -o /tmp/login.html http://localhost:3000/login; then break; fi
+            sleep 2
+          done
+          grep -qi "We Finance" /tmp/login.html
+          codigo=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/api/dashboard)
+          echo "GET /api/dashboard sem sessao -> $codigo"
+          test "$codigo" = "401" -o "$codigo" = "307" -o "$codigo" = "302"
+          echo "Smoke test verde: login carrega e rota de dados exige sessao."
