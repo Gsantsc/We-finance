@@ -589,3 +589,22 @@ nossas-financas/
 
 **Stack:** Next.js 15 + React 18, NextAuth (login local), SQLite embutido do
 Node 22 (sem dependências nativas), Tailwind CSS. Tudo offline-first.
+
+---
+
+## Ambientes: staging × produção (Fase 2 · Versão 2.0.0)
+
+A operação roda em dois ambientes separados — staging para testar sem
+risco (banco próprio, dados 100% fictícios) e produção intocada até a
+promoção aprovada. O desenho completo, as variáveis por ambiente e o
+ritual de promoção estão em [`docs/ambientes.md`](docs/ambientes.md);
+o `vercel.json` versionado fixa framework e comandos de build.
+
+- **Seed de staging:** `ALLOW_STAGING_SEED=1 npm run seed:staging`
+  carrega os dados fictícios de `supabase/seed/staging_seed.sql`
+  (idempotente; o runner recusa a URL de produção).
+- **Gate de migrations/seed:** `npm run verificar:migrations` prova,
+  num banco descartável, que a cadeia de migrations sobe do zero e o
+  seed reaplica sem duplicar — o mesmo gate roda no CI a cada PR,
+  junto da auditoria de dependências (falha só em severidade
+  alta/crítica) e do gate de segredos.
