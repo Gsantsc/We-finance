@@ -24,4 +24,10 @@ describe("@smoke middleware matcher", () => {
       expect.arrayContaining(["/gerar-extrato/:path*", "/api/extrato/:path*"])
     );
   });
+
+  it("protege cartoes e estornos (2.1.0: estavam fora do matcher)", () => {
+    expect(config.matcher).toEqual(
+      expect.arrayContaining(["/api/cartoes/:path*", "/api/estornos/:path*"])
+    );
+  });
 });
