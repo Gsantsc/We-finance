@@ -1,10 +1,12 @@
 import { NextRequest } from "next/server";
-import { handle, readJson, requireHousehold, ApiError } from "@/lib/api";
+import { handle, readJson, requireHousehold, validate, ApiError } from "@/lib/api";
+import { pixKeySchema } from "@/lib/schemas";
 import {
   getHousehold,
   listHouseholdMembers,
   regenerateInviteCode,
   countHouseholdMembers,
+  updateHouseholdPixKey,
 } from "@/lib/repo";
 
 const MAX_MEMBROS = 2;
@@ -23,6 +25,7 @@ export async function GET() {
       id: casa.id,
       name: casa.name,
       inviteCode: casa.inviteCode,
+      pixKey: casa.pixKey ?? null,
       membros,
       vagas: Math.max(0, MAX_MEMBROS - membros.length),
     };
@@ -34,8 +37,16 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   return handle(async () => {
     const { householdId } = await requireHousehold();
-    const body = (await readJson(req)) as { acao?: string };
-    if (body?.acao !== "regenerar") {
+    const raw = (await readJson(req)) as { acao?: string };
+    // Chave Pix da casa: entra na mensagem de acerto quando a pessoa
+    // marca "incluir Pix". Nao e' credencial de acesso, so dado de
+    // recebimento - membros podem ver e trocar.
+    if (raw?.acao === "pix") {
+      const body = validate(pixKeySchema, raw);
+      const casa = await updateHouseholdPixKey(householdId, body.pixKey ?? null);
+      return { pixKey: casa.pixKey ?? null };
+    }
+    if (raw?.acao !== "regenerar") {
       throw new ApiError("Ação desconhecida.", 400);
     }
     const inviteCode = await regenerateInviteCode(householdId);

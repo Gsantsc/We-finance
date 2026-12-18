@@ -10,6 +10,8 @@ import { formatDateBR, nomesMeses, rotuloMesCurto } from "@/lib/formato";
 import {
   addMonthKey,
   dataDeHojeSP,
+  installmentPlanCents,
+  lerValorBR,
   mesDeHojeSP,
   modoPadraoDaCategoria,
   resumirParcelamento,
@@ -18,18 +20,24 @@ import {
 import { SkeletonLinha } from "@/components/Skeleton";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
 import Money from "@/components/Money";
+import DivisaoForm, { payloadDivisao, type ParticipanteForm } from "@/components/DivisaoForm";
 
 type Category = { id: string; name: string; icon: string };
 type Account = { id: string; name: string; entity?: { id: string; name: string } | null };
+type Divisao = { id: string; pessoa: string; parte: number; status: string };
 type Transaction = {
   id: string;
   description: string;
   amount: number;
   date: string;
+  type?: string;
+  transferGroupId?: string | null;
+  transferDirection?: string | null;
   account: Account;
   category?: Category | null;
   installmentNumber?: number | null;
   installmentTotal?: number | null;
+  divisoes?: Divisao[];
 };
 
 const formInicial = () => ({
@@ -66,6 +74,8 @@ function TransacoesLista() {
   const [toqueiNoModo, setToqueiNoModo] = useState(false);
   const [apagandoId, setApagandoId] = useState<string | null>(null);
   const [form, setForm] = useState(formInicial);
+  const [dividir, setDividir] = useState(false);
+  const [participantes, setParticipantes] = useState<ParticipanteForm[]>([]);
 
   // A tela abre no MES ATUAL, nao no historico inteiro. Uma lista corrida de
   // todos os lancamentos nao responde "o que aconteceu neste mes" - que e' a
@@ -132,7 +142,12 @@ function TransacoesLista() {
   async function apagar(t: Transaction) {
     setApagandoId(t.id);
     try {
-      await deleteJson(`/api/contas-a-pagar/lancamento?id=${t.id}&escopo=so_esta`);
+      // Transferencia apaga os dois lados juntos (a API cuida dos saldos).
+      if (t.type === "transfer" && t.transferGroupId) {
+        await deleteJson(`/api/transferencias?groupId=${t.transferGroupId}`);
+      } else {
+        await deleteJson(`/api/contas-a-pagar/lancamento?id=${t.id}&escopo=so_esta`);
+      }
       await load();
       setErro("");
     } catch (e) {
@@ -147,6 +162,8 @@ function TransacoesLista() {
     setForm(formInicial());
     setEditingId(null);
     setShowForm(false);
+    setDividir(false);
+    setParticipantes([]);
   }
 
   function startEdit(t: Transaction) {
@@ -170,11 +187,17 @@ function TransacoesLista() {
     if (enviando) return;
     setEnviando(true);
     const parcelas = Math.max(1, parseInt(form.installments || "1", 10));
+    const valor = lerValorBR(form.amount);
+    if (valor == null || valor === 0) {
+      setErro("Informe um valor válido (negativo = gasto).");
+      setEnviando(false);
+      return;
+    }
     const payload = {
       accountId: form.accountId,
       categoryId: form.categoryId || null,
       description: form.description,
-      amount: parseFloat(form.amount.replace(",", ".")),
+      amount: valor,
       date: form.date,
     };
 
@@ -188,6 +211,7 @@ function TransacoesLista() {
               ...(parcelas > 1
                 ? { installments: parcelas, installmentMode: form.installmentMode }
                 : {}),
+              divisao: payloadDivisao(dividir, participantes),
             }
       );
       resetForm();
@@ -202,13 +226,18 @@ function TransacoesLista() {
   const parcelas = Math.max(1, parseInt(form.installments || "1", 10));
   // Previa do que sera gravado - a mesma funcao que o servidor usa, para o
   // usuario ver a diferenca entre dividir o total e repetir a parcela.
-  const centavosDigitados = Math.round(
-    Math.abs(parseFloat(form.amount.replace(",", ".")) || 0) * 100
-  );
+  const centavosDigitados = Math.round(Math.abs(lerValorBR(form.amount) ?? 0) * 100);
   const previa =
     !editingId && parcelas > 1 && centavosDigitados > 0
       ? resumirParcelamento(centavosDigitados, parcelas, form.installmentMode, form.date)
       : null;
+  const parcelasCents =
+    !editingId && parcelas > 1 && centavosDigitados > 0
+      ? installmentPlanCents(centavosDigitados, parcelas, form.installmentMode)
+      : null;
+  const totalDivisaoCents = parcelasCents
+    ? parcelasCents.reduce((s, x) => s + x, 0)
+    : centavosDigitados;
 
   // Trocar para Empréstimo/Financiamento muda o modo sozinho: ali, dividir o
   // valor e' o erro que originou este bloco. Se a pessoa mexeu no modo na mao,
@@ -227,12 +256,13 @@ function TransacoesLista() {
       <NavBar />
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="font-serif text-3xl text-ink">Lançamentos</h1>
+          <h1 className="font-serif text-3xl text-ink">Extrato</h1>
           <div className="flex items-center gap-2">
-            <Link href="/regras" className="btn-ghost">Regras</Link>
-            <Link href="/importar" className="btn-ghost">Importar CSV</Link>
+            <Link href="/categorias" className="btn-ghost">Categorias</Link>
+            <Link href="/importar-extrato" className="btn-ghost">Importar extrato</Link>
+            <Link href="/novo?modo=transferir" className="btn-ghost">Transferir</Link>
             <button onClick={() => (showForm ? resetForm() : setShowForm(true))} className="btn-primary">
-              {showForm ? "Cancelar" : "Nova transação"}
+              {showForm ? "Cancelar" : "Novo lançamento"}
             </button>
           </div>
         </div>
@@ -282,7 +312,7 @@ function TransacoesLista() {
             <span className="text-honey-deep">
               Mostrando só {nomeCategoriaFiltrada ?? "a categoria escolhida"}.
             </span>
-            <Link href="/transacoes" className="link-honey">Ver todas as categorias</Link>
+            <Link href="/extrato" className="link-honey">Ver todas as categorias</Link>
           </div>
         )}
 
@@ -332,8 +362,7 @@ function TransacoesLista() {
             />
             <input
               required
-              type="number"
-              step="0.01"
+              inputMode="decimal"
               placeholder={
                 editingId || parcelas <= 1
                   ? "Valor (negativo = gasto)"
@@ -412,6 +441,18 @@ function TransacoesLista() {
                 </p>
               </div>
             )}
+            {!editingId && (
+              <div className="sm:col-span-3">
+                <DivisaoForm
+                  totalCents={totalDivisaoCents}
+                  parcelasCents={parcelasCents}
+                  ativo={dividir}
+                  setAtivo={setDividir}
+                  participantes={participantes}
+                  setParticipantes={setParticipantes}
+                />
+              </div>
+            )}
             <button type="submit" disabled={enviando} className="btn-primary sm:col-span-3 disabled:opacity-60">
               {enviando
                 ? "Salvando..."
@@ -448,30 +489,54 @@ function TransacoesLista() {
                         {t.installmentNumber}/{t.installmentTotal}
                       </span>
                     )}
+                    {t.type === "transfer" && (
+                      <span className="ml-2 chip bg-honey/15 text-honey-deep">
+                        Transferência {t.transferDirection === "saida" ? "↑ saiu" : "↓ entrou"}
+                      </span>
+                    )}
+                    {t.divisoes && t.divisoes.length > 0 && (
+                      <Link href="/dividir" className="ml-2 chip bg-pine/8 text-pine/70">
+                        Dividido com {t.divisoes.map((d) => d.pessoa).join(", ")}
+                      </Link>
+                    )}
                   </td>
                   <td className="px-4 py-2 text-sage">{t.account?.name}</td>
                   <td className="px-4 py-2 text-sage">{t.account?.entity?.name || "-"}</td>
                   <td className="px-4 py-2 text-sage">
-                    {t.category ? `${t.category.icon} ${t.category.name}` : "-"}
+                    {t.type === "transfer"
+                      ? "Transferência"
+                      : t.category
+                      ? `${t.category.icon} ${t.category.name}`
+                      : "-"}
                   </td>
                   <td
                     className={`px-4 py-2 text-right font-medium ${
-                      t.amount < 0 ? "text-clay" : "text-pine-600"
+                      t.type === "transfer"
+                        ? "text-honey-deep"
+                        : t.amount < 0
+                        ? "text-clay"
+                        : "text-pine-600"
                     }`}
                   >
                     <Money valor={t.amount} fluxo="auto" />
                   </td>
                   <td className="px-4 py-2 text-right">
                     <AcoesDaLinha
-                      tipo="o lançamento"
+                      tipo={t.type === "transfer" ? "a transferência" : "o lançamento"}
                       nome={t.description}
                       consequencia={
-                        t.installmentTotal && t.installmentTotal > 1
-                          ? `É a parcela ${t.installmentNumber}/${t.installmentTotal}. Só ela será apagada — para apagar as futuras, use Contas a pagar.`
+                        t.type === "transfer"
+                          ? "Os dois lados da transferência serão apagados e os saldos voltam."
+                          : t.installmentTotal && t.installmentTotal > 1
+                          ? `É a parcela ${t.installmentNumber}/${t.installmentTotal}. Só ela será apagada — para apagar as futuras, use A pagar.`
                           : "O saldo da conta volta ao que era antes."
                       }
                       ocupado={apagandoId === t.id}
-                      aoEditar={() => startEdit(t)}
+                      aoEditar={() =>
+                        t.type === "transfer"
+                          ? window.location.assign("/contas#transferencias")
+                          : startEdit(t)
+                      }
                       aoApagar={() => apagar(t)}
                     />
                   </td>

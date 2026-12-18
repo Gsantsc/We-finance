@@ -7,11 +7,12 @@ vi.mock("@/lib/repo", () => ({
   createBill: vi.fn(),
   updateBill: vi.fn(),
   deleteBill: vi.fn(),
+  executarTransferenciasAgendadas: vi.fn(),
   getUserByEmail: vi.fn(),
 }));
 
 import { getServerSession } from "next-auth";
-import { listBills, createBill, updateBill, deleteBill } from "@/lib/repo";
+import { listBills, createBill, updateBill, deleteBill, executarTransferenciasAgendadas } from "@/lib/repo";
 import { GET, POST, DELETE } from "@/app/api/contas-a-pagar/route";
 
 const URL = "http://localhost/api/contas-a-pagar";
@@ -31,6 +32,8 @@ beforeEach(() => {
   vi.mocked(createBill).mockReset();
   vi.mocked(updateBill).mockReset();
   vi.mocked(deleteBill).mockReset();
+  vi.mocked(executarTransferenciasAgendadas).mockReset();
+  vi.mocked(executarTransferenciasAgendadas).mockResolvedValue(0 as any);
 });
 
 describe("@smoke GET /api/contas-a-pagar", () => {

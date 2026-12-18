@@ -12,6 +12,7 @@ type Casa = {
   id: string;
   name: string;
   inviteCode: string;
+  pixKey: string | null;
   membros: Membro[];
   vagas: number;
 };
@@ -23,15 +24,35 @@ export default function CasaPage() {
   const [copiado, setCopiado] = useState(false);
   const [regenerando, setRegenerando] = useState(false);
   const [excluindo, setExcluindo] = useState(false);
+  const [pixKey, setPixKey] = useState("");
+  const [salvandoPix, setSalvandoPix] = useState(false);
+  const [pixSalva, setPixSalva] = useState(false);
 
   async function load() {
     try {
-      setCasa(await getJson<Casa>("/api/casa"));
+      const dados = await getJson<Casa>("/api/casa");
+      setCasa(dados);
+      setPixKey(dados.pixKey ?? "");
       setErro("");
     } catch (e) {
       setErro(mensagemDeErro(e));
     } finally {
       setCarregando(false);
+    }
+  }
+
+  async function salvarPix(e: React.FormEvent) {
+    e.preventDefault();
+    setSalvandoPix(true);
+    try {
+      await postJson("/api/casa", { acao: "pix", pixKey: pixKey.trim() || null });
+      setPixSalva(true);
+      setTimeout(() => setPixSalva(false), 2500);
+      setErro("");
+    } catch (err) {
+      setErro(mensagemDeErro(err));
+    } finally {
+      setSalvandoPix(false);
     }
   }
 
@@ -89,7 +110,7 @@ export default function CasaPage() {
     <div>
       <NavBar />
       <main className="mx-auto max-w-3xl space-y-6 px-4 py-8">
-        <h1 className="font-serif text-3xl text-ink">Nossa casa</h1>
+        <h1 className="font-serif text-3xl text-ink">Minha casa</h1>
         <ErroBanner mensagem={erro} />
 
         {carregando && (
@@ -161,6 +182,26 @@ export default function CasaPage() {
               <p className="mt-1 text-xs text-sage">
                 Use se o link foi parar no lugar errado. O anterior deixa de valer na hora.
               </p>
+            </section>
+
+            <section className="card p-5">
+              <h2 className="font-medium text-ink">Chave Pix do acerto</h2>
+              <p className="mt-1 text-sm text-sage">
+                É a chave que entra na mensagem de acerto em Dividir gastos, quando você marca
+                "incluir Pix". Fica guardada só na sua casa.
+              </p>
+              <form onSubmit={salvarPix} className="mt-4 flex flex-wrap items-center gap-2">
+                <input
+                  value={pixKey}
+                  onChange={(e) => setPixKey(e.target.value)}
+                  placeholder="CPF, e-mail, telefone ou chave aleatória"
+                  className="input flex-1 min-w-[240px]"
+                  aria-label="Chave Pix"
+                />
+                <button type="submit" disabled={salvandoPix} className="btn-primary whitespace-nowrap disabled:opacity-60">
+                  {salvandoPix ? "Salvando..." : pixSalva ? "Salva ✓" : "Salvar chave"}
+                </button>
+              </form>
             </section>
 
             <section className="card p-5">

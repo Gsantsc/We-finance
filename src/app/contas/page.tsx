@@ -5,8 +5,31 @@ import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
+import TransferirForm, { type TransferenciaEditavel } from "@/components/TransferirForm";
 import { lerValorBR } from "@/lib/rules";
+import { formatDateBR } from "@/lib/formato";
 import Money from "@/components/Money";
+
+type Transferencia = {
+  groupId: string;
+  descricao: string;
+  valor: number;
+  data: string;
+  deContaId: string;
+  deConta: string | null;
+  paraContaId: string;
+  paraConta: string | null;
+};
+
+type Programada = {
+  id: string;
+  deConta: string | null;
+  paraConta: string | null;
+  valor: number;
+  descricao: string;
+  dataProgramada: string;
+  status: string;
+};
 
 type Entity = { id: string; name: string; type: string };
 type Account = {
@@ -52,6 +75,10 @@ export default function ContasPage() {
   const [form, setForm] = useState({ name: "", type: "CORRENTE", entityId: "", balance: "" });
   const [editandoId, setEditandoId] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState<string | null>(null);
+  const [transferindoDe, setTransferindoDe] = useState<string | null>(null);
+  const [transferencias, setTransferencias] = useState<Transferencia[]>([]);
+  const [programadas, setProgramadas] = useState<Programada[]>([]);
+  const [editandoTransf, setEditandoTransf] = useState<TransferenciaEditavel | null>(null);
 
   function editar(a: Account) {
     setEditandoId(a.id);
@@ -87,15 +114,46 @@ export default function ContasPage() {
 
   async function load() {
     try {
-      const [accRes, entRes] = await Promise.all([
+      const [accRes, entRes, transfRes] = await Promise.all([
         getJson<Account[]>("/api/contas"),
         getJson<Entity[]>("/api/entidades"),
+        getJson<{ transferencias: Transferencia[]; programadas: Programada[] }>(
+          "/api/transferencias"
+        ).catch(() => ({ transferencias: [], programadas: [] })),
       ]);
       setAccounts(accRes);
       setEntities(entRes);
+      setTransferencias(transfRes.transferencias ?? []);
+      setProgramadas(transfRes.programadas ?? []);
       setErro("");
     } catch (e) {
       setErro(mensagemDeErro(e));
+    }
+  }
+
+  async function apagarTransferencia(t: Transferencia) {
+    setOcupado(t.groupId);
+    try {
+      await deleteJson(`/api/transferencias?groupId=${t.groupId}`);
+      await load();
+      setErro("");
+    } catch (err) {
+      setErro(mensagemDeErro(err));
+    } finally {
+      setOcupado(null);
+    }
+  }
+
+  async function cancelarProgramada(p: Programada) {
+    setOcupado(p.id);
+    try {
+      await deleteJson(`/api/transferencias?programadaId=${p.id}`);
+      await load();
+      setErro("");
+    } catch (err) {
+      setErro(mensagemDeErro(err));
+    } finally {
+      setOcupado(null);
     }
   }
 
@@ -253,7 +311,18 @@ export default function ContasPage() {
                   <td className="px-4 py-2 text-sage">{a.isManual ? "Manual" : "Pluggy"}</td>
                   <td className="px-4 py-2 text-right font-medium"><Money valor={a.balance} fluxo="auto" /></td>
                   <td className="px-4 py-2 text-right">
-                    <AcoesDaLinha tipo="a conta" nome={a.name} ocupado={ocupado === a.id} aoEditar={() => editar(a)} aoApagar={() => apagar(a)} />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        onClick={() => {
+                          setTransferindoDe(a.id);
+                          setEditandoTransf(null);
+                        }}
+                        className="btn-ghost text-xs"
+                      >
+                        Transferir
+                      </button>
+                      <AcoesDaLinha tipo="a conta" nome={a.name} ocupado={ocupado === a.id} aoEditar={() => editar(a)} aoApagar={() => apagar(a)} />
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -267,6 +336,136 @@ export default function ContasPage() {
             </tbody>
           </table>
         </div>
+
+        {/* Transferencias: mover dinheiro entre contas (inclusive
+            investimento/reserva e entre Casa/Pessoal/PJ) sem virar
+            gasto nem receita. */}
+        <section id="transferencias" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-serif text-2xl text-ink">Transferências</h2>
+              <p className="text-sm text-sage">
+                Dinheiro que só mudou de lugar — não entra no resumo do mês.
+              </p>
+            </div>
+            <button
+              onClick={() => {
+                setTransferindoDe(transferindoDe === "" ? null : "");
+                setEditandoTransf(null);
+              }}
+              className="btn-primary"
+            >
+              {transferindoDe !== null ? "Cancelar" : "Nova transferência"}
+            </button>
+          </div>
+
+          {(transferindoDe !== null || editandoTransf) && (
+            <TransferirForm
+              key={editandoTransf ? `editar-${editandoTransf.groupId}` : `nova-${transferindoDe}`}
+              contas={accounts}
+              deContaIdInicial={transferindoDe ?? ""}
+              editando={editandoTransf}
+              aoSalvar={async () => {
+                setTransferindoDe(null);
+                setEditandoTransf(null);
+                await load();
+              }}
+              aoCancelar={() => {
+                setTransferindoDe(null);
+                setEditandoTransf(null);
+              }}
+            />
+          )}
+
+          {programadas.filter((p) => p.status === "pendente").length > 0 && (
+            <div className="card overflow-x-auto">
+              <h3 className="px-4 pt-4 font-medium text-ink">Programadas</h3>
+              <table className="w-full min-w-[600px] text-sm">
+                <tbody>
+                  {programadas
+                    .filter((p) => p.status === "pendente")
+                    .map((p) => (
+                      <tr key={p.id} className="border-t border-pine/8">
+                        <td className="px-4 py-2 text-sage">{formatDateBR(p.dataProgramada)}</td>
+                        <td className="px-4 py-2">
+                          {p.deConta} → {p.paraConta}
+                          <span className="ml-2 chip bg-honey/15 text-honey-deep">programada</span>
+                        </td>
+                        <td className="px-4 py-2 text-right font-medium">
+                          <Money valor={p.valor} fluxo="neutro" semCor />
+                        </td>
+                        <td className="px-4 py-2 text-right">
+                          <button
+                            onClick={() => cancelarProgramada(p)}
+                            disabled={ocupado === p.id}
+                            className="btn-ghost text-xs text-clay disabled:opacity-60"
+                          >
+                            Cancelar
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="card overflow-x-auto">
+            <table className="w-full min-w-[600px] text-sm">
+              <thead className="bg-pine/[0.04] text-left text-sage">
+                <tr>
+                  <th className="px-4 py-2">Data</th>
+                  <th className="px-4 py-2">De → Para</th>
+                  <th className="px-4 py-2 text-right">Valor</th>
+                  <th className="px-4 py-2 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody>
+                {transferencias.map((t) => (
+                  <tr key={t.groupId} className="border-t border-pine/8">
+                    <td className="px-4 py-2 text-sage">{formatDateBR(t.data)}</td>
+                    <td className="px-4 py-2">
+                      {t.deConta} → {t.paraConta}
+                      {t.descricao !== "Transferência" && (
+                        <span className="ml-2 text-xs text-sage">{t.descricao}</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2 text-right font-medium">
+                      <Money valor={t.valor} fluxo="neutro" semCor />
+                    </td>
+                    <td className="px-4 py-2 text-right">
+                      <AcoesDaLinha
+                        tipo="a transferência"
+                        nome={`${t.deConta} → ${t.paraConta}`}
+                        consequencia="Os dois lados serão apagados e os saldos voltam ao que eram."
+                        ocupado={ocupado === t.groupId}
+                        aoEditar={() => {
+                          setTransferindoDe(null);
+                          setEditandoTransf({
+                            groupId: t.groupId,
+                            deContaId: t.deContaId,
+                            paraContaId: t.paraContaId,
+                            valor: t.valor,
+                            data: t.data,
+                            descricao: t.descricao,
+                          });
+                        }}
+                        aoApagar={() => apagarTransferencia(t)}
+                      />
+                    </td>
+                  </tr>
+                ))}
+                {transferencias.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-6 text-center text-sage">
+                      Nenhuma transferência ainda.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
       </main>
     </div>
   );

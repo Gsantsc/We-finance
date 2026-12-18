@@ -170,7 +170,7 @@ function ContasAPagar() {
       <NavBar />
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
         <div>
-          <h1 className="font-serif text-3xl text-ink">Contas a pagar</h1>
+          <h1 className="font-serif text-3xl text-ink">A pagar</h1>
           <p className="mt-1 text-sm text-sage">
             Tudo que sai neste mês: contas fixas, parcelas, empréstimos e gastos avulsos.
           </p>
@@ -445,7 +445,7 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
             <input required placeholder="Nome (ex: Aluguel)" value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })} className="input sm:col-span-2" />
             <select required value={form.entityId} onChange={(e) => setForm({ ...form, entityId: e.target.value })} className="input">
-              <option value="" disabled>De quem é</option>
+              <option value="" disabled>De quem é o gasto</option>
               {entidades.map((en) => <option key={en.id} value={en.id}>{en.name}</option>)}
             </select>
             <input required type="number" step="0.01" min="0" placeholder="Valor" value={form.amount}

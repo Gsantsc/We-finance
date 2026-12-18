@@ -125,7 +125,7 @@ export default function ImportarPage() {
       <main className="mx-auto max-w-4xl space-y-8 px-4 py-8">
         <div>
           <p className="eyebrow text-honey-deep">Migrar histórico</p>
-          <h1 className="mt-1 font-serif text-3xl text-ink">Importar planilha</h1>
+          <h1 className="mt-1 font-serif text-3xl text-ink">Importar extrato</h1>
           <p className="mt-1 text-sm text-sage">
             Traga seus gastos de uma planilha em CSV. No Excel ou Google Sheets:
             Arquivo → Salvar como / Baixar → CSV. O arquivo fica no seu navegador;
@@ -147,7 +147,7 @@ export default function ImportarPage() {
               .
             </p>
             <div className="flex justify-center gap-3">
-              <Link href="/transacoes" className="btn-primary">Ver lançamentos</Link>
+              <Link href="/extrato" className="btn-primary">Ver o extrato</Link>
               <button
                 onClick={() => {
                   setResultado(null);

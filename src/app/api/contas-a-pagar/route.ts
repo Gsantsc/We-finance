@@ -1,11 +1,14 @@
 import { NextRequest } from "next/server";
 import { handle, readJson, requireHousehold, validate, ApiError } from "@/lib/api";
 import { billCreateSchema, billUpdateSchema } from "@/lib/schemas";
-import { listBills, createBill, updateBill, deleteBill } from "@/lib/repo";
+import { listBills, createBill, updateBill, deleteBill, executarTransferenciasAgendadas } from "@/lib/repo";
 
 export async function GET() {
   return handle(async () => {
     const { householdId } = await requireHousehold();
+    // Transferencias programadas vencidas executam ao abrir A pagar
+    // (e' aqui que a pessoa confere o que vence); idempotente.
+    await executarTransferenciasAgendadas(householdId);
     return listBills(householdId);
   });
 }

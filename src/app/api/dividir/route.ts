@@ -1,0 +1,42 @@
+import { NextRequest } from "next/server";
+import { handle, readJson, requireHousehold, validate, ApiError } from "@/lib/api";
+import { acertoMarcarSchema } from "@/lib/schemas";
+import { acertoDoMes, marcarAcertado, removerSplit, listPessoasDivisao } from "@/lib/repo";
+import { mesDeHojeSP } from "@/lib/rules";
+
+// Acerto do mes: quem deve quem, agrupado por pessoa.
+export async function GET(req: NextRequest) {
+  return handle(async () => {
+    const { householdId } = await requireHousehold();
+    const mes = new URL(req.url).searchParams.get("mes") || mesDeHojeSP();
+    const [acerto, pessoas] = await Promise.all([
+      acertoDoMes(householdId, mes),
+      listPessoasDivisao(householdId),
+    ]);
+    return { ...acerto, pessoas };
+  });
+}
+
+// Marca/desmarca itens como acertados (por ids ou pessoa+mes).
+export async function POST(req: NextRequest) {
+  return handle(async () => {
+    const { householdId } = await requireHousehold();
+    const body = validate(acertoMarcarSchema, await readJson(req));
+    return marcarAcertado(
+      householdId,
+      { ids: body.ids, pessoa: body.pessoa, month: body.month },
+      body.acertado
+    );
+  });
+}
+
+// Remove uma divisao (a pessoa saiu do rateio).
+export async function DELETE(req: NextRequest) {
+  return handle(async () => {
+    const { householdId } = await requireHousehold();
+    const id = new URL(req.url).searchParams.get("id");
+    if (!id) throw new ApiError("Informe o id da divisão.", 400, "VALIDACAO");
+    await removerSplit(householdId, id);
+    return { ok: true };
+  });
+}

@@ -1,5 +1,20 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Rotas renomeadas na 1.1.0 (menus em linguagem do dia a dia). As
+  // antigas redirecionam para as novas: link salvo e atalho do PWA
+  // continuam funcionando.
+  async redirects() {
+    return [
+      { source: "/dashboard", destination: "/inicio", permanent: false },
+      { source: "/transacoes", destination: "/extrato", permanent: false },
+      { source: "/contas-a-pagar", destination: "/a-pagar", permanent: false },
+      { source: "/orcamentos", destination: "/limites", permanent: false },
+      { source: "/entidades", destination: "/casa-e-pessoas", permanent: false },
+      { source: "/regras", destination: "/categorias", permanent: false },
+      { source: "/importar", destination: "/importar-extrato", permanent: false },
+      { source: "/casa", destination: "/minha-casa", permanent: false },
+    ];
+  },
   async headers() {
     return [
       {

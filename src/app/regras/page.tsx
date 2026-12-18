@@ -112,7 +112,7 @@ export default function RegrasPage() {
       <main className="mx-auto max-w-4xl space-y-6 px-4 py-8">
         <div>
           <p className="eyebrow text-honey-deep">Automatizar</p>
-          <h1 className="mt-1 font-serif text-3xl text-ink">Categorias automáticas</h1>
+          <h1 className="mt-1 font-serif text-3xl text-ink">Categorias</h1>
           <p className="mt-1 text-sm text-sage">
             Quando a descrição de um lançamento casa com o texto, a categoria é preenchida
             sozinha — na importação de planilha e nos lançamentos sem categoria. A regra de
@@ -195,7 +195,7 @@ export default function RegrasPage() {
 
         <p className="text-sm text-sage">
           Dica: importe uma planilha em{" "}
-          <Link href="/importar" className="link-honey">Importar CSV</Link> e as regras
+          <Link href="/importar-extrato" className="link-honey">Importar CSV</Link> e as regras
           categorizam tudo de uma vez.
         </p>
       </main>

@@ -138,6 +138,24 @@ export const accountUpdateSchema = z.object({
 
 export const installmentModeSchema = z.enum(["split", "fixed"]);
 
+// Divisao de um lancamento (1.1.0): participantes alem de quem lancou
+// (2 a 4 pessoas no total). valor ausente = parte automatica (metade
+// igual); valor presente = parte fixa combinada, em reais.
+const valorNaoNegativo = valor.refine((v) => v >= 0, "não pode ser negativo");
+
+export const divisaoSchema = z.object({
+  participantes: z
+    .array(
+      z.object({
+        nome: nome,
+        valor: valorNaoNegativo.nullish(),
+        userId: id.nullish(),
+      })
+    )
+    .min(1, "informe pelo menos uma pessoa")
+    .max(3, "no máximo 4 pessoas no total"),
+});
+
 export const transactionCreateSchema = z.object({
   accountId: id,
   description: nome,
@@ -145,6 +163,7 @@ export const transactionCreateSchema = z.object({
   date: data,
   categoryId: id.nullish(),
   notes: z.string().trim().max(500).nullish(),
+  divisao: divisaoSchema.nullish(),
   // >1 cria um parcelamento; ausente/1 = a vista. O "installmentMode" diz como
   // ler o "amount": "split" (compra em Nx) = amount e' o TOTAL, dividido nas n
   // parcelas; "fixed" (parcela fixa / emprestimo) = amount e' o valor de CADA
@@ -287,4 +306,48 @@ export const billUpdateSchema = z.object({
   recurring: z.boolean().optional(),
   // pagar=true marca como pago agora; pagar=false desmarca.
   pagar: z.boolean().optional(),
+});
+
+// ---------- Divisao, acerto e transferencias (1.1.0) ----------
+
+const mesChave = z
+  .string()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "mês inválido (use AAAA-MM)");
+
+export const acertoMarcarSchema = z
+  .object({
+    ids: z.array(id).min(1).max(500).optional(),
+    pessoa: nome.optional(),
+    month: mesChave.optional(),
+    acertado: z.boolean(),
+  })
+  .refine((v) => Boolean(v.ids?.length) || Boolean(v.pessoa && v.month), {
+    message: "informe os itens ou a pessoa e o mês",
+  });
+
+export const transferCreateSchema = z
+  .object({
+    fromAccountId: id,
+    toAccountId: id,
+    amount: valorPositivo,
+    description: z.string().trim().max(120).nullish(),
+    date: data,
+    // Presente = programada para esta data (nao executa agora se futura).
+    scheduledDate: data.nullish(),
+    billId: id.nullish(),
+  })
+  .refine((v) => v.fromAccountId !== v.toAccountId, {
+    message: "escolha duas contas diferentes",
+    path: ["toAccountId"],
+  });
+
+export const transferUpdateSchema = z.object({
+  groupId: id,
+  amount: valorPositivo.optional(),
+  date: data.optional(),
+  description: z.string().trim().max(120).optional(),
+});
+
+export const pixKeySchema = z.object({
+  pixKey: z.string().trim().max(140).nullish(),
 });

@@ -48,6 +48,7 @@ export async function POST(req: NextRequest) {
         date: body.date,
         categoryId: body.categoryId ?? null,
         createdById: session.user?.id ?? null,
+        divisao: body.divisao ?? null,
       });
     }
 
@@ -59,6 +60,7 @@ export async function POST(req: NextRequest) {
       categoryId: body.categoryId ?? null,
       notes: body.notes ?? null,
       createdById: session.user?.id ?? null,
+      divisao: body.divisao ?? null,
     });
   });
 }

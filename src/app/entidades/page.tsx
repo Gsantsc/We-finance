@@ -111,7 +111,7 @@ export default function EntidadesPage() {
       <NavBar />
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
         <div className="flex items-center justify-between">
-          <h1 className="font-serif text-3xl text-ink">De quem é o dinheiro</h1>
+          <h1 className="font-serif text-3xl text-ink">Casa e pessoas</h1>
           <button
             onClick={() => (showForm ? cancelarEdicao() : setShowForm(true))}
             className="btn-primary"

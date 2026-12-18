@@ -1,0 +1,260 @@
+// Regras puras da Versao 1.1.0: divisao de gastos, acerto do mes e
+// transferencia programada. Sem I/O - as mesmas funcoes rodam na tela
+// (previa ao vivo) e no servidor (gravacao), para a previa nunca mentir.
+
+import { addMonths } from "./rules";
+
+// Quem participa da divisao alem de quem lancou. valorCents ausente =
+// parte automatica (divide o que sobra igualmente); presente = parte
+// fixa combinada ("o seu e' 30 reais").
+export type ParticipanteDivisao = {
+  nome: string;
+  valorCents?: number | null;
+};
+
+export type ParteCalculada = {
+  nome: string;
+  shareCents: number;
+};
+
+// Divide o total entre quem lancou + participantes.
+//
+// - Participante com valor fixo recebe exatamente esse valor.
+// - O restante (total - fixos) e' dividido igualmente entre quem lancou
+//   e os participantes sem valor fixo; os centavos de resto ficam com
+//   quem lancou, para a parte de cada pessoa ser um numero redondo de
+//   conferir ("metade de 13,50 = 6,75" nao pode virar 6,76).
+// - A soma das partes + a parte de quem lancou = total, sempre.
+export function dividirValorCents(
+  totalCents: number,
+  participantes: ParticipanteDivisao[]
+): { partes: ParteCalculada[]; minhaParteCents: number } {
+  const total = Math.max(0, Math.trunc(totalCents));
+  const fixos = participantes.filter((p) => p.valorCents != null);
+  const automaticos = participantes.filter((p) => p.valorCents == null);
+  const somaFixos = fixos.reduce((s, p) => s + Math.max(0, Math.trunc(p.valorCents!)), 0);
+  if (somaFixos > total) {
+    throw new Error("A soma das partes fixas passa do valor do lançamento.");
+  }
+  const restante = total - somaFixos;
+  const cabecas = automaticos.length + 1; // + quem lancou
+  const base = Math.floor(restante / cabecas);
+  const minhaParteCents = restante - base * automaticos.length;
+
+  const partes = participantes.map((p) => ({
+    nome: p.nome,
+    shareCents: p.valorCents != null ? Math.max(0, Math.trunc(p.valorCents)) : base,
+  }));
+  return { partes, minhaParteCents };
+}
+
+// Parte de cada pessoa em CADA parcela de uma compra parcelada.
+//
+// A regra do Meu Controle: divide-se o valor de cada parcela, nao o
+// total - a fatura nao muda, so o acerto de cada mes. Parte fixa e'
+// combinada sobre o TOTAL da compra e rateada proporcionalmente entre
+// as parcelas, com a ultima absorvendo os centavos de resto para a
+// soma das parcelas bater com o combinado.
+export function partesPorParcela(
+  parcelasCents: number[],
+  participantes: ParticipanteDivisao[]
+): { partes: ParteCalculada[]; minhaParteCents: number }[] {
+  const total = parcelasCents.reduce((s, x) => s + x, 0);
+  if (total <= 0) return parcelasCents.map(() => ({ partes: [], minhaParteCents: 0 }));
+
+  // Parte fixa de cada pessoa, rateada parcela a parcela.
+  const fixoPorParcela = new Map<string, number[]>();
+  for (const p of participantes) {
+    if (p.valorCents == null) continue;
+    const alvo = Math.max(0, Math.trunc(p.valorCents));
+    const rateio = parcelasCents.map((parcela) => Math.floor((alvo * parcela) / total));
+    rateio[rateio.length - 1] += alvo - rateio.reduce((s, x) => s + x, 0);
+    fixoPorParcela.set(p.nome, rateio);
+  }
+
+  return parcelasCents.map((parcela, i) => {
+    const nestaParcela: ParticipanteDivisao[] = participantes.map((p) => ({
+      nome: p.nome,
+      valorCents: p.valorCents == null ? null : fixoPorParcela.get(p.nome)![i],
+    }));
+    return dividirValorCents(parcela, nestaParcela);
+  });
+}
+
+// ---------- Acerto do mes ----------
+
+export type ItemAcerto = {
+  id: string;
+  pessoa: string;
+  descricao: string;
+  data: string; // YYYY-MM-DD
+  totalCents: number;
+  parteCents: number;
+  status: "pendente" | "acertado";
+  // Gasto dividido: a pessoa deve a parte (a receber).
+  // Receita dividida: a parte e' da pessoa, entao eu devo (a pagar).
+  direcao: "a_receber" | "a_pagar";
+};
+
+export type ResumoPessoa = {
+  pessoa: string;
+  aReceberCents: number; // pendente
+  aPagarCents: number; // pendente
+  saldoCents: number; // aReceber - aPagar (positivo = pessoa me deve)
+  acertadoCents: number;
+  itens: ItemAcerto[];
+};
+
+export function resumirAcerto(itens: ItemAcerto[]): ResumoPessoa[] {
+  const porPessoa = new Map<string, ResumoPessoa>();
+  for (const item of itens) {
+    const chave = item.pessoa.trim().toLowerCase();
+    const atual =
+      porPessoa.get(chave) ??
+      ({
+        pessoa: item.pessoa,
+        aReceberCents: 0,
+        aPagarCents: 0,
+        saldoCents: 0,
+        acertadoCents: 0,
+        itens: [],
+      } as ResumoPessoa);
+    atual.itens.push(item);
+    if (item.status === "acertado") {
+      atual.acertadoCents += item.parteCents;
+    } else if (item.direcao === "a_receber") {
+      atual.aReceberCents += item.parteCents;
+    } else {
+      atual.aPagarCents += item.parteCents;
+    }
+    atual.saldoCents = atual.aReceberCents - atual.aPagarCents;
+    porPessoa.set(chave, atual);
+  }
+  return [...porPessoa.values()].sort((a, b) => a.pessoa.localeCompare(b.pessoa, "pt-BR"));
+}
+
+// ---------- Mensagem de WhatsApp ----------
+
+function brl(cents: number): string {
+  // Intl usa espaco nao-quebravel (U+00A0) apos o R$; na mensagem de
+  // WhatsApp e nos testes o espaco comum e' o esperado.
+  return (cents / 100)
+    .toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
+    .replace(/\u00a0/g, " ");
+}
+
+function dataBR(data: string): string {
+  const [a, m, d] = data.slice(0, 10).split("-");
+  return `${d}/${m}/${a}`;
+}
+
+function nomeMes(chave: string): string {
+  const meses = [
+    "janeiro", "fevereiro", "março", "abril", "maio", "junho",
+    "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
+  ];
+  const [ano, mes] = chave.split("-");
+  return `${meses[Number(mes) - 1]}/${ano}`;
+}
+
+export type OpcoesMensagem = {
+  incluirPix?: boolean;
+  pixKey?: string | null;
+  linkAcompanhamento?: string | null;
+};
+
+// Mensagem agregada do mes para uma pessoa. So pendentes entram - o que
+// ja foi acertado nao volta para a cobranca.
+export function mensagemAcertoMes(
+  resumo: ResumoPessoa,
+  mes: string,
+  opcoes: OpcoesMensagem = {}
+): string {
+  const pendentes = resumo.itens.filter((i) => i.status === "pendente");
+  const linhas: string[] = [
+    `Oi, ${resumo.pessoa}! Acerto de ${nomeMes(mes)} no WeFinance:`,
+    "",
+  ];
+  for (const item of pendentes) {
+    const sinal = item.direcao === "a_receber" ? "sua parte" : "parte sua comigo";
+    linhas.push(
+      `• ${item.descricao} (${dataBR(item.data)}) — total ${brl(item.totalCents)}, ${sinal}: ${brl(item.parteCents)}`
+    );
+  }
+  linhas.push("");
+  if (resumo.saldoCents > 0) {
+    linhas.push(`Saldo do mês: ${brl(resumo.saldoCents)} para você me passar.`);
+  } else if (resumo.saldoCents < 0) {
+    linhas.push(`Saldo do mês: ${brl(-resumo.saldoCents)} para eu te passar.`);
+  } else {
+    linhas.push("Saldo do mês: zerado, ninguém deve nada. 🙌");
+  }
+  if (opcoes.incluirPix && opcoes.pixKey && resumo.saldoCents > 0) {
+    linhas.push(`Pix: ${opcoes.pixKey}`);
+  }
+  if (opcoes.linkAcompanhamento) {
+    linhas.push(`Acompanhar: ${opcoes.linkAcompanhamento}`);
+  }
+  return linhas.join("\n");
+}
+
+// Mensagem de um item so (avisar na hora do gasto). Em receita dividida
+// (a_pagar) quem lancou deve a parte da pessoa - o texto muda junto.
+export function mensagemAcertoItem(item: ItemAcerto, opcoes: OpcoesMensagem = {}): string {
+  const abertura =
+    item.direcao === "a_pagar"
+      ? `Oi, ${item.pessoa}! Dividi uma entrada com você no WeFinance — a sua parte fica comigo por enquanto:`
+      : `Oi, ${item.pessoa}! Dividi um gasto com você no WeFinance:`;
+  const linhas = [
+    abertura,
+    "",
+    `• ${item.descricao} (${dataBR(item.data)}) — total ${brl(item.totalCents)}, sua parte: ${brl(item.parteCents)}`,
+  ];
+  if (opcoes.incluirPix && opcoes.pixKey && item.direcao === "a_receber") {
+    linhas.push(`Pix: ${opcoes.pixKey}`);
+  }
+  if (opcoes.linkAcompanhamento) {
+    linhas.push(`Acompanhar: ${opcoes.linkAcompanhamento}`);
+  }
+  return linhas.join("\n");
+}
+
+// Link wa.me com a mensagem pronta. Sem telefone, o WhatsApp abre o
+// seletor de conversa - a pessoa escolhe quem recebe e confirma o envio.
+export function linkWhatsApp(mensagem: string, telefone?: string | null): string {
+  const texto = encodeURIComponent(mensagem);
+  const numero = (telefone ?? "").replace(/\D/g, "");
+  return numero ? `https://wa.me/${numero}?text=${texto}` : `https://wa.me/?text=${texto}`;
+}
+
+// ---------- Transferencia programada ----------
+
+// Proxima data de vencimento (dia do mes) a partir de hoje, menos os
+// dias de antecedencia. Ex.: conta vence dia 10, antecedencia 1, hoje
+// 03/12 -> programa para 09/12. Se o vencimento deste mes ja passou,
+// vai para o mes seguinte.
+export function dataTransferenciaAntesDoVencimento(
+  diaVencimento: number,
+  diasAntes: number,
+  hoje: string
+): string {
+  const dia = Math.min(31, Math.max(1, Math.trunc(diaVencimento)));
+  const antes = Math.max(0, Math.trunc(diasAntes));
+  const mesAtual = hoje.slice(0, 7);
+  const ultimoDia = (chave: string) => {
+    const [a, m] = chave.split("-").map(Number);
+    return new Date(a, m, 0).getDate();
+  };
+  const vencimento = (chave: string) =>
+    `${chave}-${String(Math.min(dia, ultimoDia(chave))).padStart(2, "0")}`;
+
+  let alvo = vencimento(mesAtual);
+  if (alvo <= hoje) alvo = vencimento(addMonths(`${mesAtual}-01`, 1).slice(0, 7));
+  // Subtrai os dias de antecedencia sem sair do calendario.
+  const d = new Date(`${alvo}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - antes);
+  const programada = d.toISOString().slice(0, 10);
+  // Nunca programa para o passado: se a antecedencia empurrar para tras
+  // de hoje, executa hoje mesmo.
+  return programada < hoje ? hoje : programada;
+}

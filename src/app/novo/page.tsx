@@ -1,26 +1,36 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
+import DivisaoForm, { payloadDivisao, type ParticipanteForm } from "@/components/DivisaoForm";
+import TransferirForm from "@/components/TransferirForm";
 import { getJson, postJson, mensagemDeErro } from "@/lib/http";
-import { dataDeHojeSP } from "@/lib/rules";
+import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
 
 type Category = { id: string; name: string; icon: string; isIncome?: boolean };
 type Account = { id: string; name: string; entity?: { id: string; name: string } | null };
 
-const hoje = dataDeHojeSP;
+type Modo = "gasto" | "receita" | "transferir";
 
-// Atalho do PWA (manifest.webmanifest > shortcuts): tela unica, so o essencial
-// para lancar um gasto rapido - sem lista, sem filtros.
-export default function NovoGastoPage() {
+// "+ Lançar": a acao principal do app. Gasto, receita ou transferencia
+// em segundos, com divisao opcional. Parcelamento e edicao completa
+// moram no Extrato.
+function Lancar() {
+  const params = useSearchParams();
+  const [modo, setModo] = useState<Modo>(
+    params.get("modo") === "transferir" ? "transferir" : "gasto"
+  );
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [erro, setErro] = useState("");
-  const [salvo, setSalvo] = useState(false);
+  const [salvo, setSalvo] = useState("");
   const [salvando, setSalvando] = useState(false);
   const [form, setForm] = useState({ accountId: "", categoryId: "", description: "", amount: "" });
+  const [dividir, setDividir] = useState(false);
+  const [participantes, setParticipantes] = useState<ParticipanteForm[]>([]);
 
   useEffect(() => {
     (async () => {
@@ -30,29 +40,43 @@ export default function NovoGastoPage() {
           getJson<Category[]>("/api/categorias"),
         ]);
         setAccounts(accRes);
-        setCategories(catRes.filter((c) => !c.isIncome));
+        setCategories(catRes);
       } catch (e) {
         setErro(mensagemDeErro(e));
       }
     })();
   }, []);
 
+  const categoriasDoModo = categories.filter((c) =>
+    modo === "receita" ? c.isIncome : !c.isIncome
+  );
+  const valorDigitado = lerValorBR(form.amount);
+  const totalCents = Math.round(Math.abs(valorDigitado ?? 0) * 100);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (salvando) return;
     setErro("");
+    const valor = lerValorBR(form.amount);
+    if (valor == null || valor <= 0) {
+      setErro("Informe um valor maior que zero.");
+      return;
+    }
     setSalvando(true);
     try {
-      const valor = parseFloat(form.amount.replace(",", "."));
       await postJson("/api/transacoes", {
         accountId: form.accountId,
         categoryId: form.categoryId || null,
         description: form.description,
-        amount: -Math.abs(valor),
-        date: hoje(),
+        amount: modo === "gasto" ? -Math.abs(valor) : Math.abs(valor),
+        date: dataDeHojeSP(),
+        divisao: payloadDivisao(dividir, participantes),
       });
       setForm({ accountId: form.accountId, categoryId: "", description: "", amount: "" });
-      setSalvo(true);
-      setTimeout(() => setSalvo(false), 2500);
+      setDividir(false);
+      setParticipantes([]);
+      setSalvo(modo === "gasto" ? "Gasto lançado. ✓" : "Receita lançada. ✓");
+      setTimeout(() => setSalvo(""), 2500);
     } catch (err) {
       setErro(mensagemDeErro(err));
     } finally {
@@ -65,74 +89,141 @@ export default function NovoGastoPage() {
       <NavBar />
       <main className="mx-auto max-w-md space-y-6 px-4 py-8">
         <div>
-          <p className="eyebrow text-honey-deep">Rapido</p>
-          <h1 className="mt-1 font-serif text-3xl text-ink">Lançar gasto</h1>
+          <p className="eyebrow text-honey-deep">Rápido</p>
+          <h1 className="mt-1 font-serif text-3xl text-ink">+ Lançar</h1>
           <p className="mt-1 text-sm text-sage">
-            Uma despesa de hoje, em segundos. Para receita ou outra data, use{" "}
-            <Link href="/transacoes" className="link-honey">Lançamentos</Link>.
+            Gasto, receita ou transferência em segundos. Para parcelar ou outra data, use o{" "}
+            <Link href="/extrato" className="link-honey">Extrato</Link>.
           </p>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="Tipo de lançamento">
+          {(
+            [
+              ["gasto", "Gasto"],
+              ["receita", "Receita"],
+              ["transferir", "Transferir"],
+            ] as [Modo, string][]
+          ).map(([valor, rotulo]) => (
+            <button
+              key={valor}
+              type="button"
+              role="tab"
+              aria-selected={modo === valor}
+              onClick={() => setModo(valor)}
+              className={`rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
+                modo === valor
+                  ? "bg-pine text-cream"
+                  : "bg-pine/[0.06] text-ink/70 hover:bg-pine/10"
+              }`}
+            >
+              {rotulo}
+            </button>
+          ))}
         </div>
 
         <ErroBanner mensagem={erro} />
         {salvo && (
-          <p className="rounded-xl bg-pine/8 px-4 py-3 text-sm font-medium text-pine">
-            Gasto lancado. ✓
-          </p>
+          <p className="rounded-xl bg-pine/8 px-4 py-3 text-sm font-medium text-pine">{salvo}</p>
         )}
 
-        <form onSubmit={handleSubmit} className="card space-y-4 p-6">
-          <div className="space-y-1.5">
-            <label htmlFor="amount" className="eyebrow">Quanto foi?</label>
-            <div className="flex items-baseline gap-2 rounded-xl border border-pine/15 bg-white/70 px-4 py-3 focus-within:border-honey focus-within:ring-2 focus-within:ring-honey/25">
-              <span className="font-serif text-2xl text-sage">R$</span>
+        {modo === "transferir" ? (
+          <TransferirForm
+            contas={accounts}
+            aoSalvar={() => {
+              setSalvo("Transferência registrada. ✓");
+              setTimeout(() => setSalvo(""), 2500);
+            }}
+          />
+        ) : (
+          <form onSubmit={handleSubmit} className="card space-y-4 p-6">
+            <div className="space-y-1.5">
+              <label htmlFor="amount" className="eyebrow">Quanto foi?</label>
+              <div className="flex items-baseline gap-2 rounded-xl border border-pine/15 bg-white/70 px-4 py-3 focus-within:border-honey focus-within:ring-2 focus-within:ring-honey/25">
+                <span className="font-serif text-2xl text-sage">R$</span>
+                <input
+                  id="amount"
+                  required
+                  autoFocus
+                  inputMode="decimal"
+                  placeholder="0,00"
+                  value={form.amount}
+                  onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                  className="w-full bg-transparent font-serif text-4xl text-ink tnum placeholder:text-sage/50 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="description" className="eyebrow">
+                {modo === "gasto" ? "Com o quê?" : "De onde veio?"}
+              </label>
               <input
-                id="amount"
+                id="description"
                 required
-                autoFocus
-                inputMode="decimal"
-                placeholder="0,00"
-                value={form.amount}
-                onChange={(e) => setForm({ ...form, amount: e.target.value })}
-                className="w-full bg-transparent font-serif text-4xl text-ink tnum placeholder:text-sage/50 focus:outline-none"
+                placeholder={modo === "gasto" ? "Ex: Mercado" : "Ex: Salário"}
+                value={form.description}
+                onChange={(e) => setForm({ ...form, description: e.target.value })}
+                className="input"
               />
             </div>
-          </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="description" className="eyebrow">Com o que?</label>
-            <input id="description" required placeholder="Ex: Mercado" value={form.description}
-              onChange={(e) => setForm({ ...form, description: e.target.value })} className="input" />
-          </div>
+            <div className="space-y-1.5">
+              <label htmlFor="accountId" className="eyebrow">Conta</label>
+              <select
+                id="accountId"
+                required
+                value={form.accountId}
+                onChange={(e) => setForm({ ...form, accountId: e.target.value })}
+                className="input"
+              >
+                <option value="" disabled>Escolher conta</option>
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}{a.entity ? ` (${a.entity.name})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="accountId" className="eyebrow">Conta</label>
-            <select id="accountId" required value={form.accountId}
-              onChange={(e) => setForm({ ...form, accountId: e.target.value })} className="input">
-              <option value="" disabled>Escolher conta</option>
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}{a.entity ? ` (${a.entity.name})` : ""}
-                </option>
-              ))}
-            </select>
-          </div>
+            <div className="space-y-1.5">
+              <label htmlFor="categoryId" className="eyebrow">Categoria</label>
+              <select
+                id="categoryId"
+                value={form.categoryId}
+                onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
+                className="input"
+              >
+                <option value="">Sem categoria</option>
+                {categoriasDoModo.map((c) => (
+                  <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                ))}
+              </select>
+            </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="categoryId" className="eyebrow">Categoria</label>
-            <select id="categoryId" value={form.categoryId}
-              onChange={(e) => setForm({ ...form, categoryId: e.target.value })} className="input">
-              <option value="">Sem categoria</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
-              ))}
-            </select>
-          </div>
+            <DivisaoForm
+              totalCents={totalCents}
+              ativo={dividir}
+              setAtivo={setDividir}
+              participantes={participantes}
+              setParticipantes={setParticipantes}
+            />
 
-          <button type="submit" disabled={salvando} className="btn-accent w-full py-3">
-            {salvando ? "Salvando..." : "Lançar gasto"}
-          </button>
-        </form>
+            <button type="submit" disabled={salvando} className="btn-accent w-full py-3 disabled:opacity-60">
+              {salvando ? "Salvando..." : modo === "gasto" ? "Lançar gasto" : "Lançar receita"}
+            </button>
+          </form>
+        )}
       </main>
     </div>
+  );
+}
+
+export default function LancarPage() {
+  // useSearchParams exige Suspense no App Router.
+  return (
+    <Suspense>
+      <Lancar />
+    </Suspense>
   );
 }

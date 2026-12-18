@@ -79,7 +79,7 @@ export default function SinoNotificacoes() {
                 {alertas.map((b) => (
                   <li key={b.id}>
                     <Link
-                      href="/contas-a-pagar"
+                      href="/a-pagar"
                       onClick={() => setAberto(false)}
                       className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-pine/[0.03]"
                     >
@@ -99,7 +99,7 @@ export default function SinoNotificacoes() {
               </ul>
             )}
             <Link
-              href="/contas-a-pagar"
+              href="/a-pagar"
               onClick={() => setAberto(false)}
               className="block border-t border-pine/8 px-4 py-2.5 text-center text-sm font-semibold text-honey-deep hover:bg-pine/[0.03]"
             >

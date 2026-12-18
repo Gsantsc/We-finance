@@ -73,17 +73,53 @@ GUARDADO = aportes em metas
 
 O resumo só conta o que foi **lançado** no mês. Saldo parado em conta não aparece
 ali — ele está no patrimônio. Investimento fica dentro de "entrou", e não em
-"guardado", porque o app ainda não tem o conceito de transferência: mandar R$ 1.000
-da conta corrente para a de investimento vira uma despesa numa conta e uma entrada
-na outra, e as duas precisam se anular.
+"guardado": aportes lançados como receita numa conta de investimento contam como
+entrada. Já **transferir** dinheiro entre contas (ver abaixo) não entra em
+"entrou" nem em "saiu" — é só o dinheiro mudando de lugar.
 
 Código: `resumoDoMes` em [`src/lib/rules.ts`](src/lib/rules.ts).
+
+### Dividir gastos e acerto do mês (1.1.0)
+
+Ao lançar um gasto (ou receita), dá para **dividir com 1 a 3 pessoas** — membros
+da casa ou gente de fora, por nome. Sem valor fixo, a parte é automática (divide
+igualmente, com os centavos de resto ficando com quem lançou); com valor fixo, a
+pessoa fica com aquele valor e o resto divide entre os demais.
+
+A divisão **não muda o lançamento nem a fatura**: ela só alimenta o acerto. Em
+compra parcelada, divide-se o valor de **cada parcela** (uma TV de R$ 300 em 2x
+dividida com uma pessoa gera R$ 75 de acerto em cada mês).
+
+Na tela **Dividir gastos** fica o **acerto do mês**: por pessoa, quanto há a
+receber e a pagar, os itens com total e parte, o botão "Marcar como acertado" e
+uma mensagem de WhatsApp editável (item, data, total, parte, saldo do mês, chave
+Pix opcional cadastrada em **Minha casa** e link de acompanhamento). Nada é
+enviado sem a pessoa confirmar no WhatsApp.
+
+Código: [`src/lib/divisao.ts`](src/lib/divisao.ts) (regras puras) e
+[`tests/unit/divisao.test.ts`](tests/unit/divisao.test.ts).
+
+### Transferências entre contas (1.1.0)
+
+Transferir é mover dinheiro de uma conta para outra — inclusive para
+investimento/reserva (CDI, cofrinho) e entre as divisões Casa/Pessoal/PJ.
+Tecnicamente são **dois lançamentos ligados** (`type = 'transfer'`, um de saída
+e um de entrada), e é o tipo que garante a neutralidade: todas as somas do
+painel filtram `income`/`expense`, então transferência nunca infla receita,
+despesa, limite ou sobra. Ela aparece no extrato das duas contas e ajusta os
+saldos das contas manuais (conta da Pluggy segue com o saldo do banco).
+
+Dá para **programar** a transferência para antes do vencimento de uma conta a
+pagar (ex.: sair do CDI um dia antes do débito) — ela executa na data e, até
+lá, nenhum saldo muda. Editar ou apagar uma transferência ajusta os dois lados
+juntos, nunca um lado só.
 
 ### Dinheiro
 
 Valores são **centavos inteiros** no banco (`bigint`), nunca `float`. O sinal não
 existe no armazenamento: `amount_cents` é sempre positivo e o sentido vem de
-`transactions.type` (`income` / `expense`). O sinal é aplicado uma única vez, na
+`transactions.type` (`income` / `expense` / `transfer`; em transferência, a
+direção vem de `transfer_direction`). O sinal é aplicado uma única vez, na
 exibição — ver [`src/lib/dinheiro.ts`](src/lib/dinheiro.ts).
 
 ---
@@ -304,6 +340,18 @@ arquivo de volta no mesmo caminho.
 ---
 
 ## 11. Roadmap
+
+**Versões da unificação (WeFinance absorvendo o Meu Controle Financeiro):**
+- **1.0.0 — Base sólida:** lockfile corrigido (`npm ci` verde) e migration `0001`
+  com o schema base validado contra o Supabase real.
+- **1.1.0 — Dividir gastos + transferências + menus novos:** divisão por parcela
+  com acerto do mês e mensagem de WhatsApp, transferências neutras entre contas
+  (com programação antes do vencimento) e menus em linguagem do dia a dia
+  (Início, Extrato, A pagar, Dividir gastos, Limites, Metas; "+ Lançar" fixo).
+  As rotas antigas redirecionam para as novas.
+- **Próximas:** 1.2.0 cartões (fatura detalhada, cartões visuais, estorno);
+  1.3.0 captura rápida (câmera, frase/voz, OFX); 1.4.0 saldo livre ×
+  comprometido, extrato em PDF e configuração guiada.
 
 **Pronto agora (Fase 1):**
 - Login individual para você e sua esposa.

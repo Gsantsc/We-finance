@@ -37,6 +37,11 @@ import {
   vencimentoNoMes,
 } from "./contasAPagar";
 import { ApiError } from "./errors";
+import {
+  dividirValorCents,
+  partesPorParcela,
+  type ParticipanteDivisao,
+} from "./divisao";
 
 export type EntityType = "CASA" | "PESSOAL" | "PJ";
 export type AccountType =
@@ -148,9 +153,9 @@ export async function setUserPassword(userId: string, passwordHash: string): Pro
 // Escopo e' a CASA, nao a pessoa: as duas compartilham o mesmo ledger e separar
 // "meus" lancamentos dos "dela" nao faria sentido num app feito para casal.
 export async function exportarDadosDaCasa(householdId: string): Promise<Row> {
-  const [casa, membros, entidades, contas, transacoes, metas, aportes, contasAPagar, orcamentos, regras, lotes] =
+  const [casa, membros, entidades, contas, transacoes, metas, aportes, contasAPagar, orcamentos, regras, lotes, divisoes, programadas] =
     await Promise.all([
-      sql`SELECT id, name, created_at FROM households WHERE id = ${householdId}`,
+      sql`SELECT id, name, created_at, pix_key FROM households WHERE id = ${householdId}`,
       sql`SELECT u.id, u.name, u.email, u.created_at, hm.role, hm.joined_at
           FROM users u JOIN household_members hm ON hm.user_id = u.id
           WHERE hm.household_id = ${householdId}`,
@@ -165,6 +170,8 @@ export async function exportarDadosDaCasa(householdId: string): Promise<Row> {
       sql`SELECT * FROM budgets WHERE household_id = ${householdId}`,
       sql`SELECT * FROM categorization_rules WHERE household_id = ${householdId}`,
       sql`SELECT * FROM import_batches WHERE household_id = ${householdId}`,
+      sql`SELECT * FROM transaction_splits WHERE household_id = ${householdId} ORDER BY month, person_name`,
+      sql`SELECT * FROM scheduled_transfers WHERE household_id = ${householdId} ORDER BY scheduled_date`,
     ]);
 
   return {
@@ -182,6 +189,8 @@ export async function exportarDadosDaCasa(householdId: string): Promise<Row> {
     orcamentos,
     regrasDeCategorizacao: regras,
     lotesDeImportacao: lotes,
+    divisoesDeGastos: divisoes,
+    transferenciasProgramadas: programadas,
   };
 }
 
@@ -203,6 +212,8 @@ export async function excluirCasaEDados(householdId: string): Promise<Row> {
       contagem[rotulo] = r.count ?? 0;
     };
 
+    await apagar("divisoes", tx`DELETE FROM transaction_splits WHERE household_id = ${householdId}`);
+    await apagar("transferenciasProgramadas", tx`DELETE FROM scheduled_transfers WHERE household_id = ${householdId}`);
     await apagar("transacoes", tx`
       DELETE FROM transactions WHERE account_id IN (
         SELECT id FROM accounts WHERE household_id = ${householdId}
@@ -335,7 +346,24 @@ export async function consumeEmailVerificationToken(
 // ---------- Households ----------
 
 function shapeHousehold(row: Row): Row {
-  return { id: row.id, name: row.name, inviteCode: row.invite_code, createdAt: row.created_at };
+  return {
+    id: row.id,
+    name: row.name,
+    inviteCode: row.invite_code,
+    createdAt: row.created_at,
+    pixKey: row.pix_key ?? null,
+  };
+}
+
+// Chave Pix da casa, usada na mensagem de acerto (1.1.0). Fica na casa
+// porque a mensagem sai em nome de quem lancou, nao de um usuario so.
+export async function updateHouseholdPixKey(
+  householdId: string,
+  pixKey: string | null
+): Promise<Row> {
+  const limpa = pixKey?.trim() ? pixKey.trim() : null;
+  await sql`UPDATE households SET pix_key = ${limpa} WHERE id = ${householdId}`;
+  return (await getHousehold(householdId))!;
 }
 
 // 8 bytes = 64 bits. Os 4 bytes originais davam 32 bits, e quem adivinha um
@@ -582,6 +610,13 @@ export async function deleteAccount(householdId: string, id: string): Promise<vo
   if (!veredicto.podeApagar) {
     throw new ApiError(`${veredicto.motivo} ${veredicto.saida}`, 409);
   }
+  // Programadas pendentes envolvendo a conta somem com ela (cascade), mas
+  // cancelar explicitamente deixa o historico coerente.
+  await sql`
+    UPDATE scheduled_transfers SET status = 'cancelada'
+    WHERE household_id = ${householdId} AND status = 'pendente'
+      AND (from_account_id = ${id} OR to_account_id = ${id})
+  `;
   await sql`DELETE FROM accounts WHERE id = ${id}`;
 }
 
@@ -661,8 +696,12 @@ export async function upsertCategoryByName(name: string, icon = "💸", isIncome
 // expomos "amount" em REAIS com SINAL (despesa negativa) - contrato antigo.
 
 // amount (reais, com sinal) a partir de type + amount_cents (positivo, centavos).
-function amountReaisSigned(type: string, amountCents: number | string): number {
+// Transferencia nao e' receita nem despesa: o sinal de EXIBICAO sai da
+// direcao (saida negativa, entrada positiva) para o extrato da conta
+// mostrar o dinheiro indo e vindo sem entrar nos totais do mes.
+function amountReaisSigned(type: string, amountCents: number | string, direction?: string | null): number {
   const cents = Number(amountCents);
+  if (type === "transfer") return toReais(direction === "saida" ? -cents : cents);
   return toReais(type === "expense" ? -cents : cents);
 }
 
@@ -679,8 +718,10 @@ async function shapeTransaction(row: Row): Promise<Row> {
     accountId: row.account_id,
     categoryId: row.category_id,
     description: row.description,
-    amount: amountReaisSigned(row.type, row.amount_cents),
+    amount: amountReaisSigned(row.type, row.amount_cents, row.transfer_direction),
     type: row.type,
+    transferGroupId: row.transfer_group_id ?? null,
+    transferDirection: row.transfer_direction ?? null,
     date: row.date,
     isManual: row.is_manual,
     source: row.source,
@@ -702,14 +743,17 @@ function shapeJoinedTransaction(r: Row): Row {
     accountId: r.account_id,
     categoryId: r.category_id,
     description: r.description,
-    amount: amountReaisSigned(r.type, r.amount_cents),
+    amount: amountReaisSigned(r.type, r.amount_cents, r.transfer_direction),
     type: r.type,
+    transferGroupId: r.transfer_group_id ?? null,
+    transferDirection: r.transfer_direction ?? null,
     date: r.date,
     isManual: r.is_manual,
     source: r.source,
     installmentNumber: r.installment_number,
     installmentTotal: r.installment_total,
     notes: r.notes,
+    divisoes: r.divisoes ?? [],
     account: {
       id: r.account_id,
       entityId: r.a_entity_id,
@@ -781,7 +825,32 @@ export async function listTransactions(householdId: string, filters: {
       t.id ASC
     LIMIT ${limit} OFFSET ${offset}
   `;
-  return rows.map(shapeJoinedTransaction);
+  const shaped = rows.map(shapeJoinedTransaction);
+  // Divisoes da pagina inteira numa query so (o extrato mostra "dividido
+  // com Ana" sem N+1).
+  if (shaped.length > 0) {
+    const ids = shaped.map((t) => t.id as string);
+    const splits = await sql`
+      SELECT id, transaction_id, person_name, person_user_id, share_cents, status
+      FROM transaction_splits
+      WHERE household_id = ${householdId} AND transaction_id = ANY(${ids})
+      ORDER BY created_at ASC
+    `;
+    const porTx = new Map<string, Row[]>();
+    for (const s of splits) {
+      const lista = porTx.get(s.transaction_id) ?? [];
+      lista.push({
+        id: s.id,
+        pessoa: s.person_name,
+        userId: s.person_user_id,
+        parte: toReais(s.share_cents),
+        status: s.status,
+      });
+      porTx.set(s.transaction_id, lista);
+    }
+    for (const t of shaped) t.divisoes = porTx.get(t.id as string) ?? [];
+  }
+  return shaped;
 }
 
 async function assertAccountInHousehold(householdId: string, accountId: string): Promise<void> {
@@ -810,6 +879,75 @@ async function ruleCategoryFor(householdId: string, description: string): Promis
   return null;
 }
 
+// ---------- Divisao de gastos (1.1.0) ----------
+
+export type DivisaoInput = {
+  participantes: { nome: string; valor?: number | null; userId?: string | null }[];
+};
+
+function participantesEmCentavos(divisao?: DivisaoInput | null): ParticipanteDivisao[] {
+  if (!divisao?.participantes?.length) return [];
+  return divisao.participantes.map((p) => ({
+    nome: p.nome.trim(),
+    valorCents: p.valor == null ? null : toCents(Math.abs(p.valor)),
+  }));
+}
+
+// As regras puras de divisao lancam Error generico quando as partes fixas
+// passam do total; na borda do repo isso vira erro de validacao (400),
+// nao 500.
+function partesDaDivisao<T>(calcular: () => T): T {
+  try {
+    return calcular();
+  } catch (e) {
+    throw new ApiError(e instanceof Error ? e.message : "Divisão inválida.", 400, "VALIDACAO");
+  }
+}
+
+async function assertParticipantesValidos(
+  householdId: string,
+  divisao?: DivisaoInput | null
+): Promise<void> {
+  if (!divisao?.participantes?.length) return;
+  // 2 a 4 pessoas no total, contando quem lancou.
+  if (divisao.participantes.length > 3) {
+    throw new ApiError("A divisão aceita no máximo 4 pessoas (você + 3).", 400, "VALIDACAO");
+  }
+  const nomes = new Set<string>();
+  for (const p of divisao.participantes) {
+    const chave = p.nome.trim().toLowerCase();
+    if (!chave) throw new ApiError("Informe o nome de quem participa da divisão.", 400, "VALIDACAO");
+    if (nomes.has(chave)) throw new ApiError(`"${p.nome}" aparece duas vezes na divisão.`, 400, "VALIDACAO");
+    nomes.add(chave);
+    if (p.userId) {
+      const [membro] = await sql`
+        SELECT 1 FROM household_members
+        WHERE household_id = ${householdId} AND user_id = ${p.userId}
+      `;
+      if (!membro) throw new ApiError("Pessoa da divisão não é membro desta casa.", 404);
+    }
+  }
+}
+
+async function inserirSplits(
+  tx: postgres.TransactionSql,
+  householdId: string,
+  transactionId: string,
+  month: string,
+  divisao: DivisaoInput,
+  partes: { nome: string; shareCents: number }[]
+): Promise<void> {
+  for (const parte of partes) {
+    const original = divisao.participantes.find(
+      (p) => p.nome.trim().toLowerCase() === parte.nome.trim().toLowerCase()
+    );
+    await tx`INSERT INTO transaction_splits
+      (id, household_id, transaction_id, person_name, person_user_id, share_cents, status, month, created_at)
+      VALUES (${newId()}, ${householdId}, ${transactionId}, ${parte.nome},
+              ${original?.userId ?? null}, ${parte.shareCents}, 'pendente', ${month}, ${nowIso()})`;
+  }
+}
+
 export async function createTransaction(householdId: string, t: {
   accountId: string;
   description: string;
@@ -818,17 +956,26 @@ export async function createTransaction(householdId: string, t: {
   categoryId?: string | null;
   notes?: string | null;
   createdById?: string | null;
+  divisao?: DivisaoInput | null;
 }): Promise<Row> {
   await assertAccountInHousehold(householdId, t.accountId);
+  await assertParticipantesValidos(householdId, t.divisao);
   const id = newId();
   const type = t.amount < 0 ? "expense" : "income";
   const cents = toCents(Math.abs(t.amount));
   // Sem categoria informada, deixa uma regra pre-preencher (lancamento rapido).
   const categoryId = t.categoryId ?? (await ruleCategoryFor(householdId, t.description));
+  const data = toDateOnly(t.date);
   await inTransaction(async (tx) => {
     await tx`INSERT INTO transactions (id, account_id, category_id, description, type, amount_cents, date, source, is_manual, notes, created_by_id, created_at)
-      VALUES (${id}, ${t.accountId}, ${categoryId}, ${t.description}, ${type}, ${cents}, ${toDateOnly(t.date)}, 'manual', true, ${t.notes ?? null}, ${t.createdById ?? null}, ${nowIso()})`;
+      VALUES (${id}, ${t.accountId}, ${categoryId}, ${t.description}, ${type}, ${cents}, ${data}, 'manual', true, ${t.notes ?? null}, ${t.createdById ?? null}, ${nowIso()})`;
     await applyBalanceDelta(tx, t.accountId, toCents(t.amount));
+    if (t.divisao?.participantes?.length) {
+      const partes = partesDaDivisao(() =>
+        dividirValorCents(cents, participantesEmCentavos(t.divisao!)).partes
+      );
+      await inserirSplits(tx, householdId, id, data.slice(0, 7), t.divisao, partes);
+    }
   });
   const [row] = await sql`SELECT * FROM transactions WHERE id = ${id}`;
   return shapeTransaction(row);
@@ -849,8 +996,10 @@ export async function createInstallmentPurchase(householdId: string, t: {
   createdById?: string | null;
   interestRateBps?: number | null;
   creditor?: string | null;
+  divisao?: DivisaoInput | null;
 }): Promise<{ groupId: string; count: number; installmentCents: number[]; totalCents: number }> {
   await assertAccountInHousehold(householdId, t.accountId);
+  await assertParticipantesValidos(householdId, t.divisao);
   const n = Math.max(2, Math.min(360, Math.trunc(t.installments)));
   const groupId = newId();
   const parts = installmentPlanCents(toCents(Math.abs(t.amount)), n, t.mode);
@@ -858,12 +1007,23 @@ export async function createInstallmentPurchase(householdId: string, t: {
   const categoryId = t.categoryId ?? (await ruleCategoryFor(householdId, t.description));
   const totalCents = parts.reduce((s, x) => s + x, 0);
   const primeiroMes = baseDate.slice(0, 7);
+  // Divisao por parcela: cada parcela gera seus splits com o mes dela.
+  const divisaoPorParcela = t.divisao?.participantes?.length
+    ? partesDaDivisao(() => partesPorParcela(parts, participantesEmCentavos(t.divisao!)))
+    : null;
 
   await inTransaction(async (tx) => {
     for (let i = 0; i < n; i++) {
+      const txId = newId();
+      const dataParcela = addMonths(baseDate, i);
       await tx`INSERT INTO transactions
         (id, account_id, category_id, description, type, amount_cents, date, source, installment_group_id, installment_number, installment_total, is_manual, created_by_id, created_at)
-        VALUES (${newId()}, ${t.accountId}, ${categoryId}, ${t.description}, 'expense', ${parts[i]}, ${addMonths(baseDate, i)}, 'manual', ${groupId}, ${i + 1}, ${n}, true, ${t.createdById ?? null}, ${nowIso()})`;
+        VALUES (${txId}, ${t.accountId}, ${categoryId}, ${t.description}, 'expense', ${parts[i]}, ${dataParcela}, 'manual', ${groupId}, ${i + 1}, ${n}, true, ${t.createdById ?? null}, ${nowIso()})`;
+      if (divisaoPorParcela && t.divisao) {
+        await inserirSplits(
+          tx, householdId, txId, dataParcela.slice(0, 7), t.divisao, divisaoPorParcela[i].partes
+        );
+      }
     }
     // O plano descreve o ACORDO; as parcelas continuam sendo lancamentos comuns.
     // Sem ele, juros e credor teriam que ser repetidos nas N linhas e "quanto
@@ -887,6 +1047,11 @@ export async function updateTransaction(householdId: string, id: string, patch: 
     WHERE t.id = ${id} AND a.household_id = ${householdId}
   `;
   if (!cur) throw new ApiError("Transação não encontrada", 404);
+  // Transferencia tem DOIS lados: editar um lado so quebraria o par.
+  // A edicao dela mora em updateTransfer.
+  if (cur.type === "transfer") {
+    throw new ApiError("Transferência se edita em Contas e cartões, nos dois lados juntos.", 400, "VALIDACAO");
+  }
   if (patch.accountId) await assertAccountInHousehold(householdId, patch.accountId);
 
   const oldSignedCents = cur.type === "expense" ? -Number(cur.amount_cents) : Number(cur.amount_cents);
@@ -1668,6 +1833,25 @@ export async function excluirLancamento(
   `;
   if (!atual) throw new ApiError("Lançamento não encontrado", 404);
 
+  // Transferencia apaga os DOIS lados e devolve os dois saldos - nunca
+  // um lado so, senao o dinheiro some de uma conta sem voltar.
+  if (atual.type === "transfer" && atual.transfer_group_id) {
+    const lados = await sql`
+      SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
+      WHERE t.transfer_group_id = ${atual.transfer_group_id} AND a.household_id = ${householdId}
+    `;
+    await inTransaction(async (tx) => {
+      for (const lado of lados) {
+        const delta = lado.transfer_direction === "saida"
+          ? Number(lado.amount_cents)
+          : -Number(lado.amount_cents);
+        await applyBalanceDelta(tx, lado.account_id, delta);
+        await tx`DELETE FROM transactions WHERE id = ${lado.id}`;
+      }
+    });
+    return { removidos: lados.length };
+  }
+
   const futuras = escopo === "esta_e_futuras" && Boolean(atual.installment_group_id);
   const alvo = futuras
     ? await sql`SELECT id FROM transactions
@@ -2248,4 +2432,403 @@ export async function spendingByCategory(householdId: string, month: number, yea
     ORDER BY gasto DESC
   `;
   return rows.map((r) => ({ id: r.id, name: r.name, icon: r.icon, gasto: toReais(r.gasto) }));
+}
+
+// ---------- Acerto do mes (1.1.0) ----------
+
+// Pessoas ja usadas em divisoes + membros da casa, para o campo de nome
+// sugerir em vez de fazer digitar tudo de novo.
+export async function listPessoasDivisao(householdId: string): Promise<Row[]> {
+  const [usadas, membros] = await Promise.all([
+    sql`SELECT DISTINCT person_name, person_user_id FROM transaction_splits
+        WHERE household_id = ${householdId} ORDER BY person_name ASC`,
+    listHouseholdMembers(householdId),
+  ]);
+  const porNome = new Map<string, Row>();
+  for (const m of membros) {
+    porNome.set(m.name.toLowerCase(), { nome: m.name, userId: m.id, membro: true });
+  }
+  for (const u of usadas) {
+    const chave = u.person_name.toLowerCase();
+    if (!porNome.has(chave)) {
+      porNome.set(chave, { nome: u.person_name, userId: u.person_user_id, membro: Boolean(u.person_user_id) });
+    }
+  }
+  return [...porNome.values()].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+}
+
+function shapeItemAcerto(r: Row): Row {
+  return {
+    id: r.id,
+    transactionId: r.transaction_id,
+    pessoa: r.person_name,
+    userId: r.person_user_id,
+    descricao: r.description,
+    data: r.date,
+    total: toReais(r.amount_cents),
+    totalCents: Number(r.amount_cents),
+    parte: toReais(r.share_cents),
+    parteCents: Number(r.share_cents),
+    status: r.status,
+    // Gasto dividido: a pessoa deve a parte. Receita dividida: a parte
+    // e' dela, entao a casa deve para ela.
+    direcao: r.type === "expense" ? "a_receber" : "a_pagar",
+    parcela: r.installment_number,
+    parcelaTotal: r.installment_total,
+  };
+}
+
+// Itens do acerto de um mes, agrupados por pessoa com os saldos.
+export async function acertoDoMes(householdId: string, month: string): Promise<Row> {
+  const rows = await sql`
+    SELECT s.id, s.transaction_id, s.person_name, s.person_user_id, s.share_cents, s.status,
+           t.description, t.date, t.amount_cents, t.type,
+           t.installment_number, t.installment_total
+    FROM transaction_splits s
+    JOIN transactions t ON t.id = s.transaction_id
+    WHERE s.household_id = ${householdId} AND s.month = ${month}
+    ORDER BY s.person_name ASC, t.date ASC, t.id ASC
+  `;
+  const itens = rows.map(shapeItemAcerto);
+  const porPessoa = new Map<string, Row>();
+  for (const item of itens) {
+    const chave = item.pessoa.toLowerCase();
+    const atual = porPessoa.get(chave) ?? {
+      pessoa: item.pessoa,
+      userId: item.userId,
+      aReceber: 0,
+      aPagar: 0,
+      saldo: 0,
+      acertado: 0,
+      itens: [] as Row[],
+    };
+    atual.itens.push(item);
+    if (item.status === "acertado") atual.acertado += item.parte;
+    else if (item.direcao === "a_receber") atual.aReceber += item.parte;
+    else atual.aPagar += item.parte;
+    atual.saldo = atual.aReceber - atual.aPagar;
+    porPessoa.set(chave, atual);
+  }
+  const casa = await getHousehold(householdId);
+  return {
+    month,
+    pixKey: casa?.pixKey ?? null,
+    pessoas: [...porPessoa.values()].sort((a, b) => a.pessoa.localeCompare(b.pessoa, "pt-BR")),
+  };
+}
+
+// Marca/desmarca acerto: por ids de split ou por pessoa+mes inteiro.
+export async function marcarAcertado(
+  householdId: string,
+  alvo: { ids?: string[]; pessoa?: string; month?: string },
+  acertado: boolean
+): Promise<{ alterados: number }> {
+  const status = acertado ? "acertado" : "pendente";
+  const quando = acertado ? nowIso() : null;
+  let alterados = 0;
+  if (alvo.ids?.length) {
+    // Valida TODOS os ids antes de atualizar: se algum nao for da casa,
+    // nada muda (sem update parcial).
+    const encontrados = await sql`
+      SELECT id FROM transaction_splits
+      WHERE household_id = ${householdId} AND id = ANY(${alvo.ids})
+    `;
+    if (encontrados.length !== alvo.ids.length) {
+      throw new ApiError("Algum item do acerto não foi encontrado.", 404);
+    }
+    const rows = await sql`
+      UPDATE transaction_splits SET status = ${status}, settled_at = ${quando}
+      WHERE household_id = ${householdId} AND id = ANY(${alvo.ids})
+      RETURNING id
+    `;
+    alterados = rows.length;
+  } else if (alvo.pessoa && alvo.month) {
+    const rows = await sql`
+      UPDATE transaction_splits SET status = ${status}, settled_at = ${quando}
+      WHERE household_id = ${householdId} AND month = ${alvo.month}
+        AND lower(person_name) = ${alvo.pessoa.toLowerCase()}
+      RETURNING id
+    `;
+    alterados = rows.length;
+    if (alterados === 0) throw new ApiError("Nenhum item de acerto para essa pessoa neste mês.", 404);
+  } else {
+    throw new ApiError("Informe os itens ou a pessoa e o mês do acerto.", 400, "VALIDACAO");
+  }
+  return { alterados };
+}
+
+// Remove uma divisao (a pessoa saiu do rateio). O lancamento continua
+// inteiro - divisao nunca mexeu no total.
+export async function removerSplit(householdId: string, id: string): Promise<void> {
+  const rows = await sql`
+    DELETE FROM transaction_splits
+    WHERE household_id = ${householdId} AND id = ${id}
+    RETURNING id
+  `;
+  if (rows.length === 0) throw new ApiError("Divisão não encontrada", 404);
+}
+
+// ---------- Transferencias entre contas (1.1.0) ----------
+
+function shapeTransferencia(saida: Row, entrada: Row, nomes: Map<string, string>): Row {
+  return {
+    groupId: saida.transfer_group_id,
+    descricao: saida.description.replace(/^Transferência para .*$/, "Transferência"),
+    valor: toReais(saida.amount_cents),
+    valorCents: Number(saida.amount_cents),
+    data: saida.date,
+    deContaId: saida.account_id,
+    deConta: nomes.get(saida.account_id) ?? null,
+    paraContaId: entrada.account_id,
+    paraConta: nomes.get(entrada.account_id) ?? null,
+  };
+}
+
+async function nomesDasContas(householdId: string): Promise<Map<string, string>> {
+  const rows = await sql`SELECT id, name FROM accounts WHERE household_id = ${householdId}`;
+  return new Map(rows.map((r) => [r.id as string, r.name as string]));
+}
+
+export async function listTransfers(householdId: string, month?: string | null): Promise<Row[]> {
+  const rows = await sql`
+    SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE a.household_id = ${householdId} AND t.type = 'transfer'
+      ${month ? sql`AND substr(t.date, 1, 7) = ${month}` : sql``}
+    ORDER BY t.date DESC, t.id ASC
+  `;
+  const nomes = await nomesDasContas(householdId);
+  const grupos = new Map<string, { saida?: Row; entrada?: Row }>();
+  for (const r of rows) {
+    const g = grupos.get(r.transfer_group_id) ?? {};
+    if (r.transfer_direction === "saida") g.saida = r;
+    else g.entrada = r;
+    grupos.set(r.transfer_group_id, g);
+  }
+  return [...grupos.values()]
+    .filter((g) => g.saida && g.entrada)
+    .map((g) => shapeTransferencia(g.saida!, g.entrada!, nomes));
+}
+
+// Cria o par saida/entrada e ajusta os saldos das contas manuais.
+// Contas da Pluggy nao tem saldo ajustado aqui (o saldo vem do banco),
+// igual aos lancamentos comuns.
+async function criarParTransferencia(
+  tx: postgres.TransactionSql,
+  householdId: string,
+  p: {
+    fromAccountId: string;
+    toAccountId: string;
+    amountCents: number;
+    description?: string | null;
+    date: string;
+    createdById?: string | null;
+  }
+): Promise<string> {
+  const groupId = newId();
+  const nomes = new Map<string, string>();
+  for (const contaId of [p.fromAccountId, p.toAccountId]) {
+    const [conta] = await tx`SELECT name FROM accounts WHERE id = ${contaId}`;
+    nomes.set(contaId, conta?.name ?? "conta");
+  }
+  const base = p.description?.trim() || "Transferência";
+  const data = toDateOnly(p.date);
+  await tx`INSERT INTO transactions
+    (id, account_id, description, type, amount_cents, date, source, transfer_group_id, transfer_direction, is_manual, created_by_id, created_at)
+    VALUES (${newId()}, ${p.fromAccountId}, ${`${base} para ${nomes.get(p.toAccountId)}`}, 'transfer',
+            ${p.amountCents}, ${data}, 'transfer', ${groupId}, 'saida', true, ${p.createdById ?? null}, ${nowIso()})`;
+  await tx`INSERT INTO transactions
+    (id, account_id, description, type, amount_cents, date, source, transfer_group_id, transfer_direction, is_manual, created_by_id, created_at)
+    VALUES (${newId()}, ${p.toAccountId}, ${`${base} de ${nomes.get(p.fromAccountId)}`}, 'transfer',
+            ${p.amountCents}, ${data}, 'transfer', ${groupId}, 'entrada', true, ${p.createdById ?? null}, ${nowIso()})`;
+  await applyBalanceDelta(tx, p.fromAccountId, -p.amountCents);
+  await applyBalanceDelta(tx, p.toAccountId, p.amountCents);
+  return groupId;
+}
+
+export async function createTransfer(householdId: string, p: {
+  fromAccountId: string;
+  toAccountId: string;
+  amount: number; // reais, positivo
+  description?: string | null;
+  date: string;
+  createdById?: string | null;
+}): Promise<Row> {
+  if (p.fromAccountId === p.toAccountId) {
+    throw new ApiError("Escolha duas contas diferentes para transferir.", 400, "VALIDACAO");
+  }
+  await assertAccountInHousehold(householdId, p.fromAccountId);
+  await assertAccountInHousehold(householdId, p.toAccountId);
+  const cents = toCents(Math.abs(p.amount));
+  if (cents <= 0) throw new ApiError("Informe um valor maior que zero.", 400, "VALIDACAO");
+  const groupId = await inTransaction((tx) =>
+    criarParTransferencia(tx, householdId, {
+      fromAccountId: p.fromAccountId,
+      toAccountId: p.toAccountId,
+      amountCents: cents,
+      description: p.description,
+      date: p.date,
+      createdById: p.createdById,
+    })
+  );
+  const [criada] = (await listTransfers(householdId)).filter((t) => t.groupId === groupId);
+  return criada;
+}
+
+async function ladosDaTransferencia(householdId: string, groupId: string): Promise<{ saida: Row; entrada: Row }> {
+  const rows = await sql`
+    SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE t.transfer_group_id = ${groupId} AND a.household_id = ${householdId}
+  `;
+  const saida = rows.find((r) => r.transfer_direction === "saida");
+  const entrada = rows.find((r) => r.transfer_direction === "entrada");
+  if (!saida || !entrada) throw new ApiError("Transferência não encontrada", 404);
+  return { saida, entrada };
+}
+
+// Editar ajusta os DOIS lados e os DOIS saldos na mesma transacao.
+export async function updateTransfer(householdId: string, groupId: string, patch: {
+  amount?: number;
+  date?: string;
+  description?: string;
+}): Promise<Row> {
+  const { saida, entrada } = await ladosDaTransferencia(householdId, groupId);
+  const centsAntigo = Number(saida.amount_cents);
+  const centsNovo = patch.amount === undefined ? centsAntigo : toCents(Math.abs(patch.amount));
+  if (centsNovo <= 0) throw new ApiError("Informe um valor maior que zero.", 400, "VALIDACAO");
+  const data = patch.date ? toDateOnly(patch.date) : saida.date;
+  const nomes = await nomesDasContas(householdId);
+  const base = patch.description?.trim()
+    || saida.description.replace(/ para .*$/, "");
+  await inTransaction(async (tx) => {
+    await tx`UPDATE transactions SET
+        amount_cents = ${centsNovo}, date = ${data},
+        description = ${`${base} para ${nomes.get(entrada.account_id) ?? "conta"}`}
+      WHERE id = ${saida.id}`;
+    await tx`UPDATE transactions SET
+        amount_cents = ${centsNovo}, date = ${data},
+        description = ${`${base} de ${nomes.get(saida.account_id) ?? "conta"}`}
+      WHERE id = ${entrada.id}`;
+    const diferenca = centsNovo - centsAntigo;
+    await applyBalanceDelta(tx, saida.account_id, -diferenca);
+    await applyBalanceDelta(tx, entrada.account_id, diferenca);
+  });
+  const [atualizada] = (await listTransfers(householdId)).filter((t) => t.groupId === groupId);
+  return atualizada;
+}
+
+export async function deleteTransfer(householdId: string, groupId: string): Promise<void> {
+  const { saida, entrada } = await ladosDaTransferencia(householdId, groupId);
+  await inTransaction(async (tx) => {
+    await applyBalanceDelta(tx, saida.account_id, Number(saida.amount_cents));
+    await applyBalanceDelta(tx, entrada.account_id, -Number(entrada.amount_cents));
+    await tx`DELETE FROM transactions WHERE transfer_group_id = ${groupId}`;
+  });
+}
+
+// ---------- Transferencias programadas ----------
+
+function shapeScheduled(r: Row, nomes: Map<string, string>): Row {
+  return {
+    id: r.id,
+    deContaId: r.from_account_id,
+    deConta: nomes.get(r.from_account_id) ?? null,
+    paraContaId: r.to_account_id,
+    paraConta: nomes.get(r.to_account_id) ?? null,
+    valor: toReais(r.amount_cents),
+    descricao: r.description,
+    dataProgramada: r.scheduled_date,
+    billId: r.bill_id,
+    status: r.status,
+    executadaEm: r.executed_at,
+  };
+}
+
+export async function createScheduledTransfer(householdId: string, p: {
+  fromAccountId: string;
+  toAccountId: string;
+  amount: number;
+  description?: string | null;
+  scheduledDate: string;
+  billId?: string | null;
+  createdById?: string | null;
+}): Promise<Row> {
+  if (p.fromAccountId === p.toAccountId) {
+    throw new ApiError("Escolha duas contas diferentes para transferir.", 400, "VALIDACAO");
+  }
+  await assertAccountInHousehold(householdId, p.fromAccountId);
+  await assertAccountInHousehold(householdId, p.toAccountId);
+  const cents = toCents(Math.abs(p.amount));
+  if (cents <= 0) throw new ApiError("Informe um valor maior que zero.", 400, "VALIDACAO");
+  if (p.billId) {
+    const [bill] = await sql`
+      SELECT id FROM bills WHERE id = ${p.billId} AND household_id = ${householdId}
+    `;
+    if (!bill) throw new ApiError("Conta a pagar não encontrada", 404);
+  }
+  const id = newId();
+  await sql`INSERT INTO scheduled_transfers
+    (id, household_id, from_account_id, to_account_id, amount_cents, description,
+     scheduled_date, bill_id, status, created_by_id, created_at)
+    VALUES (${id}, ${householdId}, ${p.fromAccountId}, ${p.toAccountId}, ${cents},
+            ${p.description?.trim() || "Transferência"}, ${toDateOnly(p.scheduledDate)},
+            ${p.billId ?? null}, 'pendente', ${p.createdById ?? null}, ${nowIso()})`;
+  // Programada para hoje (ou atrasada) executa na hora.
+  await executarTransferenciasAgendadas(householdId);
+  const [criada] = (await listScheduledTransfers(householdId)).filter((s) => s.id === id);
+  return criada;
+}
+
+export async function listScheduledTransfers(householdId: string): Promise<Row[]> {
+  const rows = await sql`
+    SELECT * FROM scheduled_transfers
+    WHERE household_id = ${householdId}
+    ORDER BY scheduled_date DESC, created_at DESC
+  `;
+  const nomes = await nomesDasContas(householdId);
+  return rows.map((r) => shapeScheduled(r, nomes));
+}
+
+export async function cancelScheduledTransfer(householdId: string, id: string): Promise<void> {
+  const rows = await sql`
+    UPDATE scheduled_transfers SET status = 'cancelada'
+    WHERE household_id = ${householdId} AND id = ${id} AND status = 'pendente'
+    RETURNING id
+  `;
+  if (rows.length === 0) {
+    throw new ApiError("Transferência programada não encontrada ou já executada.", 404);
+  }
+}
+
+// Executa as programadas vencidas. Idempotente: o status vira
+// 'executada' na mesma transacao que cria o par, entao rodar duas
+// vezes (duas telas abertas) nao duplica a transferencia.
+export async function executarTransferenciasAgendadas(householdId: string): Promise<number> {
+  const hoje = dataDeHojeSP();
+  const vencidas = await sql`
+    SELECT * FROM scheduled_transfers
+    WHERE household_id = ${householdId} AND status = 'pendente' AND scheduled_date <= ${hoje}
+    ORDER BY scheduled_date ASC
+  `;
+  let executadas = 0;
+  for (const s of vencidas) {
+    await inTransaction(async (tx) => {
+      const [marcada] = await tx`
+        UPDATE scheduled_transfers SET status = 'executada', executed_at = ${nowIso()}
+        WHERE id = ${s.id} AND status = 'pendente'
+        RETURNING id
+      `;
+      if (!marcada) return;
+      const groupId = await criarParTransferencia(tx, householdId, {
+        fromAccountId: s.from_account_id,
+        toAccountId: s.to_account_id,
+        amountCents: Number(s.amount_cents),
+        description: s.description,
+        date: s.scheduled_date,
+        createdById: s.created_by_id,
+      });
+      await tx`UPDATE scheduled_transfers SET executed_transfer_group_id = ${groupId} WHERE id = ${s.id}`;
+      executadas++;
+    });
+  }
+  return executadas;
 }

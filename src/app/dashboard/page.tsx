@@ -312,6 +312,27 @@ export default function DashboardPage() {
 
   const casal = dados?.colunas.find((c) => c.isTotal);
   const pessoas = dados?.colunas.filter((c) => !c.isTotal) ?? [];
+
+  // Acerto do mes (1.1.0): card so aparece quando ha divisao pendente -
+  // quem nao divide gasto nao precisa ver um card zerado todo dia.
+  const [acerto, setAcerto] = useState<{ receber: number; pagar: number; pessoas: number } | null>(null);
+  useEffect(() => {
+    let cancelado = false;
+    getJson<{ pessoas: { aReceber: number; aPagar: number }[] }>(`/api/dividir?mes=${mes}`)
+      .then((r) => {
+        if (cancelado) return;
+        const lista = r.pessoas ?? [];
+        const receber = lista.reduce((s, p) => s + p.aReceber, 0);
+        const pagar = lista.reduce((s, p) => s + p.aPagar, 0);
+        setAcerto(receber + pagar > 0 ? { receber, pagar, pessoas: lista.length } : null);
+      })
+      .catch(() => {
+        if (!cancelado) setAcerto(null);
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [mes]);
   // Primeira carga = esqueleto. Troca de mes = mantem o mes anterior esmaecido.
   const primeiraCarga = carregando && !dados;
   const meses = dados?.mesesDisponiveis?.length ? dados.mesesDisponiveis : [mes];
@@ -324,13 +345,13 @@ export default function DashboardPage() {
 
         <section className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="eyebrow text-honey-deep">Painel do mês</p>
+            <p className="eyebrow text-honey-deep">Início</p>
             <h1 className="mt-1 font-serif text-4xl text-ink">{tituloMes(mes)}</h1>
             <p className="mt-1 text-sm text-sage">
               {dados ? `${dados.contas.total} conta(s) cadastrada(s).` : "Carregando..."}
             </p>
           </div>
-          <Link href="/novo" className="btn-primary">+ Lançar gasto</Link>
+          <Link href="/novo" className="btn-primary">+ Lançar</Link>
         </section>
 
         {/* Filtro unico acima de tudo que ele afeta - nunca dentro de um card. */}
@@ -393,7 +414,7 @@ export default function DashboardPage() {
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <Link href="/novo" className="btn-primary text-sm">Lançar meu salário</Link>
-              <Link href="/importar" className="btn-ghost text-sm">Ou importar o extrato</Link>
+              <Link href="/importar-extrato" className="btn-ghost text-sm">Ou importar o extrato</Link>
             </div>
           </div>
         )}
@@ -433,6 +454,28 @@ export default function DashboardPage() {
               </section>
 
               <CompromissosDoMes dados={dados?.compromissos} />
+
+              {acerto && (
+                <Link
+                  href="/dividir"
+                  className="card flex flex-wrap items-center justify-between gap-3 p-5 transition-colors hover:bg-pine/[0.03]"
+                >
+                  <div>
+                    <p className="eyebrow">Acerto do mês</p>
+                    <p className="mt-1 text-sm text-ink/80">
+                      {acerto.receber > 0 && (
+                        <>A receber <strong><Money valor={acerto.receber} fluxo="neutro" semCor /></strong></>
+                      )}
+                      {acerto.receber > 0 && acerto.pagar > 0 && " · "}
+                      {acerto.pagar > 0 && (
+                        <>A pagar <strong><Money valor={acerto.pagar} fluxo="neutro" semCor /></strong></>
+                      )}{" "}
+                      — {acerto.pessoas} pessoa(s) no rateio.
+                    </p>
+                  </div>
+                  <span className="btn-primary text-sm">Ver acerto</span>
+                </Link>
+              )}
 
               <GraficoEvolucao dados={dados?.evolucao ?? []} />
 
@@ -520,7 +563,7 @@ export default function DashboardPage() {
 
                 {pessoas.length === 0 && (
                   <p className="text-sm text-sage">
-                    Defina o dono em <Link href="/entidades" className="link-honey">De quem é o dinheiro</Link> para
+                    Defina o dono em <Link href="/casa-e-pessoas" className="link-honey">Casa e pessoas</Link> para
                     separar por pessoa.
                   </p>
                 )}
@@ -590,7 +633,7 @@ export default function DashboardPage() {
               <section className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="eyebrow">Últimos lançamentos</h2>
-                  <Link href="/transacoes" className="link-honey text-sm">Ver todos</Link>
+                  <Link href="/extrato" className="link-honey text-sm">Ver todos</Link>
                 </div>
                 <div className="card divide-y divide-pine/8">
                   {(dados?.ultimosLancamentos ?? []).map((t: any) => (

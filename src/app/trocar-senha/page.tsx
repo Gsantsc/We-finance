@@ -23,7 +23,7 @@ export default function TrocarSenhaPage() {
     try {
       await postJson("/api/auth/trocar-senha", { newPassword: form.newPassword });
       await update(); // limpa o mustChangePassword do JWT antes de seguir
-      router.push("/dashboard");
+      router.push("/inicio");
     } catch (err) {
       setErro(mensagemDeErro(err));
     } finally {

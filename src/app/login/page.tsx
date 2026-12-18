@@ -41,7 +41,7 @@ function LoginForm() {
       return;
     }
     const session = await getSession();
-    router.push(session?.user?.mustChangePassword ? "/trocar-senha" : "/dashboard");
+    router.push(session?.user?.mustChangePassword ? "/trocar-senha" : "/inicio");
   }
 
   return (

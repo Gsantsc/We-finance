@@ -23,6 +23,14 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 
+  /* Barra inferior fixa do celular: reserva espaco para ela nao cobrir o
+     fim do conteudo. No desktop a navegacao e' no topo e nao precisa. */
+  @media (max-width: 1023px) {
+    body {
+      padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+    }
+  }
+
   @media (display-mode: standalone) {
     body {
       padding-top: env(safe-area-inset-top);

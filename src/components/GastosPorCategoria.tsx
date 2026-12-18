@@ -50,7 +50,7 @@ export default function GastosPorCategoria({
   function abrirLancamentos(c: GastoCategoria) {
     const q = new URLSearchParams({ mes });
     if (c.id) q.set("categoria", c.id);
-    router.push(`/transacoes?${q}`);
+    router.push(`/extrato?${q}`);
   }
 
   return (
