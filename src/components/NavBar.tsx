@@ -27,7 +27,7 @@ const mais = [
   { href: "/contas", label: "Contas e cartões", desc: "Onde o dinheiro fica: banco, cartão, VA, VR, investimento." },
   { href: "/casa-e-pessoas", label: "Casa e pessoas", desc: "Separe o que é da casa, o que é de cada um e o que é da PJ." },
   { href: "/categorias", label: "Categorias", desc: "Regras que organizam sozinhas: \"contém iFood\" vira Alimentação." },
-  { href: "/importar-extrato", label: "Importar extrato", desc: "Traga o extrato do banco por arquivo CSV." },
+  { href: "/importar-extrato", label: "Importar extrato", desc: "Traga o extrato do banco em OFX ou CSV, sem duplicar." },
   { href: "/minha-casa", label: "Minha casa", desc: "Membros, convite, chave Pix e seus dados." },
 ];
 

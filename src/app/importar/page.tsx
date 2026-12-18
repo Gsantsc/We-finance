@@ -6,6 +6,7 @@ import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import { getJson, postJson, mensagemDeErro } from "@/lib/http";
 import { parseCSV, parseAmount, parseDateBR } from "@/lib/csv";
+import { parseOfx, pareceOfx, type LinhaOfx } from "@/lib/ofx";
 import Money from "@/components/Money";
 
 type Account = { id: string; name: string; entity?: { name: string } | null };
@@ -21,6 +22,10 @@ export default function ImportarPage() {
   const [filename, setFilename] = useState("");
   const [headers, setHeaders] = useState<string[]>([]);
   const [rows, setRows] = useState<string[][]>([]);
+  const [formato, setFormato] = useState<"csv" | "ofx">("csv");
+  const [linhasOfx, setLinhasOfx] = useState<LinhaOfx[]>([]);
+  // Duplicados segundo o servidor (mesmo FITID/fingerprint já na conta).
+  const [duplicadosServidor, setDuplicadosServidor] = useState<boolean[]>([]);
 
   // Indices das colunas mapeadas (string para caber no <select>).
   const [map, setMap] = useState({ date: NADA, description: NADA, amount: NADA, category: NADA });
@@ -41,7 +46,26 @@ export default function ImportarPage() {
     setFilename(file.name);
     const reader = new FileReader();
     reader.onload = () => {
-      const grid = parseCSV(String(reader.result ?? ""));
+      const texto = String(reader.result ?? "");
+      setDuplicadosServidor([]);
+      // OFX: o formato do banco já vem estruturado (com FITID contra
+      // duplicados); não precisa mapear colunas.
+      if (pareceOfx(texto) || file.name.toLowerCase().endsWith(".ofx")) {
+        const linhas = parseOfx(texto);
+        if (linhas.length === 0) {
+          setErro("Não achei lançamentos nesse arquivo OFX. Confira se ele é o extrato exportado pelo banco.");
+          setLinhasOfx([]);
+          return;
+        }
+        setFormato("ofx");
+        setLinhasOfx(linhas);
+        setHeaders([]);
+        setRows([]);
+        return;
+      }
+      setFormato("csv");
+      setLinhasOfx([]);
+      const grid = parseCSV(texto);
       if (grid.length < 2) {
         setErro("A planilha precisa ter um cabecalho e ao menos uma linha.");
         setHeaders([]);
@@ -64,8 +88,18 @@ export default function ImportarPage() {
     reader.readAsText(file, "utf-8");
   }
 
-  // Linhas convertidas + validadas para preview e envio.
+  // Linhas convertidas + validadas para preview e envio (CSV ou OFX).
   const parsed = useMemo(() => {
+    if (formato === "ofx") {
+      return linhasOfx.map((l) => ({
+        date: l.date,
+        description: l.description,
+        amount: l.amount,
+        categoryName: null as string | null,
+        fitid: l.fitid,
+        valido: true,
+      }));
+    }
     const di = Number(map.date);
     const desci = Number(map.description);
     const ai = Number(map.amount);
@@ -78,13 +112,57 @@ export default function ImportarPage() {
       const description = (r[desci] ?? "").trim();
       const categoryName = ci >= 0 ? (r[ci] ?? "").trim() || null : null;
       const valido = !!date && amount !== null && amount !== 0 && description.length > 0;
-      return { date, description, amount, categoryName, valido };
+      return { date, description, amount, categoryName, fitid: null as string | null, valido };
     });
-  }, [rows, map, positivoEhGasto]);
+  }, [formato, linhasOfx, rows, map, positivoEhGasto]);
 
-  const validos = parsed.filter((p) => p.valido);
-  const invalidos = parsed.length - validos.length;
+  // Duplicado = repetido dentro do próprio arquivo OU já importado antes
+  // (o servidor confirma pelo FITID/fingerprint na prévia).
+  const marcados = useMemo(() => {
+    const vistos = new Set<string>();
+    return parsed.map((p, i) => {
+      const chave = p.fitid ?? `${p.date}|${p.amount}|${p.description.toLowerCase()}`;
+      const repetidoNoArquivo = vistos.has(chave);
+      vistos.add(chave);
+      const jaImportado = Boolean(duplicadosServidor[i]);
+      return { ...p, duplicado: repetidoNoArquivo || jaImportado, jaImportado, repetidoNoArquivo };
+    });
+  }, [parsed, duplicadosServidor]);
+
+  const validos = marcados.filter((p) => p.valido && !p.duplicado);
+  const duplicados = marcados.filter((p) => p.valido && p.duplicado).length;
+  const invalidos = marcados.length - marcados.filter((p) => p.valido).length;
   const podeImportar = accountId && validos.length > 0;
+
+  // Pergunta ao servidor o que já existe na conta (nada é gravado).
+  useEffect(() => {
+    if (!accountId || parsed.length === 0) {
+      setDuplicadosServidor([]);
+      return;
+    }
+    const linhas = parsed.filter((p) => p.valido);
+    if (linhas.length === 0) return;
+    let cancelado = false;
+    postJson<{ duplicados: boolean[] }>("/api/transacoes/importar/preview", {
+      accountId,
+      format: formato,
+      rows: parsed.map((p) => ({
+        date: p.date ?? "1970-01-01",
+        description: p.description || "-",
+        amount: p.amount ?? 1,
+        fitid: p.fitid,
+      })),
+    })
+      .then((r) => {
+        if (!cancelado) setDuplicadosServidor(r.duplicados ?? []);
+      })
+      .catch(() => {
+        if (!cancelado) setDuplicadosServidor([]);
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [accountId, parsed, formato]);
 
   async function importar() {
     setEnviando(true);
@@ -93,14 +171,16 @@ export default function ImportarPage() {
       const res = await postJson<{ created: number; skipped: number }>("/api/transacoes/importar", {
         accountId,
         filename,
+        format: formato,
         rows: validos.map((v) => ({
           date: v.date,
           description: v.description,
           amount: v.amount,
           categoryName: v.categoryName,
+          fitid: v.fitid,
         })),
       });
-      setResultado(res);
+      setResultado({ created: res.created, skipped: res.skipped + duplicados });
     } catch (e) {
       setErro(mensagemDeErro(e));
     } finally {
@@ -127,9 +207,9 @@ export default function ImportarPage() {
           <p className="eyebrow text-honey-deep">Migrar histórico</p>
           <h1 className="mt-1 font-serif text-3xl text-ink">Importar extrato</h1>
           <p className="mt-1 text-sm text-sage">
-            Traga seus gastos de uma planilha em CSV. No Excel ou Google Sheets:
-            Arquivo → Salvar como / Baixar → CSV. O arquivo fica no seu navegador;
-            só os lançamentos escolhidos são enviados.
+            Traga seus gastos do extrato do banco: <strong>OFX</strong> (recomendado —
+            o app reconhece o que já foi importado e não duplica) ou planilha em CSV.
+            O arquivo fica no seu navegador; só os lançamentos escolhidos são enviados.
           </p>
         </div>
 
@@ -153,6 +233,8 @@ export default function ImportarPage() {
                   setResultado(null);
                   setHeaders([]);
                   setRows([]);
+                  setLinhasOfx([]);
+                  setDuplicadosServidor([]);
                   setFilename("");
                 }}
                 className="btn-ghost"
@@ -184,15 +266,19 @@ export default function ImportarPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="arquivo" className="eyebrow">Arquivo CSV</label>
+                <label htmlFor="arquivo" className="eyebrow">Arquivo OFX ou CSV</label>
                 <input
                   id="arquivo"
                   type="file"
-                  accept=".csv,text/csv"
+                  accept=".ofx,.csv,text/csv,application/x-ofx"
                   onChange={handleFile}
                   className="block w-full text-sm text-ink file:mr-3 file:rounded-lg file:border-0 file:bg-pine file:px-4 file:py-2 file:text-sm file:font-semibold file:text-cream hover:file:bg-pine-700"
                 />
-                {filename && <p className="text-xs text-sage">{filename} · {rows.length} linha(s)</p>}
+                {filename && (
+                  <p className="text-xs text-sage">
+                    {filename} · {formato === "ofx" ? `${linhasOfx.length} lançamento(s) no OFX` : `${rows.length} linha(s)`}
+                  </p>
+                )}
               </div>
             </section>
 
@@ -232,12 +318,14 @@ export default function ImportarPage() {
             )}
 
             {/* Passo 3 — preview */}
-            {parsed.length > 0 && (
+            {marcados.length > 0 && (
               <section className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="eyebrow">Previa</h2>
                   <p className="text-xs text-sage">
-                    {validos.length} pronto(s){invalidos > 0 && ` · ${invalidos} com problema (serão ignorados)`}
+                    {validos.length} novo(s) para importar
+                    {duplicados > 0 && ` · ${duplicados} duplicado(s) (não entram de novo)`}
+                    {invalidos > 0 && ` · ${invalidos} com problema (serão ignorados)`}
                   </p>
                 </div>
                 <div className="card overflow-x-auto">
@@ -251,12 +339,19 @@ export default function ImportarPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {parsed.slice(0, 12).map((p, i) => (
-                        <tr key={i} className={`border-t border-pine/8 ${p.valido ? "" : "bg-clay/[0.04]"}`}>
+                      {marcados.slice(0, 12).map((p, i) => (
+                        <tr key={i} className={`border-t border-pine/8 ${p.valido && !p.duplicado ? "" : "bg-clay/[0.04]"}`}>
                           <td className="px-4 py-2 text-sage">
                             {p.date ?? <span className="text-clay">data inválida</span>}
                           </td>
-                          <td className="px-4 py-2 text-ink">{p.description || <span className="text-clay">vazia</span>}</td>
+                          <td className="px-4 py-2 text-ink">
+                            {p.description || <span className="text-clay">vazia</span>}
+                            {p.duplicado && (
+                              <span className="ml-2 rounded-full bg-clay/10 px-2 py-0.5 text-xs font-medium text-clay">
+                                {p.jaImportado ? "já importado" : "repetido no arquivo"}
+                              </span>
+                            )}
+                          </td>
                           <td className="px-4 py-2 text-sage">{p.categoryName ?? "-"}</td>
                           <td className={`px-4 py-2 text-right font-semibold tnum ${
                             p.amount == null ? "text-clay" : p.amount < 0 ? "text-clay" : "text-pine-600"
@@ -267,8 +362,8 @@ export default function ImportarPage() {
                       ))}
                     </tbody>
                   </table>
-                  {parsed.length > 12 && (
-                    <p className="px-4 py-2 text-xs text-sage">+ {parsed.length - 12} linha(s) não mostradas.</p>
+                  {marcados.length > 12 && (
+                    <p className="px-4 py-2 text-xs text-sage">+ {marcados.length - 12} linha(s) não mostradas.</p>
                   )}
                 </div>
 
@@ -276,7 +371,9 @@ export default function ImportarPage() {
                   {enviando
                     ? "Importando..."
                     : accountId
-                    ? `Importar ${validos.length} lançamento(s)`
+                    ? validos.length > 0
+                      ? `Importar ${validos.length} lançamento(s) novo(s)`
+                      : "Nada novo para importar (tudo duplicado)"
                     : "Escolha a conta acima"}
                 </button>
               </section>

@@ -7,6 +7,8 @@ import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import DivisaoForm, { payloadDivisao, type ParticipanteForm } from "@/components/DivisaoForm";
 import TransferirForm from "@/components/TransferirForm";
+import CapturaRapida from "@/components/CapturaRapida";
+import LeitorCamera from "@/components/LeitorCamera";
 import { getJson, postJson, mensagemDeErro } from "@/lib/http";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
 import { faturaDoLancamento } from "@/lib/cartao";
@@ -111,9 +113,33 @@ function Lancar() {
           <p className="eyebrow text-honey-deep">Rápido</p>
           <h1 className="mt-1 font-serif text-3xl text-ink">+ Lançar</h1>
           <p className="mt-1 text-sm text-sage">
-            Gasto, receita ou transferência em segundos. Para parcelar ou outra data, use o{" "}
+            Fale, escreva, aponte a câmera — ou preencha do jeito clássico, logo
+            abaixo. Para editar lançamentos antigos, use o{" "}
             <Link href="/extrato" className="link-honey">Extrato</Link>.
           </p>
+        </div>
+
+        <CapturaRapida
+          contas={accounts}
+          categorias={categories}
+          aoSalvar={(mensagem) => {
+            setSalvo(mensagem);
+            setTimeout(() => setSalvo(""), 2500);
+          }}
+        />
+
+        <LeitorCamera
+          contas={accounts}
+          categorias={categories}
+          aoSalvar={(mensagem) => {
+            setSalvo(mensagem);
+            setTimeout(() => setSalvo(""), 2500);
+          }}
+        />
+
+        <div>
+          <h2 className="font-serif text-xl text-ink">Prefere preencher?</h2>
+          <p className="mt-1 text-sm text-sage">O formulário clássico continua aqui, igual a antes.</p>
         </div>
 
         <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="Tipo de lançamento">

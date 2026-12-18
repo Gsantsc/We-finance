@@ -1,0 +1,517 @@
+"use client";
+
+import { useMemo, useRef, useState } from "react";
+import ErroBanner from "./ErroBanner";
+import DivisaoForm, { payloadDivisao, type ParticipanteForm } from "./DivisaoForm";
+import { postJson, mensagemDeErro } from "@/lib/http";
+import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
+import {
+  interpretarFrase,
+  previaParcelasFrase,
+  type FraseInterpretada,
+  type TipoCaptura,
+} from "@/lib/frase";
+import { formatDateBR } from "@/lib/formato";
+import Money from "./Money";
+
+type Account = {
+  id: string;
+  name: string;
+  type?: string;
+  entity?: { id: string; name: string } | null;
+};
+type Category = { id: string; name: string; icon: string; isIncome?: boolean };
+
+// Reconhecimento de voz do navegador (Web Speech API). Nem todo navegador
+// tem — quando não tem, o botão some e a frase digitada segue valendo.
+type Reconhecimento = {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((e: any) => void) | null;
+  onerror: ((e: any) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+function criarReconhecimento(): Reconhecimento | null {
+  if (typeof window === "undefined") return null;
+  const w = window as any;
+  const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+  if (!Ctor) return null;
+  const rec: Reconhecimento = new Ctor();
+  rec.lang = "pt-BR";
+  rec.interimResults = true;
+  rec.continuous = false;
+  return rec;
+}
+
+const ROTULO_TIPO: Record<TipoCaptura, string> = {
+  gasto: "Gasto",
+  receita: "Receita",
+  transferencia: "Transferência",
+  conta_fixa: "Conta fixa",
+};
+
+// Captura rápida por frase/voz (1.3.0): a pessoa escreve ou fala, o app
+// mostra o cartão "Entendi ✓" com tudo editável e só grava na confirmação.
+export default function CapturaRapida({
+  contas,
+  categorias,
+  aoSalvar,
+}: {
+  contas: Account[];
+  categorias: Category[];
+  aoSalvar: (mensagem: string) => void;
+}) {
+  const [frase, setFrase] = useState("");
+  const [previa, setPrevia] = useState<FraseInterpretada | null>(null);
+  const [erro, setErro] = useState("");
+  const [salvando, setSalvando] = useState(false);
+  const [ouvindo, setOuvindo] = useState(false);
+  const [vozDisponivel] = useState(() => criarReconhecimento() != null);
+  const reconhecimentoRef = useRef<Reconhecimento | null>(null);
+
+  // Estado editável da prévia (espelha a interpretação, em texto de tela).
+  const [form, setForm] = useState({
+    tipo: "gasto" as TipoCaptura,
+    valor: "",
+    descricao: "",
+    data: dataDeHojeSP(),
+    accountId: "",
+    toAccountId: "",
+    categoryId: "",
+    parcelas: 1,
+    modoParcelas: "split" as "split" | "fixed",
+    diaVencimento: "",
+    entityId: "",
+  });
+  const [dividir, setDividir] = useState(false);
+  const [participantes, setParticipantes] = useState<ParticipanteForm[]>([]);
+
+  const entidades = useMemo(() => {
+    const mapa = new Map<string, string>();
+    for (const c of contas) if (c.entity) mapa.set(c.entity.id, c.entity.name);
+    return [...mapa.entries()].map(([id, name]) => ({ id, name }));
+  }, [contas]);
+
+  function interpretar(texto: string) {
+    setErro("");
+    if (!texto.trim()) {
+      setErro("Escreva ou fale a frase primeiro — ex.: “pastel 13,50 ontem no cartão”.");
+      return;
+    }
+    const f = interpretarFrase(texto, {
+      hoje: dataDeHojeSP(),
+      contas: contas.map((c) => ({ id: c.id, name: c.name, type: c.type ?? null })),
+      categorias,
+    });
+    setPrevia(f);
+    setForm({
+      tipo: f.tipo,
+      valor: f.valorCents != null ? (f.valorCents / 100).toFixed(2).replace(".", ",") : "",
+      descricao: f.descricao,
+      data: f.data,
+      accountId: f.accountId ?? "",
+      toAccountId: f.toAccountId ?? "",
+      categoryId: f.categoryId ?? "",
+      parcelas: f.parcelas,
+      modoParcelas: f.modoParcelas,
+      diaVencimento: f.diaVencimento != null ? String(f.diaVencimento) : "",
+      entityId: entidades[0]?.id ?? "",
+    });
+    setDividir(f.participantes.length > 0);
+    setParticipantes(
+      f.participantes.map((p) => ({
+        nome: p.nome,
+        valor: p.valorCents != null ? (p.valorCents / 100).toFixed(2).replace(".", ",") : "",
+        userId: null,
+      }))
+    );
+  }
+
+  function alternarVoz() {
+    if (ouvindo) {
+      reconhecimentoRef.current?.stop();
+      setOuvindo(false);
+      return;
+    }
+    const rec = criarReconhecimento();
+    if (!rec) return;
+    reconhecimentoRef.current = rec;
+    rec.onresult = (e: any) => {
+      let texto = "";
+      for (const resultado of e.results) texto += resultado[0].transcript;
+      setFrase(texto);
+    };
+    rec.onerror = () => {
+      setOuvindo(false);
+      setErro("Não consegui ouvir agora. Você pode digitar a frase — funciona igual.");
+    };
+    rec.onend = () => setOuvindo(false);
+    try {
+      rec.start();
+      setOuvindo(true);
+    } catch {
+      setErro("O microfone não abriu. Você pode digitar a frase — funciona igual.");
+    }
+  }
+
+  const valor = lerValorBR(form.valor);
+  const totalCents = Math.round(Math.abs(valor ?? 0) * 100);
+  const parcelasPrevia = previa
+    ? previaParcelasFrase({ ...previa, valorCents: totalCents || null, parcelas: form.parcelas, modoParcelas: form.modoParcelas })
+    : [];
+
+  const resumoEntendi = useMemo(() => {
+    if (!previa) return "";
+    const partes: string[] = [ROTULO_TIPO[form.tipo]];
+    if (totalCents > 0) partes.push(`de ${(totalCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}`);
+    if (form.descricao) partes.push(`“${form.descricao}”`);
+    partes.push(`em ${formatDateBR(form.data)}`);
+    const conta = contas.find((c) => c.id === form.accountId);
+    if (conta) partes.push(form.tipo === "transferencia" ? `saindo de ${conta.name}` : `em ${conta.name}`);
+    if (form.tipo === "transferencia") {
+      const destino = contas.find((c) => c.id === form.toAccountId);
+      if (destino) partes.push(`para ${destino.name}`);
+    }
+    if (form.parcelas > 1) partes.push(`em ${form.parcelas}x`);
+    if (dividir && participantes.some((p) => p.nome.trim())) {
+      partes.push(`dividido com ${participantes.filter((p) => p.nome.trim()).map((p) => p.nome.trim()).join(", ")}`);
+    }
+    return partes.join(" · ");
+  }, [previa, form, totalCents, contas, dividir, participantes]);
+
+  async function confirmar() {
+    if (salvando) return;
+    setErro("");
+    if (valor == null || valor <= 0) {
+      setErro("Confira o valor: precisa ser maior que zero.");
+      return;
+    }
+    if (!form.descricao.trim()) {
+      setErro("Dê um nome ao lançamento (ex.: Mercado).");
+      return;
+    }
+    setSalvando(true);
+    try {
+      if (form.tipo === "transferencia") {
+        if (!form.accountId || !form.toAccountId || form.accountId === form.toAccountId) {
+          setErro("Escolha a conta de origem e a de destino (diferentes).");
+          return;
+        }
+        await postJson("/api/transferencias", {
+          fromAccountId: form.accountId,
+          toAccountId: form.toAccountId,
+          amount: valor,
+          description: form.descricao.trim(),
+          date: form.data,
+        });
+        aoSalvar("Transferência registrada. ✓");
+      } else if (form.tipo === "conta_fixa") {
+        const dia = Number(form.diaVencimento);
+        if (!form.entityId) {
+          setErro("Escolha de quem é a conta fixa (Casa, Pessoal ou PJ).");
+          return;
+        }
+        if (!Number.isInteger(dia) || dia < 1 || dia > 31) {
+          setErro("Informe o dia do vencimento (1 a 31).");
+          return;
+        }
+        await postJson("/api/contas-a-pagar", {
+          entityId: form.entityId,
+          name: form.descricao.trim(),
+          amount: valor,
+          dueDay: dia,
+          recurring: true,
+        });
+        aoSalvar("Conta fixa criada. Ela entra no A pagar todo mês. ✓");
+      } else {
+        if (!form.accountId) {
+          setErro("Escolha a conta do lançamento.");
+          return;
+        }
+        await postJson("/api/transacoes", {
+          accountId: form.accountId,
+          categoryId: form.categoryId || null,
+          description: form.descricao.trim(),
+          amount: form.tipo === "gasto" ? -Math.abs(valor) : Math.abs(valor),
+          date: form.data,
+          installments: form.tipo === "gasto" && form.parcelas > 1 ? form.parcelas : undefined,
+          installmentMode: form.tipo === "gasto" && form.parcelas > 1 ? form.modoParcelas : undefined,
+          divisao: payloadDivisao(dividir, participantes),
+        });
+        aoSalvar(form.tipo === "gasto" ? "Gasto lançado. ✓" : "Receita lançada. ✓");
+      }
+      setFrase("");
+      setPrevia(null);
+    } catch (e) {
+      setErro(mensagemDeErro(e));
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  const categoriasDoTipo = categorias.filter((c) =>
+    form.tipo === "receita" ? c.isIncome : !c.isIncome
+  );
+
+  return (
+    <section className="card space-y-4 p-6" aria-label="Lançar por frase ou voz">
+      <div>
+        <h2 className="font-serif text-xl text-ink">Lançar falando ou escrevendo</h2>
+        <p className="mt-1 text-sm text-sage">
+          Conte do seu jeito — ex.: “pastel 13,50 ontem no cartão dividido com Ana”.
+          O app entende e mostra tudo para você conferir antes de salvar.
+        </p>
+      </div>
+
+      <ErroBanner mensagem={erro} />
+
+      <div className="space-y-2">
+        <label htmlFor="frase-rapida" className="eyebrow">Sua frase</label>
+        <div className="flex gap-2">
+          <input
+            id="frase-rapida"
+            value={frase}
+            onChange={(e) => setFrase(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                interpretar(frase);
+              }
+            }}
+            placeholder="Ex.: mercado 200 hoje no PagBank"
+            className="input flex-1"
+          />
+          {vozDisponivel && (
+            <button
+              type="button"
+              onClick={alternarVoz}
+              aria-pressed={ouvindo}
+              className={`shrink-0 rounded-xl px-4 py-2 text-sm font-semibold ${
+                ouvindo ? "bg-clay text-cream" : "bg-pine/[0.06] text-ink hover:bg-pine/10"
+              }`}
+            >
+              {ouvindo ? "Ouvindo… toque para parar" : "🎙 Falar"}
+            </button>
+          )}
+        </div>
+        {!vozDisponivel && (
+          <p className="text-xs text-sage">
+            Este navegador não ouve voz aqui — digite a frase, funciona igual.
+          </p>
+        )}
+        <button type="button" onClick={() => interpretar(frase)} className="btn-primary w-full py-2.5">
+          Entender a frase
+        </button>
+      </div>
+
+      {previa && (
+        <div className="space-y-4 rounded-xl border border-honey/40 bg-honey/[0.06] p-4">
+          <p className="text-sm text-ink">
+            <strong>Entendi ✓</strong> {resumoEntendi}. Confira e ajuste o que precisar:
+          </p>
+          {previa.faltando.length > 0 && (
+            <p className="rounded-lg bg-cream px-3 py-2 text-sm text-ink">
+              Faltou na frase: <strong>{previa.faltando.join(", ")}</strong> — complete abaixo.
+            </p>
+          )}
+          {previa.avisos.map((a) => (
+            <p key={a} className="text-xs text-sage">{a}</p>
+          ))}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label htmlFor="cap-tipo" className="eyebrow">Tipo</label>
+              <select
+                id="cap-tipo"
+                value={form.tipo}
+                onChange={(e) => setForm({ ...form, tipo: e.target.value as TipoCaptura })}
+                className="input"
+              >
+                <option value="gasto">Gasto</option>
+                <option value="receita">Receita</option>
+                <option value="transferencia">Transferência</option>
+                <option value="conta_fixa">Conta fixa</option>
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="cap-valor" className="eyebrow">Valor (R$)</label>
+              <input
+                id="cap-valor"
+                inputMode="decimal"
+                value={form.valor}
+                onChange={(e) => setForm({ ...form, valor: e.target.value })}
+                className="input"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="cap-descricao" className="eyebrow">Descrição</label>
+              <input
+                id="cap-descricao"
+                value={form.descricao}
+                onChange={(e) => setForm({ ...form, descricao: e.target.value })}
+                className="input"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="cap-data" className="eyebrow">Data</label>
+              <input
+                id="cap-data"
+                type="date"
+                value={form.data}
+                onChange={(e) => setForm({ ...form, data: e.target.value })}
+                className="input"
+              />
+            </div>
+            {form.tipo !== "conta_fixa" && (
+              <div className="space-y-1.5">
+                <label htmlFor="cap-conta" className="eyebrow">
+                  {form.tipo === "transferencia" ? "Sai de" : "Conta"}
+                </label>
+                <select
+                  id="cap-conta"
+                  value={form.accountId}
+                  onChange={(e) => setForm({ ...form, accountId: e.target.value })}
+                  className="input"
+                >
+                  <option value="" disabled>Escolher conta</option>
+                  {contas.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}{c.entity ? ` (${c.entity.name})` : ""}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {form.tipo === "transferencia" && (
+              <div className="space-y-1.5">
+                <label htmlFor="cap-destino" className="eyebrow">Vai para</label>
+                <select
+                  id="cap-destino"
+                  value={form.toAccountId}
+                  onChange={(e) => setForm({ ...form, toAccountId: e.target.value })}
+                  className="input"
+                >
+                  <option value="" disabled>Conta de destino</option>
+                  {contas.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}{c.entity ? ` (${c.entity.name})` : ""}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {form.tipo === "conta_fixa" && (
+              <>
+                <div className="space-y-1.5">
+                  <label htmlFor="cap-entidade" className="eyebrow">De quem é</label>
+                  <select
+                    id="cap-entidade"
+                    value={form.entityId}
+                    onChange={(e) => setForm({ ...form, entityId: e.target.value })}
+                    className="input"
+                  >
+                    <option value="" disabled>Escolher divisão</option>
+                    {entidades.map((e) => (
+                      <option key={e.id} value={e.id}>{e.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="cap-dia" className="eyebrow">Vence todo mês no dia</label>
+                  <input
+                    id="cap-dia"
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={form.diaVencimento}
+                    onChange={(e) => setForm({ ...form, diaVencimento: e.target.value })}
+                    className="input"
+                  />
+                </div>
+              </>
+            )}
+            {(form.tipo === "gasto" || form.tipo === "receita") && (
+              <div className="space-y-1.5">
+                <label htmlFor="cap-categoria" className="eyebrow">Categoria</label>
+                <select
+                  id="cap-categoria"
+                  value={form.categoryId}
+                  onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
+                  className="input"
+                >
+                  <option value="">Sem categoria</option>
+                  {categoriasDoTipo.map((c) => (
+                    <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {form.tipo === "gasto" && (
+              <div className="space-y-1.5">
+                <label htmlFor="cap-parcelas" className="eyebrow">Parcelas</label>
+                <div className="flex gap-2">
+                  <select
+                    id="cap-parcelas"
+                    value={form.parcelas}
+                    onChange={(e) => setForm({ ...form, parcelas: Number(e.target.value) })}
+                    className="input"
+                  >
+                    <option value={1}>À vista</option>
+                    {[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 18, 24, 36, 48].map((n) => (
+                      <option key={n} value={n}>{n}x</option>
+                    ))}
+                  </select>
+                  {form.parcelas > 1 && (
+                    <select
+                      aria-label="O valor é o total ou o de cada parcela"
+                      value={form.modoParcelas}
+                      onChange={(e) => setForm({ ...form, modoParcelas: e.target.value as "split" | "fixed" })}
+                      className="input"
+                    >
+                      <option value="split">Valor é o total</option>
+                      <option value="fixed">Valor de cada parcela</option>
+                    </select>
+                  )}
+                </div>
+                {form.parcelas > 1 && parcelasPrevia.length > 0 && (
+                  <p className="text-xs text-sage">
+                    {form.parcelas}x de <Money valor={parcelasPrevia[0] / 100} fluxo="neutro" semCor />
+                    {parcelasPrevia[parcelasPrevia.length - 1] !== parcelasPrevia[0] &&
+                      ` (última de ${(parcelasPrevia[parcelasPrevia.length - 1] / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })})`}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {(form.tipo === "gasto" || form.tipo === "receita") && (
+            <DivisaoForm
+              totalCents={totalCents}
+              parcelasCents={form.parcelas > 1 ? parcelasPrevia : null}
+              ativo={dividir}
+              setAtivo={setDividir}
+              participantes={participantes}
+              setParticipantes={setParticipantes}
+            />
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={confirmar} disabled={salvando} className="btn-accent flex-1 py-3 disabled:opacity-60">
+              {salvando ? "Salvando..." : "Confirmar e lançar"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrevia(null)}
+              className="btn-ghost px-4 py-3"
+            >
+              Descartar
+            </button>
+          </div>
+          <p className="text-xs text-sage">
+            Nada foi salvo ainda — o lançamento só entra quando você confirma.
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}

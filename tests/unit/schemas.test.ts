@@ -5,6 +5,7 @@ import {
   accountCreateSchema,
   estornoCreateSchema,
   pagarFaturaSchema,
+  importSchema,
 } from "@/lib/schemas";
 
 describe("@regression recuperacao de senha", () => {
@@ -200,5 +201,23 @@ describe("cartao: schemas da 1.2.0", () => {
     expect(pagarFaturaSchema.safeParse(ok).success).toBe(true);
     expect(pagarFaturaSchema.safeParse({ ...ok, faturaMonth: "2026-13" }).success).toBe(false);
     expect(pagarFaturaSchema.safeParse({ ...ok, amount: -5 }).success).toBe(false);
+  });
+});
+
+describe("importSchema (OFX, 1.3.0)", () => {
+  const linha = { date: "2026-12-17", description: "Pastel", amount: -13.5 };
+
+  it("aceita OFX com FITID e CSV sem formato", () => {
+    expect(
+      importSchema.safeParse({ accountId: "a1", format: "ofx", rows: [{ ...linha, fitid: "abc123" }] }).success
+    ).toBe(true);
+    expect(importSchema.safeParse({ accountId: "a1", rows: [linha] }).success).toBe(true);
+  });
+
+  it("recusa formato desconhecido e FITID vazio", () => {
+    expect(importSchema.safeParse({ accountId: "a1", format: "pdf", rows: [linha] }).success).toBe(false);
+    expect(
+      importSchema.safeParse({ accountId: "a1", format: "ofx", rows: [{ ...linha, fitid: " " }] }).success
+    ).toBe(false);
   });
 });

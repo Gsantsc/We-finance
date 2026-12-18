@@ -19,6 +19,7 @@
     "test:cov": "vitest run --coverage"
   },
   "dependencies": {
+    "@zxing/browser": "^0.1.5",
     "bcryptjs": "2.4.3",
     "dotenv": "^16.4.7",
     "next": "^15.5.21",

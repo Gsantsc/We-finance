@@ -143,6 +143,38 @@ parcial é permitido até o valor da compra; se a compra era dividida, o
 acerto do mês é recalculado proporcionalmente (e apagar o estorno devolve o
 acerto ao combinado original).
 
+### Captura rápida: frase, voz, câmera e OFX (1.3.0)
+
+O "+ Lançar" ganhou três atalhos que preenchem o lançamento por você — sempre
+com uma **prévia editável** ("Entendi ✓") e nada gravado sem confirmação:
+
+- **Frase/voz:** escreva ou fale como no dia a dia ("pastel 13,50 ontem no
+  cartão dividido com Ana"). O interpretador
+  ([`src/lib/frase.ts`](src/lib/frase.ts)) entende valor (inclusive por
+  extenso), descrição, data relativa (hoje/ontem/anteontem, dia do mês),
+  conta/cartão, parcelas ("em 3x" = total; "3x de 100" = cada parcela),
+  divisão com pessoa (metade automática ou parte fixa), transferência entre
+  contas e conta fixa ("todo mês, vence dia 10"). O que a frase não diz, a
+  prévia pede — o app não chuta em silêncio. A voz usa o reconhecimento do
+  próprio navegador (Web Speech API); onde ele não existe, digitar a frase
+  funciona igual.
+- **Câmera:** boleto (código de barras ou linha digitável → valor e
+  vencimento, com dígitos verificadores conferidos em
+  [`src/lib/boleto.ts`](src/lib/boleto.ts)), carnê (parcelas lidas em
+  sequência; iguais e mensais viram um parcelamento só) e cupom fiscal
+  NFC-e pelo QR ([`src/lib/nfce.ts`](src/lib/nfce.ts): chave de acesso,
+  valor do QR e, quando a rede permite, o valor total consultado na SEFAZ).
+  A leitura usa o `BarcodeDetector` do navegador ou a biblioteca ZXing no
+  próprio aparelho; enviar uma foto ou colar os números sempre funciona
+  como plano B. Boleto não pago entra no **A pagar** com o vencimento lido.
+- **OFX no Importar extrato:** além do CSV, o extrato OFX do banco entra
+  estruturado, com **deduplicação por FITID** (o identificador único do
+  lançamento no banco): importar o mesmo arquivo duas vezes não duplica
+  nada. A prévia marca os duplicados (já importados ou repetidos no
+  arquivo) antes de confirmar, usando a rota de prévia
+  `/api/transacoes/importar/preview` — que não grava nada. Categorias por
+  palavra-chave reaproveitam as regras de categorização existentes.
+
 ### Dinheiro
 
 Valores são **centavos inteiros** no banco (`bigint`), nunca `float`. O sinal não
@@ -383,8 +415,13 @@ arquivo de volta no mesmo caminho.
   no Início e em Contas e cartões (tocar para virar), pagamento de fatura
   como transferência e estorno neutro ligado à compra (parcial permitido,
   acerto recalculado). Migration `0020`.
-- **Próximas:** 1.3.0 captura rápida (câmera, frase/voz, OFX); 1.4.0 saldo
-  livre × comprometido, extrato em PDF e configuração guiada.
+- **1.3.0 — Captura rápida:** frase/voz com prévia "Entendi ✓" editável
+  (valor, data relativa, parcelas, divisão, transferência, conta fixa),
+  câmera para boleto/carnê/cupom NFC-e (com foto e colar código como plano
+  B) e importação OFX com dedup por FITID e prévia de duplicados. Sem
+  migration nova (o `import_batches` já aceitava o formato `ofx`).
+- **Próxima:** 1.4.0 saldo livre × comprometido, extrato em PDF e
+  configuração guiada.
 
 **Pronto agora (Fase 1):**
 - Login individual para você e sua esposa.

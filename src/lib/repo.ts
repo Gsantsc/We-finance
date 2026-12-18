@@ -1229,14 +1229,56 @@ function matchRule(rule: Row, descricao: string): boolean {
   return false;
 }
 
+// Fingerprint de dedup de uma linha importada. Com FITID (OFX), o
+// identificador do banco manda: o mesmo lançamento reimportado colide
+// mesmo se a descrição vier levemente diferente, e dois lançamentos
+// distintos de mesmo valor/data não se confundem. Sem FITID (CSV), vale
+// o conteúdo: data + valor + tipo + descrição normalizada.
+export function fingerprintImportacao(r: {
+  date: string;
+  description: string;
+  amount: number;
+  fitid?: string | null;
+}): string {
+  if (r.fitid) {
+    return createHash("sha256").update(`ofx|${r.fitid}`).digest("hex");
+  }
+  const type = r.amount < 0 ? "expense" : "income";
+  const cents = toCents(Math.abs(r.amount));
+  const dateIso = toDateOnly(r.date);
+  return createHash("sha256")
+    .update(`${dateIso.slice(0, 10)}|${cents}|${type}|${normalizeDesc(r.description)}`)
+    .digest("hex");
+}
+
+// Prévia da importação: quais linhas já existem na conta (mesmo
+// fingerprint) — a tela marca os duplicados ANTES de confirmar, em vez
+// de a pessoa descobrir só no resultado.
+export async function verificarDuplicadosImportacao(
+  householdId: string,
+  accountId: string,
+  rows: { date: string; description: string; amount: number; fitid?: string | null }[]
+): Promise<{ duplicados: boolean[] }> {
+  await assertAccountInHousehold(householdId, accountId);
+  const fingerprints = rows.map((r) => fingerprintImportacao(r));
+  const existentes = await sql`
+    SELECT fingerprint FROM transactions
+    WHERE account_id = ${accountId} AND source = 'import' AND fingerprint = ANY(${fingerprints})
+  `;
+  const conjunto = new Set(existentes.map((e) => String(e.fingerprint)));
+  return { duplicados: fingerprints.map((f) => conjunto.has(f)) };
+}
+
 // Importa varias linhas numa conta. Historico NAO mexe no saldo atual (o saldo
-// ja reflete hoje). Dedup por fingerprint (indice unico parcial). Categoria
-// vem: (1) do nome mapeado na planilha, senao (2) de uma regra que case.
+// ja reflete hoje). Dedup por fingerprint (indice unico parcial) — no OFX o
+// fingerprint nasce do FITID. Categoria vem: (1) do nome mapeado na
+// planilha, senao (2) de uma regra que case.
 export async function importTransactions(householdId: string, params: {
   accountId: string;
   filename?: string | null;
+  format?: "csv" | "ofx";
   createdById?: string | null;
-  rows: { date: string; description: string; amount: number; categoryName?: string | null }[];
+  rows: { date: string; description: string; amount: number; categoryName?: string | null; fitid?: string | null }[];
 }): Promise<{ batchId: string | null; created: number; skipped: number }> {
   await assertAccountInHousehold(householdId, params.accountId);
 
@@ -1264,15 +1306,13 @@ export async function importTransactions(householdId: string, params: {
 
   await inTransaction(async (tx) => {
     await tx`INSERT INTO import_batches (id, household_id, account_id, filename, format, row_count, created_by_id, imported_at)
-      VALUES (${batchId}, ${householdId}, ${params.accountId}, ${params.filename ?? null}, 'csv', ${params.rows.length}, ${params.createdById ?? null}, ${nowIso()})`;
+      VALUES (${batchId}, ${householdId}, ${params.accountId}, ${params.filename ?? null}, ${params.format ?? "csv"}, ${params.rows.length}, ${params.createdById ?? null}, ${nowIso()})`;
 
     for (const r of params.rows) {
       const type = r.amount < 0 ? "expense" : "income";
       const cents = toCents(Math.abs(r.amount));
       const dateIso = toDateOnly(r.date);
-      const fingerprint = createHash("sha256")
-        .update(`${dateIso.slice(0, 10)}|${cents}|${type}|${normalizeDesc(r.description)}`)
-        .digest("hex");
+      const fingerprint = fingerprintImportacao(r);
       const categoryId = resolveCategory(r.description, r.categoryName);
 
       const inserted = await tx`

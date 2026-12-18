@@ -275,18 +275,22 @@ export const goalContributionCreateSchema = z.object({
   note: z.string().trim().max(200).nullish(),
 });
 
-// ---------- Import de planilha (CSV) ----------
+// ---------- Import de extrato (CSV e OFX) ----------
 
 const importRowSchema = z.object({
   date: data,
   description: z.string().trim().min(1, "descrição vazia").max(300),
   amount: valor.refine((v) => v !== 0, "valor zero"),
   categoryName: z.string().trim().max(120).nullish(),
+  // OFX: identificador único do lançamento no banco. É ele que impede
+  // importar o mesmo extrato duas vezes (dedup por FITID).
+  fitid: z.string().trim().min(1).max(120).nullish(),
 });
 
 export const importSchema = z.object({
   accountId: id,
   filename: z.string().trim().max(200).nullish(),
+  format: z.enum(["csv", "ofx"]).optional(),
   rows: z.array(importRowSchema).min(1, "nenhuma linha para importar").max(5000, "no máximo 5000 linhas por vez"),
 });
 
