@@ -24,14 +24,14 @@
     "@zxing/browser": "^0.1.5",
     "bcryptjs": "2.4.3",
     "dotenv": "^16.4.7",
-    "next": "^15.5.21",
-    "next-auth": "4.24.11",
+    "next": "^15.5.22",
+    "next-auth": "^4.24.15",
     "postgres": "^3.4.9",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "recharts": "^3.10.1",
     "resend": "^6.18.0",
-    "zod": "3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bcryptjs": "2.4.6",
@@ -40,10 +40,14 @@
     "@types/react-dom": "18.3.5",
     "@vitest/coverage-v8": "^4.1.10",
     "autoprefixer": "10.4.20",
-    "postcss": "8.5.1",
+    "postcss": "^8.5.35",
     "tailwindcss": "3.4.17",
     "tsx": "4.19.2",
     "typescript": "5.7.3",
+    "vite": "^8.4.4",
     "vitest": "^4.1.10"
+  },
+  "overrides": {
+    "sharp": "0.35.6"
   }
 }
