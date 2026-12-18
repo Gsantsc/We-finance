@@ -29,6 +29,11 @@ export async function POST(req: NextRequest) {
       entityId: body.entityId ?? null,
       balance: body.balance ?? 0,
       institution: body.institution ?? null,
+      // Identidade de fatura do cartao: sem repassar, o cartao nascia
+      // "nao configurado" mesmo com limite/fechamento/vencimento no corpo.
+      cardLimit: body.cardLimit ?? null,
+      closingDay: body.closingDay ?? null,
+      dueDay: body.dueDay ?? null,
     });
   });
 }

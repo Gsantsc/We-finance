@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  deltaAoMarcarPagamento,
   diasDeAtraso,
+  lancamentoMoveuSaldo,
   origemDaConta,
   recorrenciaValeNoMes,
   resumirContas,
+  sinalDoLancamento,
   statusDaConta,
   vencimentoNoMes,
 } from "@/lib/contasAPagar";
@@ -151,5 +154,64 @@ describe("@regression resumirContas", () => {
     expect(resumirContas([])).toEqual({
       total: 0, pago: 0, emAberto: 0, atrasado: 0, quantidade: 0,
     });
+  });
+});
+
+// Rodada de correcao da Fase 1: paid_at e' o fato "o dinheiro moveu".
+// Antes, avulsa nascia "a pagar"/"atrasada" mesmo ja debitada e marcar
+// conta fixa como paga nao debitava o saldo (a Sobra subia sem o
+// dinheiro sair).
+describe("@regression lancamentoMoveuSaldo", () => {
+  it("conta de banco: so moveu depois de pago", () => {
+    expect(lancamentoMoveuSaldo({ type: "expense", paidAt: "2026-12-10", contaTipo: "CORRENTE" })).toBe(true);
+    expect(lancamentoMoveuSaldo({ type: "expense", paidAt: null, contaTipo: "CORRENTE" })).toBe(false);
+    expect(lancamentoMoveuSaldo({ type: "income", paidAt: "2026-12-10", contaTipo: "POUPANCA" })).toBe(true);
+  });
+
+  it("cartao: compra avulsa debita na criacao; parcela nao (a fatura paga)", () => {
+    expect(lancamentoMoveuSaldo({ type: "expense", paidAt: null, contaTipo: "CARTAO" })).toBe(true);
+    expect(
+      lancamentoMoveuSaldo({ type: "expense", paidAt: null, contaTipo: "CARTAO", installmentGroupId: "g1" })
+    ).toBe(false);
+  });
+
+  it("transferencia e estorno nao movem por esta regra (caminhos proprios)", () => {
+    expect(lancamentoMoveuSaldo({ type: "transfer", paidAt: "2026-12-10", contaTipo: "CORRENTE" })).toBe(false);
+    expect(lancamentoMoveuSaldo({ type: "estorno", paidAt: "2026-12-10", contaTipo: "CARTAO" })).toBe(false);
+  });
+});
+
+describe("@regression deltaAoMarcarPagamento", () => {
+  const fixa = { type: "expense", paidAt: null, contaTipo: "CORRENTE", amountCents: 180000 };
+
+  it("marcar conta fixa como paga debita o saldo", () => {
+    expect(deltaAoMarcarPagamento(fixa, true)).toBe(-180000);
+  });
+
+  it("desmarcar devolve o dinheiro", () => {
+    expect(deltaAoMarcarPagamento({ ...fixa, paidAt: "2026-12-10" }, false)).toBe(180000);
+  });
+
+  it("repetir o mesmo estado nao move nada (idempotente)", () => {
+    expect(deltaAoMarcarPagamento({ ...fixa, paidAt: "2026-12-10" }, true)).toBe(0);
+    expect(deltaAoMarcarPagamento(fixa, false)).toBe(0);
+  });
+
+  it("receita pendente credita ao marcar recebida", () => {
+    expect(
+      deltaAoMarcarPagamento({ type: "income", paidAt: null, contaTipo: "CORRENTE", amountCents: 500000 }, true)
+    ).toBe(500000);
+  });
+
+  it("linha de cartao nao move saldo aqui: quem paga e a fatura", () => {
+    expect(deltaAoMarcarPagamento({ ...fixa, contaTipo: "CARTAO" }, true)).toBe(0);
+    expect(
+      deltaAoMarcarPagamento({ ...fixa, contaTipo: "CARTAO", paidAt: "2026-12-10" }, false)
+    ).toBe(0);
+  });
+
+  it("sinalDoLancamento: gasto negativo, receita positiva", () => {
+    expect(sinalDoLancamento("expense", 12345)).toBe(-12345);
+    expect(sinalDoLancamento("income", 12345)).toBe(12345);
   });
 });

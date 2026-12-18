@@ -103,14 +103,26 @@ export async function POST(req: NextRequest) {
       pessoas.push({ user: parceiro, name: body.partnerName!, email: body.partnerEmail! });
     }
 
+    // Falha de envio NAO derruba o cadastro: a conta ja existe, e
+    // responder erro fazia a pessoa tentar de novo e receber "E-mail ja
+    // cadastrado". O token fica gravado e a tela de entrada oferece
+    // reenviar a confirmacao.
+    let emailEnviado = true;
     for (const p of pessoas) {
       const token = await createEmailVerificationToken(p.user.id);
-      await sendVerificationEmail(p.email, p.name, token);
+      try {
+        await sendVerificationEmail(p.email, p.name, token);
+      } catch {
+        emailEnviado = false;
+      }
     }
 
     return {
       ok: true,
-      message: body.inviteCode
+      emailEnviado,
+      message: !emailEnviado
+        ? "Conta criada. Não conseguimos enviar o e-mail de confirmação agora — na tela de entrada, use \"Reenviar e-mail de confirmação\"."
+        : body.inviteCode
         ? "Conta criada e vinculada à casa que te convidou. Confirme seu e-mail para entrar."
         : body.tipo === "CASAL"
         ? "Contas criadas. Vocês dois receberão um e-mail de confirmação."

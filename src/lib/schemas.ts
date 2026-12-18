@@ -91,6 +91,8 @@ export const changePasswordSchema = z.object({
 
 export const forgotPasswordSchema = z.object({ email });
 
+export const reenviarConfirmacaoSchema = z.object({ email });
+
 export const resetPasswordSchema = z.object({
   // O token do link e' 32 bytes em hex. Formato fixo, entao lixo e' recusado
   // antes de encostar no banco.
@@ -172,6 +174,10 @@ export const transactionCreateSchema = z.object({
   categoryId: id.nullish(),
   notes: z.string().trim().max(500).nullish(),
   divisao: divisaoSchema.nullish(),
+  // Avulsa nasce paga (o dinheiro ja moveu). pago=false e' o boleto
+  // ainda nao pago: nasce pendente no A pagar e debita ao marcar pago.
+  pago: z.boolean().optional(),
+  dueDate: data.nullish(),
   // >1 cria um parcelamento; ausente/1 = a vista. O "installmentMode" diz como
   // ler o "amount": "split" (compra em Nx) = amount e' o TOTAL, dividido nas n
   // parcelas; "fixed" (parcela fixa / emprestimo) = amount e' o valor de CADA

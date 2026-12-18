@@ -264,12 +264,17 @@ export default function LeitorCamera({
           });
         } else {
           for (const p of parcelas) {
+            const vencimento = p.vencimento ?? dataDeHojeSP();
             await postJson("/api/transacoes", {
               accountId: form.accountId,
               categoryId: form.categoryId || null,
               description: `${form.descricao.trim()} ${p.numero}/${parcelas.length}`,
               amount: -(p.valorCents! / 100),
-              date: p.vencimento ?? dataDeHojeSP(),
+              date: vencimento,
+              // Parcela futura e' compromisso: nasce pendente e debita
+              // ao marcar pago; a ja vencida nasce paga.
+              pago: vencimento <= dataDeHojeSP(),
+              dueDate: vencimento,
             });
           }
         }
@@ -283,20 +288,18 @@ export default function LeitorCamera({
         setErro("Confira o valor: precisa ser maior que zero.");
         return;
       }
-      const criado = await postJson<{ id?: string }>("/api/transacoes", {
+      // Boleto: pago=false nasce pendente no A pagar (sem debitar) e
+      // debita ao marcar pago; jaPaguei nasce pago. Uma chamada so -
+      // criar e depois marcar pago em outra requisicao deixava o saldo
+      // debitado mesmo sem marcar, se a segunda falhasse.
+      await postJson<{ id?: string }>("/api/transacoes", {
         accountId: form.accountId,
         categoryId: form.categoryId || null,
         description: form.descricao.trim(),
         amount: -Math.abs(valor),
         date: form.data,
+        ...(modo === "boleto" ? { pago: form.jaPaguei, dueDate: form.data } : {}),
       });
-      if (modo === "boleto" && form.jaPaguei && criado?.id) {
-        await postJson("/api/contas-a-pagar/lista", {
-          id: criado.id,
-          pago: true,
-          data: dataDeHojeSP(),
-        });
-      }
       aoSalvar(modo === "boleto" ? "Boleto lançado. ✓" : "Compra do cupom lançada. ✓");
       setBoleto(null);
       setNfce(null);

@@ -209,6 +209,42 @@ com uma **prévia editável** ("Entendi ✓") e nada gravado sem confirmação:
   fica em `households.setup_completed_at` / `setup_dismissed_at`
   (migration `0021`).
 
+### Rodada de correção da Fase 1 (teste geral)
+
+O teste geral da Fase 1 (294 verificações de ponta a ponta) achou 13
+pontos; esta rodada corrige os 10 acionáveis (a observação de RLS em 8
+tabelas fica para a fase de segurança do Plano de Ação 2):
+
+- **Câmera e voz liberadas:** o `Permissions-Policy` bloqueava
+  câmera/microfone até na própria origem; agora `camera=(self),
+  microphone=(self)`.
+- **Tela de gerar extrato:** corrigido o contrato com `/api/cartoes`
+  (a página esperava um array e a rota devolve `{ cartoes }`).
+- **Importação move o saldo:** OFX/CSV agora aplicam o delta de saldo
+  como qualquer lançamento (dedup continua sem mover; conta Pluggy
+  segue o saldo do banco).
+- **Apagar o pagamento reabre a fatura:** apagar a transferência do
+  pagamento remove o registro em `card_payments`; editar o valor do
+  pagamento acompanha a fatura e não passa do restante.
+- **Cartão nasce configurado:** criar cartão pela tela grava limite,
+  fechamento e vencimento (antes só editando depois).
+- **`paid_at` é o fato "o dinheiro moveu":** lançamento avulso nasce
+  pago (já debitou) e não vira "atrasado"; boleto lido e não pago nasce
+  pendente com vencimento; marcar conta fixa, parcela ou boleto como
+  pago **debita o saldo** (desmarcar devolve). Editar/apagar só ajusta
+  o saldo de quem já moveu dinheiro, e compra com estorno ganha a mesma
+  trava no A pagar que já tinha no Extrato. A migration `0022` faz o
+  backfill dos avulsos manuais antigos.
+- **Cadastro resiliente a e-mail:** se o envio da confirmação falhar, a
+  conta é criada e a resposta é de sucesso, com **"Reenviar e-mail de
+  confirmação"** na tela de entrada (`/api/auth/reenviar-confirmacao`,
+  resposta sempre genérica e com rate limit).
+- **Transação autocontida:** leituras dentro de transação usam o
+  cliente da transação (sem deadlock em pool pequeno).
+- **Patrimônio e totais:** a parcela do mês corrente ainda não paga
+  conta como dívida (`v_installment_debt` na `0022`) e o total de
+  transferências do extrato conta um lado só do par.
+
 ### Dinheiro
 
 Valores são **centavos inteiros** no banco (`bigint`), nunca `float`. O sinal não
@@ -462,6 +498,13 @@ arquivo de volta no mesmo caminho.
   Ação 1 (Fase 1)**; depois vêm a validação completa e o Plano de Ação 2
   (Meu Controle como staging, WeFinance como produção, testes de
   segurança).
+- **Correção da Fase 1 — rodada do teste geral:** câmera/voz liberadas
+  no `Permissions-Policy`, tela de extrato corrigida, importação movendo
+  o saldo, apagar pagamento reabrindo a fatura, cartão nascendo
+  configurado, `paid_at` como fato do dinheiro movido (avulso nasce
+  pago; marcar fixo/parcela/boleto debita), cadastro com reenvio de
+  confirmação e transação sem deadlock de pool. Migration `0022`
+  (backfill + parcela do mês corrente no patrimônio).
 
 **Pronto agora (Fase 1):**
 - Login individual para você e sua esposa.

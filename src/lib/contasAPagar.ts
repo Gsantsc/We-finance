@@ -65,6 +65,59 @@ export function origemDaConta(item: {
   return "avulsa";
 }
 
+// ---------- Saldo x pagamento ----------
+//
+// paid_at e' o fato "o dinheiro moveu". Quem debita/credita o saldo e'
+// sempre a transicao desse fato, nunca a criacao sozinha:
+//
+// - Conta de banco: a avulsa manual nasce paga (debitou na criacao);
+//   recorrente, parcela e boleto nascem pendentes e debitam ao marcar
+//   pago (e devolvem ao desmarcar).
+// - Cartao: a compra avulsa debita o saldo do cartao na criacao; parcela
+//   de cartao nao debita (quem paga e a fatura, via transferencia).
+//   Marcar pago numa linha de cartao so vira o paid_at - o dinheiro do
+//   banco sai pelo pagamento da fatura, nao por aqui.
+//
+// Esta funcao e' a unica fonte dessa regra: criacao, edicao, exclusao e
+// marcar/desmarcar pagamento perguntam a ela se o saldo ja moveu.
+
+export type LancamentoSaldo = {
+  type: string;
+  paidAt: string | null | undefined;
+  installmentGroupId?: string | null;
+  contaTipo?: string | null;
+};
+
+/** Valor com sinal em centavos: gasto negativo, receita positiva. */
+export function sinalDoLancamento(type: string, amountCents: number): number {
+  return type === "expense" ? -Math.abs(amountCents) : Math.abs(amountCents);
+}
+
+/** O saldo da conta ja refletiu este lancamento? */
+export function lancamentoMoveuSaldo(l: LancamentoSaldo): boolean {
+  if (l.type !== "expense" && l.type !== "income") return false;
+  if (l.contaTipo === "CARTAO") return !l.installmentGroupId;
+  return Boolean(l.paidAt);
+}
+
+/**
+ * Delta de saldo (centavos, com sinal) ao marcar/desmarcar o pagamento.
+ * Zero quando a transicao nao move dinheiro: ja estava no estado alvo,
+ * linha de cartao (a fatura e' quem move) ou tipo sem saldo proprio
+ * (transferencia/estorno tem caminhos proprios).
+ */
+export function deltaAoMarcarPagamento(
+  l: LancamentoSaldo & { amountCents: number },
+  pago: boolean
+): number {
+  if (l.type !== "expense" && l.type !== "income") return 0;
+  if (l.contaTipo === "CARTAO") return 0;
+  const sinal = sinalDoLancamento(l.type, l.amountCents);
+  if (pago && !l.paidAt) return sinal;
+  if (!pago && l.paidAt) return -sinal;
+  return 0;
+}
+
 export type ResumoContas = {
   total: number;
   pago: number;

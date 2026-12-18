@@ -27,8 +27,9 @@ const nextConfig = {
           // App financeiro nunca deve rodar dentro de iframe (clickjacking).
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          // Nao usamos camera/microfone/geolocalizacao em lugar nenhum.
-          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+          // Camera e microfone sao usados pela captura rapida (1.3.0):
+          // liberados so para a propria origem. Geolocalizacao nao e usada.
+          { key: "Permissions-Policy", value: "camera=(self), microphone=(self), geolocation=()" },
         ],
       },
     ];

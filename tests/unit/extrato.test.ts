@@ -53,6 +53,19 @@ describe("totalizarExtrato", () => {
     expect(t.transferenciasCents).toBe(50000);
     expect(t.receitasCents + t.gastosLiquidosCents).toBe(688000);
   });
+
+  it("transferencia conta UM lado so: os dois lados nao dobram o movimentado", () => {
+    // Correcao da Fase 1: 800 movimentados apareciam como 1.600 porque
+    // o total somava saida + entrada do mesmo par.
+    const par: ItemExtrato[] = [
+      item({ id: "t1", descricao: "Para a reserva", tipo: "transferencia", natureza: "transferencia", direcao: "saida", valorCents: 80000, categoriaNome: null, categoriaId: null }),
+      item({ id: "t2", descricao: "Da conta corrente", tipo: "transferencia", natureza: "transferencia", direcao: "entrada", valorCents: 80000, contaId: "reserva", categoriaNome: null, categoriaId: null }),
+    ];
+    expect(totalizarExtrato(par).transferenciasCents).toBe(80000);
+    // Escopo de uma conta so enxerga um lado: o total e' esse lado.
+    expect(totalizarExtrato([par[1]]).transferenciasCents).toBe(80000);
+    expect(totalizarExtrato([par[0]]).transferenciasCents).toBe(80000);
+  });
 });
 
 describe("valorAssinadoCents", () => {

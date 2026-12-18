@@ -130,14 +130,21 @@ export function totalizarExtrato(itens: ItemExtrato[]): TotaisExtrato {
   let receitas = 0;
   let gastos = 0;
   let estornos = 0;
-  let transferencias = 0;
+  // Transferencia tem dois lados no ledger (saida e entrada): somar os
+  // dois dobrava o "movimentado". O total e' o de UM lado - no escopo
+  // geral os dois lados somam igual; num escopo de conta so um lado
+  // existe. max() cobre os dois casos sem dobrar.
+  let transferenciasSaida = 0;
+  let transferenciasEntrada = 0;
   for (const i of itens) {
     const v = Math.abs(i.valorCents);
     if (i.tipo === "receita") receitas += v;
     else if (i.tipo === "gasto") gastos += v;
     else if (i.tipo === "estorno") estornos += v;
-    else transferencias += v;
+    else if (i.direcao === "entrada") transferenciasEntrada += v;
+    else transferenciasSaida += v;
   }
+  const transferencias = Math.max(transferenciasSaida, transferenciasEntrada);
   const gastosLiquidos = gastos - estornos;
   return {
     receitasCents: receitas,

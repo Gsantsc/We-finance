@@ -11,8 +11,14 @@ const avisosConfirmacao: Record<string, { texto: string; ok: boolean }> = {
     texto: "Emails de vocês dois confirmados! Cada um entra com a senha temporaria Muda@123 e cria a sua.",
     ok: true,
   },
-  expirada: { texto: "Link de confirmação inválido ou expirado. Faca o cadastro novamente.", ok: false },
-  invalida: { texto: "Link de confirmação inválido.", ok: false },
+  expirada: {
+    texto: "Link de confirmação inválido ou expirado. Use \"Reenviar e-mail de confirmação\" abaixo para receber um novo.",
+    ok: false,
+  },
+  invalida: {
+    texto: "Link de confirmação inválido. Use \"Reenviar e-mail de confirmação\" abaixo para receber um novo.",
+    ok: false,
+  },
 };
 
 function LoginForm() {
@@ -23,6 +29,9 @@ function LoginForm() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [naoVerificado, setNaoVerificado] = useState(false);
+  const [reenviando, setReenviando] = useState(false);
+  const [reenvioOk, setReenvioOk] = useState("");
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -31,6 +40,7 @@ function LoginForm() {
     const res = await signIn("credentials", { email, password, redirect: false });
     setLoading(false);
     if (res?.error) {
+      setNaoVerificado(res.error === "EMAIL_NAO_VERIFICADO");
       setError(
         res.error === "EMAIL_NAO_VERIFICADO"
           ? "Confirme seu email antes de entrar (veja sua caixa de entrada)."
@@ -42,6 +52,35 @@ function LoginForm() {
     }
     const session = await getSession();
     router.push(session?.user?.mustChangePassword ? "/trocar-senha" : "/inicio");
+  }
+
+  // Conta criada mas o e-mail de confirmacao nao chegou (falha de
+  // envio, link expirado): pede um link novo sem refazer o cadastro.
+  async function handleReenviar() {
+    if (!email.trim()) {
+      setError("Informe seu email acima para reenviar a confirmação.");
+      return;
+    }
+    setReenviando(true);
+    setReenvioOk("");
+    try {
+      const res = await fetch("/api/auth/reenviar-confirmacao", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json().catch(() => null);
+      setReenvioOk(
+        data?.message ??
+          "Se este e-mail tiver uma conta aguardando confirmação, um novo link foi enviado."
+      );
+    } catch {
+      setReenvioOk(
+        "Se este e-mail tiver uma conta aguardando confirmação, um novo link foi enviado."
+      );
+    } finally {
+      setReenviando(false);
+    }
   }
 
   return (
@@ -90,6 +129,20 @@ function LoginForm() {
         </div>
 
         {error && <p className="text-sm font-medium text-clay">{error}</p>}
+
+        {(naoVerificado || (aviso && !aviso.ok)) && (
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={handleReenviar}
+              disabled={reenviando}
+              className="btn-ghost w-full"
+            >
+              {reenviando ? "Reenviando..." : "Reenviar e-mail de confirmação"}
+            </button>
+            {reenvioOk && <p className="text-sm font-medium text-pine">{reenvioOk}</p>}
+          </div>
+        )}
 
         <button type="submit" disabled={loading} className="btn-primary w-full">
           {loading ? "Entrando..." : "Entrar"}

@@ -126,3 +126,43 @@ describe("@critical allowlist de cadastro", () => {
     expect(createPendingUser).not.toHaveBeenCalled();
   });
 });
+
+describe("@regression falha no envio do e-mail nao derruba o cadastro", () => {
+  it("conta criada responde sucesso mesmo com o Resend fora do ar", async () => {
+    vi.mocked(sendVerificationEmail).mockRejectedValue(new Error("RESEND_API_KEY não definida."));
+    const res = await POST(postRequest({ tipo: "UNICA", name: "Ana", email: "ana@ex.com" }));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+    expect(body.emailEnviado).toBe(false);
+    expect(body.message).toContain("Reenviar e-mail de confirmação");
+    // A conta foi criada de verdade - nao e' sucesso de mentira.
+    expect(createPendingUser).toHaveBeenCalledTimes(1);
+    expect(addHouseholdMember).toHaveBeenCalledTimes(1);
+  });
+
+  it("envio ok marca emailEnviado true", async () => {
+    const res = await POST(postRequest({ tipo: "UNICA", name: "Ana", email: "ana@ex.com" }));
+    const body = await res.json();
+    expect(body.emailEnviado).toBe(true);
+  });
+
+  it("casal: um envio falha, o outro segue e o cadastro responde sucesso", async () => {
+    vi.mocked(sendVerificationEmail)
+      .mockRejectedValueOnce(new Error("falha transitoria"))
+      .mockResolvedValue(undefined);
+    const res = await POST(
+      postRequest({
+        tipo: "CASAL",
+        name: "Ana",
+        email: "ana@ex.com",
+        partnerName: "Bia",
+        partnerEmail: "bia@ex.com",
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(sendVerificationEmail).toHaveBeenCalledTimes(2);
+    const body = await res.json();
+    expect(body.emailEnviado).toBe(false);
+  });
+});

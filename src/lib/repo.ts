@@ -31,8 +31,11 @@ import {
 import { calculatePatrimony, type PatrimonyBreakdown } from "./patrimonio";
 import { podeApagarConta, podeApagarDivisao } from "./exclusao";
 import {
+  deltaAoMarcarPagamento,
+  lancamentoMoveuSaldo,
   recorrenciaValeNoMes,
   resumirContas,
+  sinalDoLancamento,
   statusDaConta,
   vencimentoNoMes,
 } from "./contasAPagar";
@@ -123,8 +126,14 @@ export async function getUserByEmail(email: string): Promise<Row | undefined> {
   return row ? shapeUser(row) : undefined;
 }
 
-export async function getUserById(id: string): Promise<Row | undefined> {
-  const [row] = await sql`SELECT * FROM users WHERE id = ${id}`;
+export async function getUserById(
+  id: string,
+  // Dentro de uma transacao, quem chama passa o tx: ler pelo pool global
+  // de dentro da transacao trava com pool de 1 conexao (a transacao ja
+  // reservou a unica) e enxerga estado anterior ao commit.
+  client: postgres.Sql | postgres.TransactionSql = sql
+): Promise<Row | undefined> {
+  const [row] = await client`SELECT * FROM users WHERE id = ${id}`;
   return row ? shapeUser(row) : undefined;
 }
 
@@ -330,6 +339,12 @@ export async function createEmailVerificationToken(userId: string): Promise<stri
   return rawToken;
 }
 
+// Reenvio de confirmacao: os tokens antigos morrem para so o link mais
+// novo valer (link vazado nao continua servindo depois do reenvio).
+export async function invalidarTokensVerificacao(userId: string): Promise<void> {
+  await sql`DELETE FROM email_verification_tokens WHERE user_id = ${userId}`;
+}
+
 export async function consumeEmailVerificationToken(
   rawToken: string,
   opts: { cascata: boolean }
@@ -343,10 +358,12 @@ export async function consumeEmailVerificationToken(
     if (new Date(row.expires_at).getTime() < Date.now()) return null;
 
     const ts = nowIso();
-    const householdId = opts.cascata ? await getHouseholdIdForUser(row.user_id) : null;
+    // Leituras com o tx, nao com o pool global: a transacao precisa ser
+    // autocontida em qualquer tamanho de pool.
+    const householdId = opts.cascata ? await getHouseholdIdForUser(row.user_id, tx) : null;
     if (!householdId) {
       await tx`UPDATE users SET email_verified_at = ${ts} WHERE id = ${row.user_id} AND email_verified_at IS NULL`;
-      const user = await getUserById(row.user_id);
+      const user = await getUserById(row.user_id, tx);
       return user ? [user] : null;
     }
 
@@ -361,7 +378,7 @@ export async function consumeEmailVerificationToken(
     }
     if (pendentes.length > 0) return pendentes.map(shapeUser);
 
-    const user = await getUserById(row.user_id);
+    const user = await getUserById(row.user_id, tx);
     return user ? [user] : null;
   });
 }
@@ -416,8 +433,11 @@ export async function countHouseholdMembers(householdId: string): Promise<number
   return Number(r.n);
 }
 
-export async function getHouseholdIdForUser(userId: string): Promise<string | null> {
-  const [row] = await sql`SELECT household_id FROM household_members WHERE user_id = ${userId} LIMIT 1`;
+export async function getHouseholdIdForUser(
+  userId: string,
+  client: postgres.Sql | postgres.TransactionSql = sql
+): Promise<string | null> {
+  const [row] = await client`SELECT household_id FROM household_members WHERE user_id = ${userId} LIMIT 1`;
   return row?.household_id ?? null;
 }
 
@@ -1012,19 +1032,31 @@ export async function createTransaction(householdId: string, t: {
   notes?: string | null;
   createdById?: string | null;
   divisao?: DivisaoInput | null;
+  // Avulsa nasce paga (o dinheiro ja moveu): paid_at = data e o saldo
+  // debita na criacao. pago=false e' o boleto ainda nao pago: nasce
+  // pendente, sem debitar, e debita ao marcar pago no A pagar.
+  pago?: boolean;
+  dueDate?: string | null;
 }): Promise<Row> {
   await assertAccountInHousehold(householdId, t.accountId);
   await assertParticipantesValidos(householdId, t.divisao);
+  const [conta] = await sql`SELECT type FROM accounts WHERE id = ${t.accountId}`;
+  const ehCartao = conta?.type === "CARTAO";
   const id = newId();
   const type = t.amount < 0 ? "expense" : "income";
   const cents = toCents(Math.abs(t.amount));
   // Sem categoria informada, deixa uma regra pre-preencher (lancamento rapido).
   const categoryId = t.categoryId ?? (await ruleCategoryFor(householdId, t.description));
   const data = toDateOnly(t.date);
+  // Cartao: a compra debita o saldo do cartao na criacao, mas paid_at
+  // fica vazio - quem "paga" a compra e o pagamento da fatura.
+  const pago = !ehCartao && (t.pago ?? true);
   await inTransaction(async (tx) => {
-    await tx`INSERT INTO transactions (id, account_id, category_id, description, type, amount_cents, date, source, is_manual, notes, created_by_id, created_at)
-      VALUES (${id}, ${t.accountId}, ${categoryId}, ${t.description}, ${type}, ${cents}, ${data}, 'manual', true, ${t.notes ?? null}, ${t.createdById ?? null}, ${nowIso()})`;
-    await applyBalanceDelta(tx, t.accountId, toCents(t.amount));
+    await tx`INSERT INTO transactions (id, account_id, category_id, description, type, amount_cents, date, due_date, paid_at, source, is_manual, notes, created_by_id, created_at)
+      VALUES (${id}, ${t.accountId}, ${categoryId}, ${t.description}, ${type}, ${cents}, ${data}, ${t.dueDate ? toDateOnly(t.dueDate) : null}, ${pago ? data : null}, 'manual', true, ${t.notes ?? null}, ${t.createdById ?? null}, ${nowIso()})`;
+    if (pago || ehCartao) {
+      await applyBalanceDelta(tx, t.accountId, toCents(t.amount));
+    }
     if (t.divisao?.participantes?.length) {
       const partes = partesDaDivisao(() =>
         dividirValorCents(cents, participantesEmCentavos(t.divisao!)).partes
@@ -1098,7 +1130,8 @@ export async function createInstallmentPurchase(householdId: string, t: {
 
 export async function updateTransaction(householdId: string, id: string, patch: Row): Promise<Row> {
   const [cur] = await sql`
-    SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
+    SELECT t.*, a.type AS conta_tipo
+    FROM transactions t JOIN accounts a ON a.id = t.account_id
     WHERE t.id = ${id} AND a.household_id = ${householdId}
   `;
   if (!cur) throw new ApiError("Transação não encontrada", 404);
@@ -1133,7 +1166,14 @@ export async function updateTransaction(householdId: string, id: string, patch: 
   };
   await inTransaction(async (tx) => {
     await tx`UPDATE transactions SET account_id = ${next.accountId}, description = ${next.description}, type = ${next.type}, amount_cents = ${next.amountCents}, date = ${next.date}, category_id = ${next.categoryId}, notes = ${next.notes} WHERE id = ${id}`;
-    if (!cur.installment_group_id) {
+    // So ajusta saldo quem ja moveu dinheiro: pendente (boleto, parcela
+    // nao paga) editado nao debita nem credita nada ainda.
+    if (lancamentoMoveuSaldo({
+      type: cur.type,
+      paidAt: cur.paid_at,
+      installmentGroupId: cur.installment_group_id,
+      contaTipo: cur.conta_tipo,
+    })) {
       if (next.accountId === cur.account_id) {
         await applyBalanceDelta(tx, cur.account_id, newSignedCents - oldSignedCents);
       } else {
@@ -1282,10 +1322,14 @@ export async function verificarDuplicadosImportacao(
   return { duplicados: fingerprints.map((f) => conjunto.has(f)) };
 }
 
-// Importa varias linhas numa conta. Historico NAO mexe no saldo atual (o saldo
-// ja reflete hoje). Dedup por fingerprint (indice unico parcial) — no OFX o
-// fingerprint nasce do FITID. Categoria vem: (1) do nome mapeado na
-// planilha, senao (2) de uma regra que case.
+// Importa varias linhas numa conta. Cada linha inserida move o saldo,
+// igual a um lancamento manual: o extrato do banco e' dinheiro que ja
+// entrou/saiu, e sem o delta o "Saldo nas contas" ficava com o valor
+// antigo ate a pessoa ajustar na mao. Dedup por fingerprint (indice
+// unico parcial) - no OFX o fingerprint nasce do FITID; linha pulada
+// nao move nada. Conta da Pluggy nao tem saldo ajustado aqui (o saldo
+// dela vem do banco), via applyBalanceDelta. Categoria vem: (1) do nome
+// mapeado na planilha, senao (2) de uma regra que case.
 export async function importTransactions(householdId: string, params: {
   accountId: string;
   filename?: string | null;
@@ -1330,13 +1374,17 @@ export async function importTransactions(householdId: string, params: {
 
       const inserted = await tx`
         INSERT INTO transactions
-          (id, account_id, category_id, description, type, amount_cents, date, source, import_batch_id, fingerprint, is_manual, created_by_id, created_at)
+          (id, account_id, category_id, description, type, amount_cents, date, paid_at, source, import_batch_id, fingerprint, is_manual, created_by_id, created_at)
         VALUES
-          (${newId()}, ${params.accountId}, ${categoryId}, ${r.description}, ${type}, ${cents}, ${dateIso}, 'import', ${batchId}, ${fingerprint}, false, ${params.createdById ?? null}, ${nowIso()})
+          (${newId()}, ${params.accountId}, ${categoryId}, ${r.description}, ${type}, ${cents}, ${dateIso}, ${dateIso}, 'import', ${batchId}, ${fingerprint}, false, ${params.createdById ?? null}, ${nowIso()})
         ON CONFLICT (account_id, fingerprint) WHERE source = 'import' DO NOTHING
         RETURNING id`;
-      if (inserted.length > 0) created += 1;
-      else skipped += 1;
+      if (inserted.length > 0) {
+        created += 1;
+        // paid_at = data do extrato: o dinheiro ja moveu, entao o saldo
+        // acompanha na mesma transacao da importacao.
+        await applyBalanceDelta(tx, params.accountId, toCents(r.amount));
+      } else skipped += 1;
     }
 
     if (created === 0) {
@@ -1904,8 +1952,11 @@ export async function contasAPagarDoMes(
   };
 }
 
-// Marca/desmarca pagamento. Mexer no saldo aqui seria dobrar o efeito: o
-// lancamento ja debitou a conta quando foi criado.
+// Marca/desmarca pagamento. paid_at e' o fato "o dinheiro moveu": a
+// transicao move o saldo junto (recorrente, parcela e boleto nascem sem
+// debitar; avulsa nasce paga e desmarcar devolve o dinheiro). Linha de
+// cartao nao move saldo aqui - quem paga a compra e o pagamento da
+// fatura. Ver lancamentoMoveuSaldo/deltaAoMarcarPagamento.
 export async function marcarPagamento(
   householdId: string,
   id: string,
@@ -1913,20 +1964,37 @@ export async function marcarPagamento(
   data?: string | null
 ): Promise<Row> {
   const [atual] = await sql`
-    SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id
+    SELECT t.*, a.type AS conta_tipo
+    FROM transactions t JOIN accounts a ON a.id = t.account_id
     WHERE t.id = ${id} AND a.household_id = ${householdId}
   `;
   if (!atual) throw new ApiError("Lançamento não encontrado", 404);
+  if (atual.type === "transfer" || atual.type === "estorno") {
+    throw new ApiError("Transferência e estorno não têm marcar pago: o dinheiro deles move pelos caminhos próprios.", 400, "VALIDACAO");
+  }
 
   const quando = pago ? toDateOnly(data ?? dataDeHojeSP()) : null;
-  await sql`UPDATE transactions SET paid_at = ${quando} WHERE id = ${id}`;
+  const delta = deltaAoMarcarPagamento(
+    {
+      type: atual.type,
+      paidAt: atual.paid_at,
+      installmentGroupId: atual.installment_group_id,
+      contaTipo: atual.conta_tipo,
+      amountCents: Number(atual.amount_cents),
+    },
+    pago
+  );
 
-  // bills.last_paid_at continua alimentado para o sino de avisos, que ainda le
-  // dali. E' espelho, nao fonte.
-  const [linha] = await sql`SELECT bill_id FROM transactions WHERE id = ${id}`;
-  if (linha?.bill_id) {
-    await sql`UPDATE bills SET last_paid_at = ${quando} WHERE id = ${linha.bill_id}`;
-  }
+  await inTransaction(async (tx) => {
+    await tx`UPDATE transactions SET paid_at = ${quando} WHERE id = ${id}`;
+    await applyBalanceDelta(tx, atual.account_id, delta);
+
+    // bills.last_paid_at continua alimentado para o sino de avisos, que ainda le
+    // dali. E' espelho, nao fonte.
+    if (atual.bill_id) {
+      await tx`UPDATE bills SET last_paid_at = ${quando} WHERE id = ${atual.bill_id}`;
+    }
+  });
   return { id, pagoEm: quando };
 }
 
@@ -1951,35 +2019,69 @@ export async function editarLancamento(
   }
 ): Promise<{ alterados: number }> {
   const [atual] = await sql`
-    SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
+    SELECT t.*, a.type AS conta_tipo
+    FROM transactions t JOIN accounts a ON a.id = t.account_id
     WHERE t.id = ${patch.id} AND a.household_id = ${householdId}
   `;
   if (!atual) throw new ApiError("Lançamento não encontrado", 404);
+  // Mesmas travas do caminho do Extrato (updateTransaction): sem elas,
+  // editar pelo A pagar desfazia a conta do estorno e do par da
+  // transferencia sem ajustar saldo nem acerto.
+  if (atual.type === "transfer") {
+    throw new ApiError("Transferência se edita em Contas e cartões, nos dois lados juntos.", 400, "VALIDACAO");
+  }
+  if (atual.type === "estorno") {
+    throw new ApiError("Estorno não se edita: apague e registre de novo se o valor estiver errado.", 400, "VALIDACAO");
+  }
 
   const emGrupo = Boolean(atual.installment_group_id);
   const futuras = patch.escopo === "esta_e_futuras" && emGrupo;
 
   const cents = patch.amount === undefined ? null : toCents(Math.abs(patch.amount));
   const alvo = futuras
-    ? await sql`SELECT id FROM transactions
-                WHERE installment_group_id = ${atual.installment_group_id}
-                  AND date >= ${atual.date}`
-    : [{ id: atual.id }];
+    ? await sql`SELECT t.*, a.type AS conta_tipo
+                FROM transactions t JOIN accounts a ON a.id = t.account_id
+                WHERE t.installment_group_id = ${atual.installment_group_id}
+                  AND t.date >= ${atual.date}`
+    : [atual];
+
+  // Compra com estorno: mexer no valor/vencimento desfaria a conta do
+  // estorno (fatura e acerto). Primeiro apague o estorno.
+  if (patch.amount !== undefined || patch.dueDate) {
+    const ids = alvo.map((l) => l.id as string);
+    const [temEstorno] = await sql`SELECT id FROM transactions WHERE estorno_of_id = ANY(${ids}) LIMIT 1`;
+    if (temEstorno) {
+      throw new ApiError("Esta compra tem estorno. Apague o estorno antes de alterar valor, conta ou data.", 400, "VALIDACAO");
+    }
+  }
 
   await inTransaction(async (tx) => {
     for (const linha of alvo) {
       await tx`
         UPDATE transactions SET
-          description = ${patch.description ?? atual.description},
-          amount_cents = ${cents ?? Number(atual.amount_cents)},
-          category_id  = ${patch.categoryId === undefined ? atual.category_id : patch.categoryId},
+          description = ${patch.description ?? linha.description},
+          amount_cents = ${cents ?? Number(linha.amount_cents)},
+          category_id  = ${patch.categoryId === undefined ? linha.category_id : patch.categoryId},
           due_date     = ${
             // O vencimento so se move na linha editada: aplicar a mesma data em
             // todas empilharia o parcelamento inteiro num mes so.
-            linha.id === atual.id ? (patch.dueDate ? toDateOnly(patch.dueDate) : atual.due_date) : sql`due_date`
+            linha.id === atual.id ? (patch.dueDate ? toDateOnly(patch.dueDate) : linha.due_date) : sql`due_date`
           }
         WHERE id = ${linha.id}
       `;
+      // Linha que ja moveu o saldo (paga, ou compra avulsa de cartao)
+      // ajusta a diferenca; pendente ainda nao debitou nada.
+      if (cents !== null && lancamentoMoveuSaldo({
+        type: linha.type,
+        paidAt: linha.paid_at,
+        installmentGroupId: linha.installment_group_id,
+        contaTipo: linha.conta_tipo,
+      })) {
+        const diferenca =
+          sinalDoLancamento(linha.type, cents) -
+          sinalDoLancamento(linha.type, Number(linha.amount_cents));
+        await applyBalanceDelta(tx, linha.account_id, diferenca);
+      }
     }
     if (futuras && cents !== null) {
       await tx`UPDATE installment_plans SET installment_cents = ${cents}
@@ -1996,7 +2098,8 @@ export async function excluirLancamento(
   escopo?: "so_esta" | "esta_e_futuras"
 ): Promise<{ removidos: number }> {
   const [atual] = await sql`
-    SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
+    SELECT t.*, a.type AS conta_tipo
+    FROM transactions t JOIN accounts a ON a.id = t.account_id
     WHERE t.id = ${id} AND a.household_id = ${householdId}
   `;
   if (!atual) throw new ApiError("Lançamento não encontrado", 404);
@@ -2039,18 +2142,28 @@ export async function excluirLancamento(
 
   const futuras = escopo === "esta_e_futuras" && Boolean(atual.installment_group_id);
   const alvo = futuras
-    ? await sql`SELECT id FROM transactions
-                WHERE installment_group_id = ${atual.installment_group_id}
-                  AND date >= ${atual.date}`
-    : [{ id: atual.id }];
+    ? await sql`SELECT t.*, a.type AS conta_tipo
+                FROM transactions t JOIN accounts a ON a.id = t.account_id
+                WHERE t.installment_group_id = ${atual.installment_group_id}
+                  AND t.date >= ${atual.date}`
+    : [atual];
 
   await inTransaction(async (tx) => {
     for (const linha of alvo) {
-      // Devolve ao saldo o que o lancamento tirou. Parcela nunca mexeu no saldo
-      // (competencia futura), entao so o lancamento avulso precisa do estorno.
-      if (!atual.installment_group_id) {
-        const sinal = atual.type === "expense" ? 1 : -1;
-        await applyBalanceDelta(tx, atual.account_id, sinal * Number(atual.amount_cents));
+      // Devolve ao saldo so o que o lancamento de fato moveu: pendente
+      // (boleto/recorrente/parcela nao paga) nunca debitou, e creditar
+      // de volta inflaria o saldo. Ver lancamentoMoveuSaldo.
+      if (lancamentoMoveuSaldo({
+        type: linha.type,
+        paidAt: linha.paid_at,
+        installmentGroupId: linha.installment_group_id,
+        contaTipo: linha.conta_tipo,
+      })) {
+        await applyBalanceDelta(
+          tx,
+          linha.account_id,
+          -sinalDoLancamento(linha.type, Number(linha.amount_cents))
+        );
       }
       await tx`DELETE FROM transactions WHERE id = ${linha.id}`;
     }
@@ -3265,6 +3378,24 @@ export async function updateTransfer(householdId: string, groupId: string, patch
   const nomes = await nomesDasContas(householdId);
   const base = patch.description?.trim()
     || saida.description.replace(/ para .*$/, "");
+
+  // Transferencia que pagou fatura tem um registro em card_payments: o
+  // valor/data dele acompanham a edicao, senao a fatura mostra um pago
+  // diferente do dinheiro que de fato saiu. E o novo valor nao pode
+  // passar do que falta na fatura (restante + este pagamento).
+  const [pagamento] = await sql`
+    SELECT * FROM card_payments
+    WHERE household_id = ${householdId} AND transfer_group_id = ${groupId}
+  `;
+  if (pagamento && centsNovo !== centsAntigo) {
+    const [contaCartao] = await sql`SELECT * FROM accounts WHERE id = ${pagamento.account_id}`;
+    const dados = contaCartao ? await faturasDaConta(contaCartao) : null;
+    const fatura = dados?.faturas.find((f) => f.mesFatura === pagamento.fatura_month);
+    if (fatura && centsNovo > fatura.restanteCents + centsAntigo) {
+      throw new ApiError("O pagamento passa do que falta pagar nesta fatura.", 400, "VALIDACAO");
+    }
+  }
+
   await inTransaction(async (tx) => {
     await tx`UPDATE transactions SET
         amount_cents = ${centsNovo}, date = ${data},
@@ -3277,6 +3408,10 @@ export async function updateTransfer(householdId: string, groupId: string, patch
     const diferenca = centsNovo - centsAntigo;
     await applyBalanceDelta(tx, saida.account_id, -diferenca);
     await applyBalanceDelta(tx, entrada.account_id, diferenca);
+    if (pagamento) {
+      await tx`UPDATE card_payments SET amount_cents = ${centsNovo}, date = ${data}
+               WHERE id = ${pagamento.id}`;
+    }
   });
   const [atualizada] = (await listTransfers(householdId)).filter((t) => t.groupId === groupId);
   return atualizada;
@@ -3285,6 +3420,11 @@ export async function updateTransfer(householdId: string, groupId: string, patch
 export async function deleteTransfer(householdId: string, groupId: string): Promise<void> {
   const { saida, entrada } = await ladosDaTransferencia(householdId, groupId);
   await inTransaction(async (tx) => {
+    // Se a transferencia era pagamento de fatura, o registro do
+    // pagamento sai junto: sem isso a fatura continuava "paga" com o
+    // dinheiro ja devolvido, e repagar era recusado.
+    await tx`DELETE FROM card_payments
+             WHERE household_id = ${householdId} AND transfer_group_id = ${groupId}`;
     await applyBalanceDelta(tx, saida.account_id, Number(saida.amount_cents));
     await applyBalanceDelta(tx, entrada.account_id, -Number(entrada.amount_cents));
     await tx`DELETE FROM transactions WHERE transfer_group_id = ${groupId}`;
@@ -3435,7 +3575,7 @@ export async function saldoComprometidoDaCasa(householdId: string): Promise<Row>
     sql`
       SELECT t.id, t.description, t.amount_cents,
              coalesce(t.due_date, t.date) AS vencimento,
-             t.bill_id, t.installment_group_id, t.account_id,
+             t.bill_id, t.installment_group_id, t.account_id, t.due_date,
              a.name AS conta_nome, a.type AS conta_tipo,
              a.closing_day, a.due_day
       FROM transactions t
@@ -3470,8 +3610,11 @@ export async function saldoComprometidoDaCasa(householdId: string): Promise<Row>
     const cartaoConfigurado =
       r.conta_tipo === "CARTAO" && r.closing_day != null && r.due_day != null;
     if (cartaoConfigurado) continue;
+    // Compromisso = dinheiro que ainda vai sair: conta fixa, parcela,
+    // compra de cartao sem fatura e boleto avulso (due_date). Avulsa
+    // comum ja debitou na criacao (nasce paga), entao nao entra.
     const compromisso =
-      r.bill_id != null || r.installment_group_id != null || r.conta_tipo === "CARTAO";
+      r.bill_id != null || r.installment_group_id != null || r.conta_tipo === "CARTAO" || r.due_date != null;
     if (!compromisso) continue;
     pendentePorConta.set(
       r.account_id,
@@ -3482,7 +3625,7 @@ export async function saldoComprometidoDaCasa(householdId: string): Promise<Row>
         descricao: r.description,
         valor: toReais(Number(r.amount_cents)),
         vencimento: r.vencimento,
-        tipo: r.bill_id != null ? "Conta fixa" : r.installment_group_id != null ? "Parcela" : "Cartão",
+        tipo: r.bill_id != null ? "Conta fixa" : r.installment_group_id != null ? "Parcela" : r.conta_tipo === "CARTAO" ? "Cartão" : "Boleto",
       });
     }
   }

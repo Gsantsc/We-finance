@@ -107,13 +107,15 @@ function GerarExtrato() {
   useEffect(() => {
     Promise.all([
       getJson<Conta[]>("/api/contas"),
-      getJson<Cartao[]>("/api/cartoes"),
+      // A rota devolve { cartoes: [...] } (mesmo contrato das outras
+      // telas); ler como array puro quebrava a pagina no .filter.
+      getJson<{ cartoes: Cartao[] }>("/api/cartoes"),
       getJson<Categoria[]>("/api/categorias"),
       getJson<Entidade[]>("/api/entidades"),
     ])
       .then(([c, cart, cat, ent]) => {
         setContas(c);
-        setCartoes(cart);
+        setCartoes(cart.cartoes);
         setCategorias(cat);
         setEntidades(ent);
       })

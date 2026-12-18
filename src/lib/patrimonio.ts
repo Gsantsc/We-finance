@@ -13,10 +13,13 @@
 //
 // Duas regras que o calculo antigo errava:
 //
-// 1. SALDO DEVEDOR = parcela x parcelas que AINDA NAO VENCERAM.
+// 1. SALDO DEVEDOR = parcela x parcelas que AINDA NAO VENCERAM, mais a
+//    parcela do mes corrente ainda nao paga.
 //    Nao e' o valor original do emprestimo (ignora tudo que ja foi amortizado)
-//    e nao e' o total de parcelas (a que ja venceu nao e' mais compromisso
-//    futuro - ou foi paga, ou virou atraso, mas saiu do passivo).
+//    e nao e' o total de parcelas (a que ja venceu e foi paga nao e' mais
+//    compromisso). A parcela do mes corrente nao paga e' divida de verdade:
+//    ela esta dentro da fatura aberta (cartao) ou vencendo agora (conta), e
+//    o saldo das contas nao a enxerga - sem ela o patrimonio fica otimista.
 //
 // 2. Conta com saldo NEGATIVO e' passivo, nao ativo negativo. Somar tudo num
 //    balde so dava o mesmo total liquido, mas escondia o tamanho da divida: uma

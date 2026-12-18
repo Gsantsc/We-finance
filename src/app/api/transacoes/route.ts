@@ -61,6 +61,8 @@ export async function POST(req: NextRequest) {
       notes: body.notes ?? null,
       createdById: session.user?.id ?? null,
       divisao: body.divisao ?? null,
+      pago: body.pago,
+      dueDate: body.dueDate ?? null,
     });
   });
 }
