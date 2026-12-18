@@ -1,0 +1,22 @@
+# Configuracao do gate de segredos (gitleaks) - Versao 2.0.0.
+#
+# Regra: nenhum segredo real pode viver no repositorio ou no historico.
+# As excecoes abaixo sao SOMENTE valores ficticios publicos por desenho:
+# senhas de exemplo do .env.example, a senha padrao do seed de staging
+# (ambiente descartavel, sem dado real) e o marcador substituido pelo
+# runner do seed. Qualquer outro achado trava o PR.
+
+title = "WeFinance - gate de segredos"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Placeholders ficticios conhecidos (nunca credenciais reais)"
+regexes = [
+  '''mude-esta-senha''',
+  '''staging-apenas''',
+  '''__SEED_PASSWORD_HASH__''',
+  '''ci-apenas-nao-e-segredo-real''',
+  '''wefinance_ci''',
+]
