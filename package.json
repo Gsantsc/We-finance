@@ -12,6 +12,8 @@
     "start:https": "node scripts/servidor-https.mjs",
     "certificados": "node scripts/gerar-certificados.mjs",
     "seed": "tsx scripts/seed.ts",
+    "seed:staging": "tsx scripts/seed-staging.ts",
+    "verificar:migrations": "node scripts/verificar-migrations.mjs",
     "migrar": "tsx scripts/migrar.ts",
     "icones": "node scripts/gerar-icones.mjs",
     "typecheck": "tsc --noEmit",
