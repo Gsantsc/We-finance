@@ -304,11 +304,17 @@ describe("@security matriz cross-household: completude", () => {
   it("toda rota de dados esta no matcher do middleware", () => {
     for (const rota of Object.keys(MATRIZ)) {
       const primeiroSegmento = rota.split("/")[0];
+      // /api/auth/* fica fora do matcher por desenho: o middleware do
+      // next-auth barraria o proprio login. A protecao dessas rotas e'
+      // o requireSession no handler (conferido no teste seguinte) e a
+      // tela /trocar-senha, que esta no matcher.
+      if (primeiroSegmento === "auth") continue;
       expect(
         config.matcher,
         `rota /api/${rota} fora do matcher (segmento ${primeiroSegmento})`
       ).toContain(`/api/${primeiroSegmento}/:path*`);
     }
+    expect(config.matcher).toContain("/trocar-senha/:path*");
   });
 
   it("toda rota de dados exige sessao/casa no handler", () => {
