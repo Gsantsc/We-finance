@@ -36,8 +36,8 @@ export default function DivisaoForm({
 
   useEffect(() => {
     if (!ativo) return;
-    getJson<{ pessoas: PessoaSugerida[] }>("/api/dividir")
-      .then((r) => setSugeridas(r.pessoas ?? []))
+    getJson<{ pessoasSugeridas: PessoaSugerida[] }>("/api/dividir")
+      .then((r) => setSugeridas(r.pessoasSugeridas ?? []))
       .catch(() => setSugeridas([]));
   }, [ativo]);
 

@@ -352,19 +352,27 @@ export default function CartaoVisual({
                     <Money valor={f.restante} fluxo="neutro" semCor />
                   </strong>
                 </span>
-                {f.restante > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPagandoFatura(pagandoFatura === f.mesFatura ? null : f.mesFatura);
-                      setEstornando(null);
-                      setErro("");
-                    }}
-                    className="btn-primary"
+                <span className="flex flex-wrap gap-2">
+                  <a
+                    href={`/api/extrato/exportar?formato=pdf&escopo=fatura&contaId=${cartao.id}&mesFatura=${f.mesFatura}`}
+                    className="btn-ghost text-sm"
                   >
-                    {pagandoFatura === f.mesFatura ? "Cancelar" : "Pagar fatura"}
-                  </button>
-                )}
+                    PDF da fatura
+                  </a>
+                  {f.restante > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPagandoFatura(pagandoFatura === f.mesFatura ? null : f.mesFatura);
+                        setEstornando(null);
+                        setErro("");
+                      }}
+                      className="btn-primary"
+                    >
+                      {pagandoFatura === f.mesFatura ? "Cancelar" : "Pagar fatura"}
+                    </button>
+                  )}
+                </span>
               </div>
 
               {pagandoFatura === f.mesFatura && (

@@ -175,6 +175,40 @@ com uma **prévia editável** ("Entendi ✓") e nada gravado sem confirmação:
   `/api/transacoes/importar/preview` — que não grava nada. Categorias por
   palavra-chave reaproveitam as regras de categorização existentes.
 
+### Sobra de verdade, extrato em PDF e primeiros passos (1.4.0)
+
+- **Sobra de verdade (Início):** responde "posso gastar?" com a conta
+  visível ([`src/lib/saldo.ts`](src/lib/saldo.ts)):
+  saldo nas contas − contas e parcelas a pagar até o fim do mês −
+  faturas fechadas não pagas − fatura aberta (reserva do que já foi
+  comprado). Gasto avulso já debitado do saldo não entra de novo (não
+  subtrai duas vezes) e compra de cartão com fatura configurada entra
+  pela fatura, nunca solta. "Pode gastar por dia" reparte a sobra
+  pelos dias que faltam no mês. Abaixo, o que vence nos próximos 7
+  dias e a projeção dos próximos meses só com compromissos já
+  conhecidos (contas fixas e parcelas) — nenhuma receita inventada.
+- **Gerar extrato em PDF** (tela "O que você quer extratar?",
+  `/gerar-extrato`): escopos **Geral do período · Fatura específica ·
+  Conta · Cartão · Divisão (Casa/Pessoal/PJ)**, período com atalhos
+  Este mês / Mês anterior / Tudo ou datas livres, filtros **Tipo,
+  Natureza (conta fixa/parcela/avulso/transferência/estorno), Status,
+  Categoria** e busca por descrição ou categoria. A prévia e o arquivo
+  saem dos mesmos itens e totais ([`src/lib/extrato.ts`](src/lib/extrato.ts),
+  rota `/api/extrato/exportar`), então o total do PDF confere com a
+  tela. Transferências e estornos aparecem identificados e são
+  **neutros** nos totais de receita/gasto. O PDF da fatura traz
+  fechamento, vencimento, total, pago e falta pagar. Saídas: PDF
+  (gerado no servidor por [`src/lib/pdf.ts`](src/lib/pdf.ts), sem
+  serviço externo), CSV para planilha e abrir para imprimir. Em
+  Contas e cartões, cada fatura tem o atalho **PDF da fatura**.
+- **Primeiros passos:** casa nova (sem conta ou sem lançamento) vê um
+  guia curto no Início — criar conta, cadastrar cartão, lançar o
+  primeiro gasto, convidar a pessoa e definir limites — com "Pular" em
+  cada passo e "Não mostrar de novo". O progresso vem dos dados, não
+  de cliques; casa que já usa a ferramenta nunca vê o guia. A escolha
+  fica em `households.setup_completed_at` / `setup_dismissed_at`
+  (migration `0021`).
+
 ### Dinheiro
 
 Valores são **centavos inteiros** no banco (`bigint`), nunca `float`. O sinal não
@@ -420,8 +454,14 @@ arquivo de volta no mesmo caminho.
   câmera para boleto/carnê/cupom NFC-e (com foto e colar código como plano
   B) e importação OFX com dedup por FITID e prévia de duplicados. Sem
   migration nova (o `import_batches` já aceitava o formato `ofx`).
-- **Próxima:** 1.4.0 saldo livre × comprometido, extrato em PDF e
-  configuração guiada.
+- **1.4.0 — Sobra de verdade + extrato em PDF + primeiros passos:** saldo
+  comprometido no Início ("posso gastar?", pode gastar por dia, vencendo
+  em 7 dias e projeção sem receita inventada), extrato em PDF/CSV com
+  escopos (geral, fatura, conta, cartão, divisão) e filtros, e o guia de
+  primeiros passos para casa nova. Migration `0021`. **Fecha o Plano de
+  Ação 1 (Fase 1)**; depois vêm a validação completa e o Plano de Ação 2
+  (Meu Controle como staging, WeFinance como produção, testes de
+  segurança).
 
 **Pronto agora (Fase 1):**
 - Login individual para você e sua esposa.

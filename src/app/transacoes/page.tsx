@@ -305,6 +305,7 @@ function TransacoesLista() {
           <h1 className="font-serif text-3xl text-ink">Extrato</h1>
           <div className="flex items-center gap-2">
             <Link href="/categorias" className="btn-ghost">Categorias</Link>
+            <Link href="/gerar-extrato" className="btn-ghost">Gerar PDF</Link>
             <Link href="/importar-extrato" className="btn-ghost">Importar extrato</Link>
             <Link href="/novo?modo=transferir" className="btn-ghost">Transferir</Link>
             <button onClick={() => (showForm ? resetForm() : setShowForm(true))} className="btn-primary">

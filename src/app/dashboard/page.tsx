@@ -15,6 +15,8 @@ import GraficoEvolucao, { type PontoEvolucao } from "@/components/GraficoEvoluca
 import GastosPorCategoria from "@/components/GastosPorCategoria";
 import CompromissosDoMes, { type Compromissos } from "@/components/CompromissosDoMes";
 import CartaoVisual, { type CartaoResumo } from "@/components/CartaoVisual";
+import SaldoComprometido, { type SaldoDados } from "@/components/SaldoComprometido";
+import SetupGuiado, { type SetupDados } from "@/components/SetupGuiado";
 import { Recarregando, SkeletonCards, SkeletonTabela } from "@/components/Skeleton";
 import { getJson, mensagemDeErro } from "@/lib/http";
 import { formatDateBR, nomesMeses, rotuloMesCurto } from "@/lib/formato";
@@ -77,6 +79,8 @@ type Dados = {
   bills: { id: string; name: string; amount: number; dueDay: number }[];
   ultimosLancamentos: any[];
   cartoes?: CartaoResumo[];
+  saldo?: SaldoDados;
+  setup?: SetupDados;
 };
 
 const mesAtual = mesDeHojeSP;
@@ -356,6 +360,10 @@ export default function DashboardPage() {
           <Link href="/novo" className="btn-primary">+ Lançar</Link>
         </section>
 
+        {/* Primeiros passos (1.4.0): so casa nova ve, e some sozinho
+            quando a casa ja tem dados. Nunca bloqueia o resto da tela. */}
+        <SetupGuiado dados={dados?.setup} />
+
         {/* Filtro unico acima de tudo que ele afeta - nunca dentro de um card. */}
         <section className="flex flex-wrap items-center gap-2">
           <button
@@ -454,6 +462,10 @@ export default function DashboardPage() {
                   fluxo="auto"
                 />
               </section>
+
+              {/* Sobra de verdade (1.4.0): foto de hoje, entao so no mes
+                  corrente - em mes passado ela responderia outra pergunta. */}
+              {mes === mesAtual() && <SaldoComprometido dados={dados?.saldo} />}
 
               <CompromissosDoMes dados={dados?.compromissos} />
 

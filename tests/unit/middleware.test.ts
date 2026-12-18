@@ -18,4 +18,10 @@ describe("@smoke middleware matcher", () => {
       expect.arrayContaining(["/orcamentos/:path*", "/metas/:path*", "/contas-a-pagar/:path*"])
     );
   });
+
+  it("protege a tela e a rota do extrato em PDF (1.4.0)", () => {
+    expect(config.matcher).toEqual(
+      expect.arrayContaining(["/gerar-extrato/:path*", "/api/extrato/:path*"])
+    );
+  });
 });

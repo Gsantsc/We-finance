@@ -24,6 +24,8 @@ export const config = {
     "/categorias/:path*",
     "/importar-extrato/:path*",
     "/minha-casa/:path*",
+    // Rota nova da 1.4.0.
+    "/gerar-extrato/:path*",
     // Toda rota /api que le dado da casa entra aqui. O requireHousehold() do
     // handler ja barra sozinho, mas deixar a rota fora do matcher tira a camada
     // de fora e faz uma rota nova nascer desprotegida se alguem esquecer a
@@ -43,5 +45,6 @@ export const config = {
     "/api/regras/:path*",
     "/api/dividir/:path*",
     "/api/transferencias/:path*",
+    "/api/extrato/:path*",
   ],
 };

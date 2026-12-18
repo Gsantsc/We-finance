@@ -63,7 +63,10 @@ describe("@smoke GET /api/dividir", () => {
     expect(res.status).toBe(200);
     expect(acertoDoMes).toHaveBeenCalledWith("house-1", "2026-12");
     const body = await res.json();
-    expect(body.pessoas).toEqual([{ nome: "Ana" }]);
+    // Sugestoes em chave propria: em "pessoas" elas sobrescreviam as
+    // pessoas do acerto e a tela /dividir quebrava.
+    expect(body.pessoas).toEqual([]);
+    expect(body.pessoasSugeridas).toEqual([{ nome: "Ana" }]);
   });
 });
 

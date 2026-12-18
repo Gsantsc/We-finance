@@ -7,6 +7,7 @@ import {
   regenerateInviteCode,
   countHouseholdMembers,
   updateHouseholdPixKey,
+  marcarSetup,
 } from "@/lib/repo";
 
 const MAX_MEMBROS = 2;
@@ -45,6 +46,14 @@ export async function POST(req: NextRequest) {
       const body = validate(pixKeySchema, raw);
       const casa = await updateHouseholdPixKey(householdId, body.pixKey ?? null);
       return { pixKey: casa.pixKey ?? null };
+    }
+    // Primeiros passos (1.4.0): concluir ou dispensar o assistente.
+    // Qualquer uma das duas faz ele nao aparecer mais nesta casa.
+    if (raw?.acao === "setup-concluir") {
+      return marcarSetup(householdId, "concluir");
+    }
+    if (raw?.acao === "setup-dispensar") {
+      return marcarSetup(householdId, "dispensar");
     }
     if (raw?.acao !== "regenerar") {
       throw new ApiError("Ação desconhecida.", 400);
