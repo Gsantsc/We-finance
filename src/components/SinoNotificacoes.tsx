@@ -16,6 +16,16 @@ type Bill = {
   entity?: { name: string } | null;
 };
 
+type AlertaFatura = {
+  accountId: string;
+  cartao: string;
+  mesFatura: string;
+  valor: number;
+  vencimento: string;
+  vencida: boolean;
+  diasAteVencer: number;
+};
+
 // Conta "a avisar": nao paga este mes E (ja vencida OU vence em ate 3 dias).
 function ehAlerta(b: Bill): boolean {
   if (b.pagoEsteMes) return false;
@@ -31,15 +41,44 @@ function textoStatus(b: Bill): string {
 
 export default function SinoNotificacoes() {
   const [alertas, setAlertas] = useState<Bill[]>([]);
+  const [faturas, setFaturas] = useState<AlertaFatura[]>([]);
   const [aberto, setAberto] = useState(false);
 
   useEffect(() => {
     getJson<Bill[]>("/api/contas-a-pagar")
       .then((bills) => setAlertas(bills.filter(ehAlerta)))
       .catch(() => setAlertas([])); // sino nunca quebra a navegacao
+    // Fatura de cartao vencida ou vencendo em ate 3 dias tambem avisa.
+    getJson<{ cartoes: any[] }>("/api/cartoes")
+      .then((r) => {
+        const hoje = new Date();
+        hoje.setHours(12, 0, 0, 0);
+        const lista: AlertaFatura[] = [];
+        for (const c of r.cartoes ?? []) {
+          if (!c.configurado) continue;
+          for (const f of c.faturas ?? []) {
+            if (!(f.restante > 0)) continue;
+            const venc = new Date(`${f.vencimento}T12:00:00`);
+            const dias = Math.round((venc.getTime() - hoje.getTime()) / 86_400_000);
+            if (dias <= 3) {
+              lista.push({
+                accountId: c.id,
+                cartao: c.name,
+                mesFatura: f.mesFatura,
+                valor: f.restante,
+                vencimento: f.vencimento,
+                vencida: dias < 0,
+                diasAteVencer: dias,
+              });
+            }
+          }
+        }
+        setFaturas(lista.sort((a, b) => a.vencimento.localeCompare(b.vencimento)));
+      })
+      .catch(() => setFaturas([]));
   }, []);
 
-  const n = alertas.length;
+  const n = alertas.length + faturas.length;
 
   return (
     <div className="relative">
@@ -92,6 +131,29 @@ export default function SinoNotificacoes() {
                       </div>
                       <span className="shrink-0 text-sm font-semibold tnum text-ink">
                         <Money valor={b.amount} fluxo="saida" />
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+                {faturas.map((f) => (
+                  <li key={`${f.accountId}-${f.mesFatura}`}>
+                    <Link
+                      href="/contas#cartoes"
+                      onClick={() => setAberto(false)}
+                      className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-pine/[0.03]"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-ink">Fatura {f.cartao}</p>
+                        <p className={`text-xs ${f.vencida ? "text-clay" : "text-sage"}`}>
+                          {f.vencida
+                            ? "fatura vencida"
+                            : f.diasAteVencer === 0
+                            ? "fatura vence hoje"
+                            : `fatura vence em ${f.diasAteVencer} dia${f.diasAteVencer === 1 ? "" : "s"}`}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-sm font-semibold tnum text-ink">
+                        <Money valor={f.valor} fluxo="saida" />
                       </span>
                     </Link>
                   </li>

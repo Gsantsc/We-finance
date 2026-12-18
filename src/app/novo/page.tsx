@@ -9,9 +9,18 @@ import DivisaoForm, { payloadDivisao, type ParticipanteForm } from "@/components
 import TransferirForm from "@/components/TransferirForm";
 import { getJson, postJson, mensagemDeErro } from "@/lib/http";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
+import { faturaDoLancamento } from "@/lib/cartao";
+import { formatDateBR, nomesMeses } from "@/lib/formato";
 
 type Category = { id: string; name: string; icon: string; isIncome?: boolean };
-type Account = { id: string; name: string; entity?: { id: string; name: string } | null };
+type Account = {
+  id: string;
+  name: string;
+  type?: string;
+  closingDay?: number | null;
+  dueDay?: number | null;
+  entity?: { id: string; name: string } | null;
+};
 
 type Modo = "gasto" | "receita" | "transferir";
 
@@ -52,6 +61,16 @@ function Lancar() {
   );
   const valorDigitado = lerValorBR(form.amount);
   const totalCents = Math.round(Math.abs(valorDigitado ?? 0) * 100);
+  // Compra no cartao: avisa em qual fatura ela cai antes de salvar.
+  const contaEscolhida = accounts.find((a) => a.id === form.accountId);
+  const faturaPrevista =
+    modo === "gasto" && contaEscolhida?.type === "CARTAO" && contaEscolhida.closingDay != null && contaEscolhida.dueDay != null
+      ? faturaDoLancamento(dataDeHojeSP(), {
+          limiteCents: null,
+          diaFechamento: contaEscolhida.closingDay,
+          diaVencimento: contaEscolhida.dueDay,
+        })
+      : null;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -200,6 +219,17 @@ function Lancar() {
                 ))}
               </select>
             </div>
+
+            {faturaPrevista && (
+              <p className="rounded-xl bg-pine/[0.05] px-4 py-3 text-sm text-ink/80">
+                Esta compra cai na fatura de{" "}
+                <strong>
+                  {nomesMeses[Number(faturaPrevista.mesFatura.slice(5, 7)) - 1]} de{" "}
+                  {faturaPrevista.mesFatura.slice(0, 4)}
+                </strong>
+                , que vence em {formatDateBR(faturaPrevista.vencimento)}.
+              </p>
+            )}
 
             <DivisaoForm
               totalCents={totalCents}

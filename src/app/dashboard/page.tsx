@@ -14,6 +14,7 @@ import ErroBanner from "@/components/ErroBanner";
 import GraficoEvolucao, { type PontoEvolucao } from "@/components/GraficoEvolucao";
 import GastosPorCategoria from "@/components/GastosPorCategoria";
 import CompromissosDoMes, { type Compromissos } from "@/components/CompromissosDoMes";
+import CartaoVisual, { type CartaoResumo } from "@/components/CartaoVisual";
 import { Recarregando, SkeletonCards, SkeletonTabela } from "@/components/Skeleton";
 import { getJson, mensagemDeErro } from "@/lib/http";
 import { formatDateBR, nomesMeses, rotuloMesCurto } from "@/lib/formato";
@@ -75,6 +76,7 @@ type Dados = {
   compromissos: Compromissos;
   bills: { id: string; name: string; amount: number; dueDay: number }[];
   ultimosLancamentos: any[];
+  cartoes?: CartaoResumo[];
 };
 
 const mesAtual = mesDeHojeSP;
@@ -629,6 +631,22 @@ export default function DashboardPage() {
                   ativo dentro do detalhamento do patrimonio, e um numero
                   repetido em dois lugares e' um numero que uma hora diverge. */}
               <CardPatrimonio patrimonio={dados?.patrimonio} />
+
+              {/* Cartoes visuais (1.2.0): limite disponivel e fatura do
+                  mes de relance; tocar vira o cartao. */}
+              {(dados?.cartoes ?? []).length > 0 && (
+                <section className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="eyebrow">Meus cartões</h2>
+                    <Link href="/contas#cartoes" className="link-honey text-sm">Ver faturas</Link>
+                  </div>
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    {(dados?.cartoes ?? []).map((c) => (
+                      <CartaoVisual key={c.id} cartao={c} variante="inicio" />
+                    ))}
+                  </div>
+                </section>
+              )}
 
               <section className="space-y-4">
                 <div className="flex items-center justify-between">

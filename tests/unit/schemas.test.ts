@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { forgotPasswordSchema, resetPasswordSchema } from "@/lib/schemas";
+import {
+  forgotPasswordSchema,
+  resetPasswordSchema,
+  accountCreateSchema,
+  estornoCreateSchema,
+  pagarFaturaSchema,
+} from "@/lib/schemas";
 
 describe("@regression recuperacao de senha", () => {
   const tokenOk = "a".repeat(64);
@@ -143,5 +149,56 @@ describe("@regression transactionUpdateSchema", () => {
   it("aceita troca de conta no lancamento", () => {
     const r = transactionUpdateSchema.safeParse({ id: "tx-1", accountId: "acc-2" });
     expect(r.success).toBe(true);
+  });
+});
+
+describe("cartao: schemas da 1.2.0", () => {
+  it("conta CARTAO aceita limite, fechamento e vencimento", () => {
+    const r = accountCreateSchema.safeParse({
+      name: "Cartão BV",
+      type: "CARTAO",
+      cardLimit: 5000,
+      closingDay: 28,
+      dueDay: 5,
+    });
+    expect(r.success).toBe(true);
+  });
+
+  it("dia fora de 1..31 e' recusado", () => {
+    expect(
+      accountCreateSchema.safeParse({ name: "X", type: "CARTAO", closingDay: 32 }).success
+    ).toBe(false);
+    expect(
+      accountCreateSchema.safeParse({ name: "X", type: "CARTAO", dueDay: 0 }).success
+    ).toBe(false);
+  });
+
+  it("limite negativo e' recusado", () => {
+    expect(
+      accountCreateSchema.safeParse({ name: "X", type: "CARTAO", cardLimit: -1 }).success
+    ).toBe(false);
+  });
+
+  it("estorno exige compra, valor positivo e data", () => {
+    expect(
+      estornoCreateSchema.safeParse({ transactionId: "tx1", amount: 10, date: "2026-08-01" }).success
+    ).toBe(true);
+    expect(
+      estornoCreateSchema.safeParse({ transactionId: "tx1", amount: 0, date: "2026-08-01" }).success
+    ).toBe(false);
+    expect(estornoCreateSchema.safeParse({ amount: 10, date: "2026-08-01" }).success).toBe(false);
+  });
+
+  it("pagar fatura exige mes AAAA-MM e valor positivo", () => {
+    const ok = {
+      accountId: "c1",
+      fromAccountId: "a1",
+      faturaMonth: "2026-08",
+      amount: 100,
+      date: "2026-08-10",
+    };
+    expect(pagarFaturaSchema.safeParse(ok).success).toBe(true);
+    expect(pagarFaturaSchema.safeParse({ ...ok, faturaMonth: "2026-13" }).success).toBe(false);
+    expect(pagarFaturaSchema.safeParse({ ...ok, amount: -5 }).success).toBe(false);
   });
 });

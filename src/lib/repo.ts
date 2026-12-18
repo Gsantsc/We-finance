@@ -40,8 +40,18 @@ import { ApiError } from "./errors";
 import {
   dividirValorCents,
   partesPorParcela,
+  reduzirSplitsPorEstorno,
   type ParticipanteDivisao,
 } from "./divisao";
+import {
+  estornoMaximoCents,
+  faturaDoLancamento,
+  montarFaturas,
+  resumirCartao,
+  type ConfigCartao,
+  type LancamentoCartao,
+  type PagamentoFatura,
+} from "./cartao";
 
 export type EntityType = "CASA" | "PESSOAL" | "PJ";
 export type AccountType =
@@ -153,7 +163,7 @@ export async function setUserPassword(userId: string, passwordHash: string): Pro
 // Escopo e' a CASA, nao a pessoa: as duas compartilham o mesmo ledger e separar
 // "meus" lancamentos dos "dela" nao faria sentido num app feito para casal.
 export async function exportarDadosDaCasa(householdId: string): Promise<Row> {
-  const [casa, membros, entidades, contas, transacoes, metas, aportes, contasAPagar, orcamentos, regras, lotes, divisoes, programadas] =
+  const [casa, membros, entidades, contas, transacoes, metas, aportes, contasAPagar, orcamentos, regras, lotes, divisoes, programadas, pagamentosFatura] =
     await Promise.all([
       sql`SELECT id, name, created_at, pix_key FROM households WHERE id = ${householdId}`,
       sql`SELECT u.id, u.name, u.email, u.created_at, hm.role, hm.joined_at
@@ -172,6 +182,7 @@ export async function exportarDadosDaCasa(householdId: string): Promise<Row> {
       sql`SELECT * FROM import_batches WHERE household_id = ${householdId}`,
       sql`SELECT * FROM transaction_splits WHERE household_id = ${householdId} ORDER BY month, person_name`,
       sql`SELECT * FROM scheduled_transfers WHERE household_id = ${householdId} ORDER BY scheduled_date`,
+      sql`SELECT * FROM card_payments WHERE household_id = ${householdId} ORDER BY date`,
     ]);
 
   return {
@@ -191,6 +202,7 @@ export async function exportarDadosDaCasa(householdId: string): Promise<Row> {
     lotesDeImportacao: lotes,
     divisoesDeGastos: divisoes,
     transferenciasProgramadas: programadas,
+    pagamentosDeFatura: pagamentosFatura,
   };
 }
 
@@ -557,6 +569,10 @@ async function shapeAccount(row: Row, knownEntity?: Row | null): Promise<Row> {
     pluggyAccountId: row.pluggy_account_id,
     isManual: row.is_manual,
     archived: row.archived,
+    // Identidade de fatura (1.2.0): so cartao tem; null = nao configurado.
+    cardLimit: row.card_limit_cents == null ? null : toReais(row.card_limit_cents),
+    closingDay: row.closing_day ?? null,
+    dueDay: row.due_day ?? null,
     entity: entity || null,
   };
 }
@@ -577,12 +593,21 @@ export async function createAccount(householdId: string, a: {
   entityId?: string | null;
   balance?: number;
   institution?: string | null;
+  cardLimit?: number | null;
+  closingDay?: number | null;
+  dueDay?: number | null;
 }): Promise<Row> {
   if (a.entityId) await assertEntityInHousehold(householdId, a.entityId);
   const id = newId();
   const ts = nowIso();
-  await sql`INSERT INTO accounts (id, household_id, entity_id, name, type, institution, balance, currency, is_manual, archived, created_at, updated_at)
-    VALUES (${id}, ${householdId}, ${a.entityId ?? null}, ${a.name}, ${a.type}, ${a.institution ?? null}, ${toCents(a.balance ?? 0)}, 'BRL', true, false, ${ts}, ${ts})`;
+  // Fechamento/vencimento/limite so existem para cartao; nas outras
+  // contas ficam NULL mesmo se vierem no corpo.
+  const ehCartao = a.type === "CARTAO";
+  await sql`INSERT INTO accounts (id, household_id, entity_id, name, type, institution, balance, currency, is_manual, archived, created_at, updated_at, card_limit_cents, closing_day, due_day)
+    VALUES (${id}, ${householdId}, ${a.entityId ?? null}, ${a.name}, ${a.type}, ${a.institution ?? null}, ${toCents(a.balance ?? 0)}, 'BRL', true, false, ${ts}, ${ts},
+            ${ehCartao && a.cardLimit != null ? toCents(Math.abs(a.cardLimit)) : null},
+            ${ehCartao ? (a.closingDay ?? null) : null},
+            ${ehCartao ? (a.dueDay ?? null) : null})`;
   const [row] = await sql`SELECT * FROM accounts WHERE id = ${id}`;
   return shapeAccount(row);
 }
@@ -631,7 +656,19 @@ export async function updateAccount(householdId: string, id: string, patch: Row)
     balance: patch.balance === undefined ? Number(cur.balance) : toCents(patch.balance),
     archived: patch.archived === undefined ? cur.archived : !!patch.archived,
   };
-  await sql`UPDATE accounts SET name = ${next.name}, type = ${next.type}, entity_id = ${next.entityId}, balance = ${next.balance}, archived = ${next.archived}, updated_at = ${nowIso()} WHERE id = ${id}`;
+  // Identidade de fatura: so cartao guarda limite/fechamento/vencimento.
+  // Virar outro tipo limpa os campos (fatura de conta corrente nao existe).
+  const ehCartao = next.type === "CARTAO";
+  const cardLimitCents = !ehCartao
+    ? null
+    : patch.cardLimit === undefined
+      ? (cur.card_limit_cents ?? null)
+      : patch.cardLimit == null
+        ? null
+        : toCents(Math.abs(patch.cardLimit));
+  const closingDay = !ehCartao ? null : patch.closingDay === undefined ? (cur.closing_day ?? null) : patch.closingDay;
+  const dueDay = !ehCartao ? null : patch.dueDay === undefined ? (cur.due_day ?? null) : patch.dueDay;
+  await sql`UPDATE accounts SET name = ${next.name}, type = ${next.type}, entity_id = ${next.entityId}, balance = ${next.balance}, archived = ${next.archived}, card_limit_cents = ${cardLimitCents}, closing_day = ${closingDay}, due_day = ${dueDay}, updated_at = ${nowIso()} WHERE id = ${id}`;
   const [row] = await sql`SELECT * FROM accounts WHERE id = ${id}`;
   return shapeAccount(row);
 }
@@ -702,6 +739,9 @@ export async function upsertCategoryByName(name: string, icon = "💸", isIncome
 function amountReaisSigned(type: string, amountCents: number | string, direction?: string | null): number {
   const cents = Number(amountCents);
   if (type === "transfer") return toReais(direction === "saida" ? -cents : cents);
+  // Estorno e' credito no cartao: no extrato ele aparece positivo
+  // (dinheiro voltando), mas o tipo proprio o mantem fora da receita.
+  if (type === "estorno") return toReais(cents);
   return toReais(type === "expense" ? -cents : cents);
 }
 
@@ -722,6 +762,7 @@ async function shapeTransaction(row: Row): Promise<Row> {
     type: row.type,
     transferGroupId: row.transfer_group_id ?? null,
     transferDirection: row.transfer_direction ?? null,
+    estornoOfId: row.estorno_of_id ?? null,
     date: row.date,
     isManual: row.is_manual,
     source: row.source,
@@ -747,6 +788,7 @@ function shapeJoinedTransaction(r: Row): Row {
     type: r.type,
     transferGroupId: r.transfer_group_id ?? null,
     transferDirection: r.transfer_direction ?? null,
+    estornoOfId: r.estorno_of_id ?? null,
     date: r.date,
     isManual: r.is_manual,
     source: r.source,
@@ -1052,6 +1094,17 @@ export async function updateTransaction(householdId: string, id: string, patch: 
   if (cur.type === "transfer") {
     throw new ApiError("Transferência se edita em Contas e cartões, nos dois lados juntos.", 400, "VALIDACAO");
   }
+  // Estorno e' registro de um fato (o banco devolveu): corrigir e'
+  // apagar e lancar de novo, para o acerto recalculado nao ficar orfao.
+  if (cur.type === "estorno") {
+    throw new ApiError("Estorno não se edita: apague e registre de novo se o valor estiver errado.", 400, "VALIDACAO");
+  }
+  // Compra com estorno: mexer no valor/conta/data desfaria a conta do
+  // estorno (fatura e acerto). Primeiro apague o estorno.
+  const [temEstorno] = await sql`SELECT id FROM transactions WHERE estorno_of_id = ${id} LIMIT 1`;
+  if (temEstorno && (patch.amount !== undefined || patch.accountId || patch.date)) {
+    throw new ApiError("Esta compra tem estorno. Apague o estorno antes de alterar valor, conta ou data.", 400, "VALIDACAO");
+  }
   if (patch.accountId) await assertAccountInHousehold(householdId, patch.accountId);
 
   const oldSignedCents = cur.type === "expense" ? -Number(cur.amount_cents) : Number(cur.amount_cents);
@@ -1289,11 +1342,12 @@ export async function listBudgets(householdId: string, month: number, year: numb
     `,
     mapaEntidades(householdId),
     sql`
-      SELECT a.entity_id, t.category_id, SUM(t.amount_cents)::bigint AS gasto
+      SELECT a.entity_id, t.category_id,
+             SUM(CASE WHEN t.type = 'estorno' THEN -t.amount_cents ELSE t.amount_cents END)::bigint AS gasto
       FROM transactions t
       JOIN accounts a ON a.id = t.account_id
       WHERE a.household_id = ${householdId}
-        AND t.type = 'expense'
+        AND t.type IN ('expense', 'estorno')
         AND substr(t.date, 1, 7) = ${chave}
       GROUP BY a.entity_id, t.category_id
     `,
@@ -1687,7 +1741,15 @@ export async function contasAPagarDoMes(
     status: statusDaConta(l.vencimento, l.paid_at, hoje),
   }));
 
-  const itens = linhas
+  // Cartao com fatura configurada entra como FATURA (um item por fatura),
+  // nao compra a compra: quem paga a fatura paga o total dela, e listar
+  // as compras soltas dobraria o "a pagar" do mes. Cartao sem
+  // fechamento/vencimento cadastrados continua no comportamento antigo.
+  const faturasDoMes = await faturasAPagarDoMes(householdId, month);
+  const contasComFatura = new Set(faturasDoMes.map((f) => f.accountId as string));
+  const linhasSemCartao = linhas.filter((l) => !contasComFatura.has(l.account_id));
+
+  const itensBase = linhasSemCartao
     .filter((l) => (filtros.status ? l.status === filtros.status : true))
     .filter((l) => (filtros.categoriaId ? l.category_id === filtros.categoriaId : true))
     .filter((l) =>
@@ -1715,23 +1777,76 @@ export async function contasAPagarDoMes(
       parcelaTotal: l.installment_total,
       groupId: l.installment_group_id,
       billId: l.bill_id,
+      fatura: null as null | { accountId: string; mesFatura: string; total: number; pago: number; restante: number },
     }));
+
+  const itensFatura = faturasDoMes
+    .filter((f) => (filtros.status ? f.status === filtros.status : true))
+    .filter((f) => (filtros.categoriaId ? false : true))
+    .filter((f) =>
+      filtros.donoId
+        ? filtros.donoId === "compartilhado"
+          ? f.donoId === null
+          : f.donoId === filtros.donoId
+        : true
+    )
+    .map((f) => ({
+      id: f.id,
+      descricao: f.descricao,
+      valor: f.total,
+      vencimento: f.vencimento,
+      pagoEm: f.pagoEm,
+      status: f.status,
+      origem: "fatura" as const,
+      categoria: null,
+      categoriaIcone: null,
+      categoriaId: null,
+      conta: f.conta,
+      dono: f.dono,
+      donoId: f.donoId,
+      parcela: null,
+      parcelaTotal: null,
+      groupId: null,
+      billId: null,
+      fatura: {
+        accountId: f.accountId,
+        mesFatura: f.mesFatura,
+        total: f.total,
+        pago: f.pago,
+        restante: f.restante,
+      },
+    }));
+
+  const itens = [...itensBase, ...itensFatura].sort((a, b) =>
+    a.vencimento === b.vencimento
+      ? a.descricao.localeCompare(b.descricao)
+      : a.vencimento.localeCompare(b.vencimento)
+  );
 
   // Os totais sao do MES INTEIRO, nao do filtro: quem filtra por "atrasado"
   // ainda precisa saber quanto e' o mes todo, senao o resumo mente.
-  const todas = linhas;
+  // Fatura parcial conta o pago em "pago" e o restante em aberto/atrasado.
+  const todas = linhasSemCartao;
   const soma = (f: (l: Row) => boolean) =>
     toReais(todas.filter(f).reduce((s, l) => s + Number(l.amount_cents), 0));
+  const faturaTotal = faturasDoMes.reduce((s, f) => s + f.total, 0);
+  const faturaPago = faturasDoMes.reduce((s, f) => s + f.pago, 0);
+  const faturaEmAberto = faturasDoMes
+    .filter((f) => f.status === "em_aberto")
+    .reduce((s, f) => s + f.restante, 0);
+  const faturaAtrasado = faturasDoMes
+    .filter((f) => f.status === "atrasado")
+    .reduce((s, f) => s + f.restante, 0);
 
   return {
     month,
     itens,
     resumo: {
-      total: soma(() => true),
-      pago: soma((l) => l.status === "pago"),
-      emAberto: soma((l) => l.status === "em_aberto"),
-      atrasado: soma((l) => l.status === "atrasado"),
-      quantidade: todas.length,
+      total: soma(() => true) + faturaTotal,
+      pago: soma((l) => l.status === "pago") + faturaPago,
+      emAberto: soma((l) => l.status === "em_aberto") + faturaEmAberto,
+      atrasado: soma((l) => l.status === "atrasado") + faturaAtrasado,
+      quantidade: todas.length + faturasDoMes.length,
     },
   };
 }
@@ -1833,6 +1948,19 @@ export async function excluirLancamento(
   `;
   if (!atual) throw new ApiError("Lançamento não encontrado", 404);
 
+  // Estorno apaga pelo caminho proprio: ele precisa devolver as partes
+  // do acerto que reduziu, senao a pessoa continua devendo menos para
+  // sempre sem o estorno existir.
+  if (atual.type === "estorno") {
+    await deleteEstorno(householdId, id);
+    return { removidos: 1 };
+  }
+  // Compra com estorno nao some por baixo dele: primeiro o estorno.
+  const [estornoFilho] = await sql`SELECT id FROM transactions WHERE estorno_of_id = ${id} LIMIT 1`;
+  if (estornoFilho) {
+    throw new ApiError("Esta compra tem estorno. Apague o estorno antes de apagar a compra.", 400, "VALIDACAO");
+  }
+
   // Transferencia apaga os DOIS lados e devolve os dois saldos - nunca
   // um lado so, senao o dinheiro some de uma conta sem voltar.
   if (atual.type === "transfer" && atual.transfer_group_id) {
@@ -1841,6 +1969,10 @@ export async function excluirLancamento(
       WHERE t.transfer_group_id = ${atual.transfer_group_id} AND a.household_id = ${householdId}
     `;
     await inTransaction(async (tx) => {
+      // Se a transferencia era pagamento de fatura, o registro do
+      // pagamento sai junto (a fatura volta a ficar em aberto).
+      await tx`DELETE FROM card_payments
+               WHERE household_id = ${householdId} AND transfer_group_id = ${atual.transfer_group_id}`;
       for (const lado of lados) {
         const delta = lado.transfer_direction === "saida"
           ? Number(lado.amount_cents)
@@ -1885,9 +2017,10 @@ export async function projecaoContasAPagar(
 
   const [parcelas, bills] = await Promise.all([
     sql`
-      SELECT substr(t.date, 1, 7) AS mes, sum(t.amount_cents)::bigint AS cents
+      SELECT substr(t.date, 1, 7) AS mes,
+             sum(CASE WHEN t.type = 'estorno' THEN -t.amount_cents ELSE t.amount_cents END)::bigint AS cents
       FROM transactions t JOIN accounts a ON a.id = t.account_id
-      WHERE a.household_id = ${householdId} AND t.type = 'expense'
+      WHERE a.household_id = ${householdId} AND t.type IN ('expense', 'estorno')
         AND t.bill_id IS NULL
         AND substr(t.date, 1, 7) > ${mesBase} AND substr(t.date, 1, 7) <= ${ultimo}
       GROUP BY 1
@@ -2309,6 +2442,8 @@ export async function dashboardMonth(householdId: string, month: string): Promis
     },
     bills: mesPassado ? [] : bills.filter((b) => !b.pago),
     ultimosLancamentos: ultimos,
+    // Cartoes visuais do Inicio (1.2.0): resumo de fatura por cartao.
+    cartoes: await listCartoes(householdId),
   };
 }
 
@@ -2566,6 +2701,380 @@ export async function removerSplit(householdId: string, id: string): Promise<voi
     RETURNING id
   `;
   if (rows.length === 0) throw new ApiError("Divisão não encontrada", 404);
+}
+
+// ---------- Cartoes: fatura, estorno e pagamento (1.2.0) ----------
+//
+// A fatura e' DERIVADA, nunca gravada: ela nasce dos lancamentos do
+// cartao + pagamentos, pelas regras puras de cartao.ts. Gravar fatura
+// criaria uma segunda fonte da verdade que divergiria do ledger no
+// primeiro estorno ou edicao.
+
+function configDoCartao(conta: Row): ConfigCartao | null {
+  if (conta.type !== "CARTAO") return null;
+  if (conta.closing_day == null || conta.due_day == null) return null;
+  return {
+    limiteCents: conta.card_limit_cents == null ? null : Number(conta.card_limit_cents),
+    diaFechamento: Number(conta.closing_day),
+    diaVencimento: Number(conta.due_day),
+  };
+}
+
+async function lancamentosDoCartao(accountId: string): Promise<LancamentoCartao[]> {
+  const rows = await sql`
+    SELECT t.id, t.description, t.date, t.type, t.amount_cents,
+           t.installment_number, t.installment_total, t.estorno_of_id,
+           c.name AS categoria_nome, c.icon AS categoria_icone
+    FROM transactions t
+    LEFT JOIN categories c ON c.id = t.category_id
+    WHERE t.account_id = ${accountId} AND t.type IN ('expense', 'estorno')
+    ORDER BY t.date ASC, t.id ASC
+  `;
+  return rows.map((r) => ({
+    id: r.id,
+    descricao: r.description,
+    data: r.date,
+    valorCents: r.type === "estorno" ? -Number(r.amount_cents) : Number(r.amount_cents),
+    tipo: r.type === "estorno" ? ("estorno" as const) : ("compra" as const),
+    parcela: r.installment_number,
+    parcelaTotal: r.installment_total,
+    estornoDeId: r.estorno_of_id ?? null,
+    categoriaNome: r.categoria_nome ?? null,
+    categoriaIcone: r.categoria_icone ?? null,
+  }));
+}
+
+async function pagamentosDoCartao(accountId: string): Promise<PagamentoFatura[]> {
+  const rows = await sql`
+    SELECT fatura_month, amount_cents, date FROM card_payments
+    WHERE account_id = ${accountId} ORDER BY date ASC
+  `;
+  return rows.map((r) => ({
+    mesFatura: r.fatura_month,
+    valorCents: Number(r.amount_cents),
+    data: r.date,
+  }));
+}
+
+function shapeFatura(f: ReturnType<typeof montarFaturas>[number]): Row {
+  return {
+    mesFatura: f.mesFatura,
+    fechamento: f.fechamento,
+    vencimento: f.vencimento,
+    total: toReais(f.totalCents),
+    pago: toReais(f.pagoCents),
+    restante: toReais(f.restanteCents),
+    status: f.status,
+    itens: f.itens.map((i) => ({
+      id: i.id,
+      descricao: i.descricao,
+      data: i.data,
+      valor: toReais(i.valorCents),
+      tipo: i.tipo,
+      parcela: i.parcela ?? null,
+      parcelaTotal: i.parcelaTotal ?? null,
+      estornoDeId: i.estornoDeId ?? null,
+      categoria: i.categoriaNome ?? null,
+      categoriaIcone: i.categoriaIcone ?? null,
+    })),
+  };
+}
+
+async function faturasDaConta(conta: Row): Promise<{ cfg: ConfigCartao; faturas: ReturnType<typeof montarFaturas> } | null> {
+  const cfg = configDoCartao(conta);
+  if (!cfg) return null;
+  const [lancamentos, pagamentos] = await Promise.all([
+    lancamentosDoCartao(conta.id),
+    pagamentosDoCartao(conta.id),
+  ]);
+  return { cfg, faturas: montarFaturas(lancamentos, pagamentos, cfg, dataDeHojeSP()) };
+}
+
+// Cartoes da casa com o resumo da fatura - alimenta o cartao visual do
+// Início e de Contas e cartões. Cartao sem fechamento/vencimento volta
+// com configurado=false para a tela pedir a configuracao.
+export async function listCartoes(householdId: string): Promise<Row[]> {
+  const contas = await sql`
+    SELECT * FROM accounts
+    WHERE household_id = ${householdId} AND type = 'CARTAO' AND archived = false
+    ORDER BY created_at ASC
+  `;
+  const resultado: Row[] = [];
+  for (const conta of contas) {
+    const base = await shapeAccount(conta);
+    const dados = await faturasDaConta(conta);
+    if (!dados) {
+      resultado.push({ ...base, configurado: false, resumo: null, faturas: [] });
+      continue;
+    }
+    const resumo = resumirCartao(dados.faturas, dados.cfg);
+    resultado.push({
+      ...base,
+      configurado: true,
+      resumo: {
+        devido: toReais(resumo.devidoCents),
+        limiteDisponivel: resumo.limiteDisponivelCents == null ? null : toReais(resumo.limiteDisponivelCents),
+        usoLimitePct: resumo.usoLimitePct,
+        faturaAberta: resumo.faturaAberta ? shapeFatura(resumo.faturaAberta) : null,
+        faturaAPagar: resumo.faturaAPagar ? shapeFatura(resumo.faturaAPagar) : null,
+        futuras: toReais(resumo.futurasCents),
+      },
+      faturas: dados.faturas.map(shapeFatura),
+    });
+  }
+  return resultado;
+}
+
+export async function getFaturasCartao(householdId: string, accountId: string): Promise<Row> {
+  const [conta] = await sql`SELECT * FROM accounts WHERE id = ${accountId} AND household_id = ${householdId}`;
+  if (!conta) throw new ApiError("Conta não encontrada", 404);
+  if (conta.type !== "CARTAO") throw new ApiError("Esta conta não é um cartão de crédito.", 400, "VALIDACAO");
+  const base = await shapeAccount(conta);
+  const dados = await faturasDaConta(conta);
+  if (!dados) return { ...base, configurado: false, resumo: null, faturas: [] };
+  const resumo = resumirCartao(dados.faturas, dados.cfg);
+  return {
+    ...base,
+    configurado: true,
+    resumo: {
+      devido: toReais(resumo.devidoCents),
+      limiteDisponivel: resumo.limiteDisponivelCents == null ? null : toReais(resumo.limiteDisponivelCents),
+      usoLimitePct: resumo.usoLimitePct,
+      faturaAberta: resumo.faturaAberta ? shapeFatura(resumo.faturaAberta) : null,
+      faturaAPagar: resumo.faturaAPagar ? shapeFatura(resumo.faturaAPagar) : null,
+      futuras: toReais(resumo.futurasCents),
+    },
+    faturas: dados.faturas.map(shapeFatura),
+  };
+}
+
+// Faturas que vencem num mes, no formato da tela A pagar. So cartao
+// configurado entra; o resto continua compra a compra.
+async function faturasAPagarDoMes(householdId: string, month: string): Promise<Row[]> {
+  const contas = await sql`
+    SELECT a.*, e.owner_id AS dono_id, u.name AS dono_nome
+    FROM accounts a
+    LEFT JOIN entities e ON e.id = a.entity_id
+    LEFT JOIN users u ON u.id = e.owner_id
+    WHERE a.household_id = ${householdId} AND a.type = 'CARTAO' AND a.archived = false
+      AND a.closing_day IS NOT NULL AND a.due_day IS NOT NULL
+  `;
+  const hoje = dataDeHojeSP();
+  const itens: Row[] = [];
+  for (const conta of contas) {
+    const dados = await faturasDaConta(conta);
+    if (!dados) continue;
+    for (const f of dados.faturas) {
+      if (f.mesFatura !== month) continue;
+      if (f.totalCents <= 0 && f.restanteCents === 0) continue;
+      const status =
+        f.restanteCents === 0 ? "pago" : f.vencimento < hoje ? "atrasado" : "em_aberto";
+      const pagamentos = await pagamentosDoCartao(conta.id);
+      const ultimoPagamento = pagamentos.filter((p) => p.mesFatura === month).at(-1);
+      itens.push({
+        id: `fatura:${conta.id}:${month}`,
+        accountId: conta.id,
+        mesFatura: month,
+        descricao: `Fatura ${conta.name}`,
+        total: toReais(f.totalCents),
+        pago: toReais(f.pagoCents),
+        restante: toReais(f.restanteCents),
+        vencimento: f.vencimento,
+        pagoEm: status === "pago" ? (ultimoPagamento?.data ?? f.vencimento) : null,
+        status,
+        conta: conta.name,
+        dono: conta.dono_nome ?? null,
+        donoId: conta.dono_id ?? null,
+      });
+    }
+  }
+  return itens;
+}
+
+// Alertas de fatura para o sino: vencida ou vencendo em ate 3 dias,
+// ainda com valor a pagar.
+export async function alertasDeFatura(householdId: string): Promise<Row[]> {
+  const cartoes = await listCartoes(householdId);
+  const hoje = dataDeHojeSP();
+  const alertas: Row[] = [];
+  for (const cartao of cartoes) {
+    if (!cartao.configurado) continue;
+    for (const f of cartao.faturas as Row[]) {
+      if (f.restante <= 0) continue;
+      const dias = Math.round(
+        (new Date(`${f.vencimento}T12:00:00Z`).getTime() - new Date(`${hoje}T12:00:00Z`).getTime()) / 86_400_000
+      );
+      if (dias <= 3) {
+        alertas.push({
+          accountId: cartao.id,
+          cartao: cartao.name,
+          mesFatura: f.mesFatura,
+          valor: f.restante,
+          vencimento: f.vencimento,
+          vencida: dias < 0,
+          diasAteVencer: dias,
+        });
+      }
+    }
+  }
+  return alertas.sort((a, b) => a.vencimento.localeCompare(b.vencimento));
+}
+
+// Registra um estorno: credito no cartao ligado a compra original.
+// O estorno reduz a fatura e o limite usado, recalcula o acerto das
+// pessoas da divisao e NUNCA vira receita (tipo proprio, fora das
+// somas de entrada das views).
+export async function createEstorno(householdId: string, p: {
+  transactionId: string;
+  amount: number; // reais, positivo
+  date: string;
+  description?: string | null;
+  createdById?: string | null;
+}): Promise<Row> {
+  const [original] = await sql`
+    SELECT t.*, a.type AS account_type, a.closing_day, a.due_day
+    FROM transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE t.id = ${p.transactionId} AND a.household_id = ${householdId}
+  `;
+  if (!original) throw new ApiError("Lançamento não encontrado", 404);
+  if (original.type !== "expense") {
+    throw new ApiError("Estorno só cabe em compra (gasto) no cartão.", 400, "VALIDACAO");
+  }
+  if (original.account_type !== "CARTAO") {
+    throw new ApiError("Estorno é do cartão de crédito: a compra precisa estar num cartão.", 400, "VALIDACAO");
+  }
+  const cents = toCents(Math.abs(p.amount));
+  if (cents <= 0) throw new ApiError("Informe o valor do estorno.", 400, "VALIDACAO");
+  const estornosAnteriores = await sql`
+    SELECT amount_cents FROM transactions WHERE estorno_of_id = ${p.transactionId} AND type = 'estorno'
+  `;
+  const maximo = estornoMaximoCents(
+    Number(original.amount_cents),
+    estornosAnteriores.map((e) => Number(e.amount_cents))
+  );
+  if (cents > maximo) {
+    throw new ApiError(
+      `O estorno passa do que falta estornar desta compra (${(maximo / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}).`,
+      400,
+      "VALIDACAO"
+    );
+  }
+  const data = toDateOnly(p.date);
+  const id = newId();
+  const descricao = p.description?.trim() || `Estorno: ${original.description}`;
+  await inTransaction(async (tx) => {
+    await tx`INSERT INTO transactions
+      (id, account_id, category_id, description, type, amount_cents, date, source,
+       installment_group_id, installment_number, installment_total,
+       estorno_of_id, is_manual, created_by_id, created_at)
+      VALUES (${id}, ${original.account_id}, ${original.category_id}, ${descricao}, 'estorno',
+              ${cents}, ${data}, 'manual',
+              ${original.installment_group_id}, ${original.installment_number}, ${original.installment_total},
+              ${p.transactionId}, true, ${p.createdById ?? null}, ${nowIso()})`;
+    // Credito no cartao: o saldo (negativo = devido) sobe de volta.
+    // Parcela futura nunca mexeu no saldo, entao o estorno dela tambem nao.
+    if (!original.installment_group_id) {
+      await applyBalanceDelta(tx, original.account_id, cents);
+    }
+    // Acerto recalculado: cada pessoa passa a dever proporcionalmente
+    // menos; o delta fica registrado para poder desfazer.
+    const splits = await tx`
+      SELECT id, share_cents FROM transaction_splits
+      WHERE household_id = ${householdId} AND transaction_id = ${p.transactionId}
+    `;
+    if (splits.length > 0) {
+      const ajustes = reduzirSplitsPorEstorno(
+        splits.map((s) => ({ id: s.id, shareCents: Number(s.share_cents) })),
+        Number(original.amount_cents),
+        cents
+      );
+      for (const ajuste of ajustes) {
+        if (ajuste.deltaCents === 0) continue;
+        await tx`UPDATE transaction_splits SET share_cents = ${ajuste.novaParteCents} WHERE id = ${ajuste.id}`;
+        await tx`INSERT INTO estorno_split_adjustments
+          (id, household_id, estorno_id, split_id, delta_cents, created_at)
+          VALUES (${newId()}, ${householdId}, ${id}, ${ajuste.id}, ${ajuste.deltaCents}, ${nowIso()})`;
+      }
+    }
+  });
+  const [row] = await sql`SELECT * FROM transactions WHERE id = ${id}`;
+  return shapeTransaction(row);
+}
+
+// Desfaz um estorno: devolve as partes do acerto ao combinado original
+// e o saldo do cartao ao estado anterior.
+export async function deleteEstorno(householdId: string, estornoId: string): Promise<void> {
+  const [estorno] = await sql`
+    SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE t.id = ${estornoId} AND a.household_id = ${householdId} AND t.type = 'estorno'
+  `;
+  if (!estorno) throw new ApiError("Estorno não encontrado", 404);
+  await inTransaction(async (tx) => {
+    const ajustes = await tx`
+      SELECT split_id, delta_cents FROM estorno_split_adjustments
+      WHERE household_id = ${householdId} AND estorno_id = ${estornoId}
+    `;
+    for (const ajuste of ajustes) {
+      await tx`UPDATE transaction_splits
+               SET share_cents = share_cents - ${Number(ajuste.delta_cents)}
+               WHERE id = ${ajuste.split_id}`;
+    }
+    if (!estorno.installment_group_id) {
+      await applyBalanceDelta(tx, estorno.account_id, -Number(estorno.amount_cents));
+    }
+    await tx`DELETE FROM transactions WHERE id = ${estornoId}`;
+  });
+}
+
+// Paga (total ou parcial) a fatura de um mes: transfere da conta
+// escolhida para o cartao e registra o pagamento. A compra ja contou
+// como despesa na competencia - pagar a fatura nao gasta de novo.
+export async function pagarFatura(householdId: string, p: {
+  accountId: string; // o cartao
+  fromAccountId: string;
+  faturaMonth: string;
+  amount: number; // reais, positivo
+  date: string;
+  createdById?: string | null;
+}): Promise<Row> {
+  const [conta] = await sql`SELECT * FROM accounts WHERE id = ${p.accountId} AND household_id = ${householdId}`;
+  if (!conta) throw new ApiError("Conta não encontrada", 404);
+  if (conta.type !== "CARTAO") throw new ApiError("Esta conta não é um cartão de crédito.", 400, "VALIDACAO");
+  if (p.fromAccountId === p.accountId) {
+    throw new ApiError("Escolha outra conta para pagar a fatura.", 400, "VALIDACAO");
+  }
+  await assertAccountInHousehold(householdId, p.fromAccountId);
+  const dados = await faturasDaConta(conta);
+  if (!dados) {
+    throw new ApiError("Configure o fechamento e o vencimento do cartão para pagar a fatura.", 400, "VALIDACAO");
+  }
+  const fatura = dados.faturas.find((f) => f.mesFatura === p.faturaMonth);
+  if (!fatura) throw new ApiError("Fatura não encontrada para este mês.", 404);
+  const cents = toCents(Math.abs(p.amount));
+  if (cents <= 0) throw new ApiError("Informe o valor do pagamento.", 400, "VALIDACAO");
+  if (cents > fatura.restanteCents) {
+    throw new ApiError("O pagamento passa do que falta pagar nesta fatura.", 400, "VALIDACAO");
+  }
+  const data = toDateOnly(p.date);
+  const pagamentoId = newId();
+  const groupId = await inTransaction(async (tx) => {
+    const gid = await criarParTransferencia(tx, householdId, {
+      fromAccountId: p.fromAccountId,
+      toAccountId: p.accountId,
+      amountCents: cents,
+      description: `Pagamento da fatura ${conta.name}`,
+      date: data,
+      createdById: p.createdById,
+    });
+    await tx`INSERT INTO card_payments
+      (id, household_id, account_id, from_account_id, transfer_group_id, fatura_month, amount_cents, date, created_by_id, created_at)
+      VALUES (${pagamentoId}, ${householdId}, ${p.accountId}, ${p.fromAccountId}, ${gid},
+              ${p.faturaMonth}, ${cents}, ${data}, ${p.createdById ?? null}, ${nowIso()})`;
+    return gid;
+  });
+  return { id: pagamentoId, transferGroupId: groupId, fatura: shapeFatura(
+    (await faturasDaConta(conta))!.faturas.find((f) => f.mesFatura === p.faturaMonth)!
+  ) };
 }
 
 // ---------- Transferencias entre contas (1.1.0) ----------

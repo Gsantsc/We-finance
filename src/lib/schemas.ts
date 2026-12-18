@@ -24,6 +24,7 @@ const cor = z.string().regex(/^#[0-9a-fA-F]{6}$/, "use o formato #rrggbb");
 const valor = z
   .number({ invalid_type_error: "precisa ser um número" })
   .finite("precisa ser um número");
+const valorNaoNegativo = valor.refine((v) => v >= 0, "não pode ser negativo");
 const data = z
   .string()
   .refine((v) => !Number.isNaN(Date.parse(v)), "data inválida");
@@ -117,12 +118,18 @@ export const entityUpdateSchema = z.object({
 
 // ---------- Contas ----------
 
+const diaDoMes = z.number().int().min(1, "dia de 1 a 31").max(31, "dia de 1 a 31");
+
 export const accountCreateSchema = z.object({
   name: nome,
   type: accountTypeSchema,
   entityId: id.nullish(),
   balance: valor.optional(),
   institution: z.string().trim().max(120).nullish(),
+  // Identidade de fatura (1.2.0): so cartao usa; o repo ignora no resto.
+  cardLimit: valorNaoNegativo.nullish(),
+  closingDay: diaDoMes.nullish(),
+  dueDay: diaDoMes.nullish(),
 });
 
 export const accountUpdateSchema = z.object({
@@ -132,6 +139,9 @@ export const accountUpdateSchema = z.object({
   entityId: id.nullish(),
   balance: valor.optional(),
   archived: z.boolean().optional(),
+  cardLimit: valorNaoNegativo.nullish(),
+  closingDay: diaDoMes.nullish(),
+  dueDay: diaDoMes.nullish(),
 });
 
 // ---------- Transacoes ----------
@@ -141,8 +151,6 @@ export const installmentModeSchema = z.enum(["split", "fixed"]);
 // Divisao de um lancamento (1.1.0): participantes alem de quem lancou
 // (2 a 4 pessoas no total). valor ausente = parte automatica (metade
 // igual); valor presente = parte fixa combinada, em reais.
-const valorNaoNegativo = valor.refine((v) => v >= 0, "não pode ser negativo");
-
 export const divisaoSchema = z.object({
   participantes: z
     .array(
@@ -202,6 +210,25 @@ export const transactionUpdateSchema = z.object({
   date: data.optional(),
   categoryId: id.nullish(),
   notes: z.string().trim().max(500).nullish(),
+});
+
+// ---------- Cartoes: estorno e pagamento de fatura (1.2.0) ----------
+
+const valorPositivoEstrito = valor.refine((v) => v > 0, "informe um valor maior que zero");
+
+export const estornoCreateSchema = z.object({
+  transactionId: id,
+  amount: valorPositivoEstrito,
+  date: data,
+  description: z.string().trim().max(120).nullish(),
+});
+
+export const pagarFaturaSchema = z.object({
+  accountId: id,
+  fromAccountId: id,
+  faturaMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "mês da fatura inválido (AAAA-MM)"),
+  amount: valorPositivoEstrito,
+  date: data,
 });
 
 const mes = z.number().int().min(1, "mês de 1 a 12").max(12, "mês de 1 a 12");

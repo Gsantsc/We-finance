@@ -18,12 +18,13 @@ import {
   type InstallmentMode,
 } from "@/lib/rules";
 import { SkeletonLinha } from "@/components/Skeleton";
+import { faturaDoLancamento, previaParcelasCartao } from "@/lib/cartao";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
 import Money from "@/components/Money";
 import DivisaoForm, { payloadDivisao, type ParticipanteForm } from "@/components/DivisaoForm";
 
 type Category = { id: string; name: string; icon: string };
-type Account = { id: string; name: string; entity?: { id: string; name: string } | null };
+type Account = { id: string; name: string; type?: string; closingDay?: number | null; dueDay?: number | null; entity?: { id: string; name: string } | null };
 type Divisao = { id: string; pessoa: string; parte: number; status: string };
 type Transaction = {
   id: string;
@@ -33,6 +34,7 @@ type Transaction = {
   type?: string;
   transferGroupId?: string | null;
   transferDirection?: string | null;
+  estornoOfId?: string | null;
   account: Account;
   category?: Category | null;
   installmentNumber?: number | null;
@@ -76,6 +78,35 @@ function TransacoesLista() {
   const [form, setForm] = useState(formInicial);
   const [dividir, setDividir] = useState(false);
   const [participantes, setParticipantes] = useState<ParticipanteForm[]>([]);
+  // Estorno em andamento (1.2.0): compra de cartao sendo estornada.
+  const [estornando, setEstornando] = useState<Transaction | null>(null);
+  const [estornoForm, setEstornoForm] = useState({ valor: "", data: dataDeHojeSP() });
+  const [salvandoEstorno, setSalvandoEstorno] = useState(false);
+
+  async function confirmarEstorno(e: React.FormEvent) {
+    e.preventDefault();
+    if (!estornando || salvandoEstorno) return;
+    const valor = lerValorBR(estornoForm.valor);
+    if (valor == null || valor <= 0) {
+      setErro("Informe o valor que o banco devolveu.");
+      return;
+    }
+    setSalvandoEstorno(true);
+    try {
+      await postJson("/api/estornos", {
+        transactionId: estornando.id,
+        amount: valor,
+        date: estornoForm.data,
+      });
+      setEstornando(null);
+      await load();
+      setErro("");
+    } catch (err) {
+      setErro(mensagemDeErro(err));
+    } finally {
+      setSalvandoEstorno(false);
+    }
+  }
 
   // A tela abre no MES ATUAL, nao no historico inteiro. Uma lista corrida de
   // todos os lancamentos nao responde "o que aconteceu neste mes" - que e' a
@@ -143,8 +174,11 @@ function TransacoesLista() {
     setApagandoId(t.id);
     try {
       // Transferencia apaga os dois lados juntos (a API cuida dos saldos).
+      // Estorno apaga pelo caminho proprio (devolve o acerto ao original).
       if (t.type === "transfer" && t.transferGroupId) {
         await deleteJson(`/api/transferencias?groupId=${t.transferGroupId}`);
+      } else if (t.type === "estorno") {
+        await deleteJson(`/api/estornos?id=${t.id}`);
       } else {
         await deleteJson(`/api/contas-a-pagar/lancamento?id=${t.id}&escopo=so_esta`);
       }
@@ -238,6 +272,18 @@ function TransacoesLista() {
   const totalDivisaoCents = parcelasCents
     ? parcelasCents.reduce((s, x) => s + x, 0)
     : centavosDigitados;
+  // Compra no cartao configurado: em qual fatura cai (e as parcelas, se
+  // houver) - mesma regra pura do servidor (cartao.ts).
+  const contaDoForm = accounts.find((a) => a.id === form.accountId);
+  const cfgCartaoForm =
+    contaDoForm?.type === "CARTAO" && contaDoForm.closingDay != null && contaDoForm.dueDay != null
+      ? { limiteCents: null, diaFechamento: contaDoForm.closingDay, diaVencimento: contaDoForm.dueDay }
+      : null;
+  const faturaDoForm = cfgCartaoForm && form.date ? faturaDoLancamento(form.date, cfgCartaoForm) : null;
+  const previaFaturas =
+    cfgCartaoForm && form.date && parcelasCents
+      ? previaParcelasCartao(form.date, parcelasCents, cfgCartaoForm)
+      : null;
 
   // Trocar para Empréstimo/Financiamento muda o modo sozinho: ali, dividir o
   // valor e' o erro que originou este bloco. Se a pessoa mexeu no modo na mao,
@@ -268,6 +314,42 @@ function TransacoesLista() {
         </div>
 
         <ErroBanner mensagem={erro} />
+
+        {estornando && (
+          <form onSubmit={confirmarEstorno} className="card grid gap-3 p-5 sm:grid-cols-3">
+            <p className="text-sm text-ink sm:col-span-3">
+              Estornar <strong>{estornando.description}</strong> — o banco devolveu o dinheiro
+              (compra cancelada, por exemplo). O valor sai da fatura do cartão, o acerto de quem
+              dividiu é recalculado e o estorno não conta como receita.
+            </p>
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Valor devolvido</span>
+              <input
+                value={estornoForm.valor}
+                onChange={(e) => setEstornoForm({ ...estornoForm, valor: e.target.value })}
+                inputMode="decimal"
+                className="input w-full"
+              />
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Data do estorno</span>
+              <input
+                type="date"
+                value={estornoForm.data}
+                onChange={(e) => setEstornoForm({ ...estornoForm, data: e.target.value })}
+                className="input w-full"
+              />
+            </label>
+            <div className="flex items-end gap-2">
+              <button type="submit" disabled={salvandoEstorno} className="btn-primary disabled:opacity-60">
+                {salvandoEstorno ? "Registrando…" : "Confirmar estorno"}
+              </button>
+              <button type="button" onClick={() => setEstornando(null)} className="btn-ghost">
+                Cancelar
+              </button>
+            </div>
+          </form>
+        )}
 
         {/* Mesma navegacao do painel e de contas a pagar: quem aprendeu num
             lugar nao precisa reaprender aqui. */}
@@ -439,6 +521,25 @@ function TransacoesLista() {
                     ? "O valor digitado é o de CADA parcela."
                     : "O valor digitado é o TOTAL, dividido nas parcelas."}
                 </p>
+                {previaFaturas && (
+                  <p className="mt-1 text-xs text-sage">
+                    No cartão: a 1ª parcela cai na fatura de{" "}
+                    <strong>{rotuloMesCurto(previaFaturas.mesPrimeiraFatura)}</strong> (vence{" "}
+                    {formatDateBR(previaFaturas.vencimentoPrimeira)}) e a última na de{" "}
+                    <strong>
+                      {rotuloMesCurto(previaFaturas.mesesFaturas[previaFaturas.mesesFaturas.length - 1])}
+                    </strong>.
+                  </p>
+                )}
+              </div>
+            )}
+            {!previa && faturaDoForm && (
+              <div className="rounded-xl border border-pine/15 bg-pine/[0.03] px-4 py-3 text-sm sm:col-span-3">
+                <p className="text-ink">
+                  Esta compra cai na fatura de{" "}
+                  <strong>{rotuloMesCurto(faturaDoForm.mesFatura)}</strong>, que vence em{" "}
+                  {formatDateBR(faturaDoForm.vencimento)}.
+                </p>
               </div>
             )}
             {!editingId && (
@@ -494,6 +595,11 @@ function TransacoesLista() {
                         Transferência {t.transferDirection === "saida" ? "↑ saiu" : "↓ entrou"}
                       </span>
                     )}
+                    {t.type === "estorno" && (
+                      <span className="ml-2 chip bg-pine/8 text-pine/80">
+                        Estorno — dinheiro de volta no cartão
+                      </span>
+                    )}
                     {t.divisoes && t.divisoes.length > 0 && (
                       <Link href="/dividir" className="ml-2 chip bg-pine/8 text-pine/70">
                         Dividido com {t.divisoes.map((d) => d.pessoa).join(", ")}
@@ -521,12 +627,27 @@ function TransacoesLista() {
                     <Money valor={t.amount} fluxo="auto" />
                   </td>
                   <td className="px-4 py-2 text-right">
-                    <AcoesDaLinha
-                      tipo={t.type === "transfer" ? "a transferência" : "o lançamento"}
+                    <div className="flex items-center justify-end gap-2">
+                      {t.type === "expense" && t.account?.type === "CARTAO" && (
+                        <button
+                          onClick={() => {
+                            setEstornando(t);
+                            setEstornoForm({ valor: String(Math.abs(t.amount)), data: dataDeHojeSP() });
+                            setErro("");
+                          }}
+                          className="btn-ghost text-xs"
+                        >
+                          Estornar
+                        </button>
+                      )}
+                      <AcoesDaLinha
+                      tipo={t.type === "transfer" ? "a transferência" : t.type === "estorno" ? "o estorno" : "o lançamento"}
                       nome={t.description}
                       consequencia={
                         t.type === "transfer"
                           ? "Os dois lados da transferência serão apagados e os saldos voltam."
+                          : t.type === "estorno"
+                          ? "A fatura volta a cobrar este valor e o acerto volta ao combinado original."
                           : t.installmentTotal && t.installmentTotal > 1
                           ? `É a parcela ${t.installmentNumber}/${t.installmentTotal}. Só ela será apagada — para apagar as futuras, use A pagar.`
                           : "O saldo da conta volta ao que era antes."
@@ -535,10 +656,13 @@ function TransacoesLista() {
                       aoEditar={() =>
                         t.type === "transfer"
                           ? window.location.assign("/contas#transferencias")
+                          : t.type === "estorno"
+                          ? setErro("Estorno não se edita: apague e registre de novo se o valor estiver errado.")
                           : startEdit(t)
                       }
                       aoApagar={() => apagar(t)}
-                    />
+                      />
+                    </div>
                   </td>
                 </tr>
               ))}

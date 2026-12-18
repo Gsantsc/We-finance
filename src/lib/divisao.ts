@@ -227,6 +227,47 @@ export function linkWhatsApp(mensagem: string, telefone?: string | null): string
   return numero ? `https://wa.me/${numero}?text=${texto}` : `https://wa.me/?text=${texto}`;
 }
 
+// ---------- Estorno em compra dividida (1.2.0) ----------
+
+// Recalcula as partes quando um estorno abate parte da compra: cada
+// pessoa passa a dever proporcionalmente menos. Ex.: compra de 300
+// dividida em 150/150, estorno de 100 -> cada parte vira 100. Os
+// centavos de resto ficam na maior parte, para a soma das partes
+// continuar batendo com o valor que sobrou da compra.
+//
+// Devolve, para cada split, a nova parte e o delta (negativo) aplicado
+// - o delta e' o que permite desfazer o estorno depois.
+export function reduzirSplitsPorEstorno(
+  splits: { id: string; shareCents: number }[],
+  valorOriginalCents: number,
+  estornoCents: number
+): { id: string; novaParteCents: number; deltaCents: number }[] {
+  const original = Math.abs(Math.trunc(valorOriginalCents));
+  const estorno = Math.min(original, Math.abs(Math.trunc(estornoCents)));
+  if (original <= 0 || estorno <= 0 || splits.length === 0) {
+    return splits.map((s) => ({ id: s.id, novaParteCents: s.shareCents, deltaCents: 0 }));
+  }
+  const restante = original - estorno;
+  const novas = splits.map((s) => ({
+    id: s.id,
+    novaParteCents: Math.floor((s.shareCents * restante) / original),
+  }));
+  // A soma das partes novas tem que ser a fracao restante da soma
+  // original das partes (quem lancou absorve a parte dele fora daqui).
+  const somaOriginal = splits.reduce((s, x) => s + x.shareCents, 0);
+  const somaAlvo = Math.floor((somaOriginal * restante) / original);
+  let diferenca = somaAlvo - novas.reduce((s, x) => s + x.novaParteCents, 0);
+  if (diferenca !== 0 && novas.length > 0) {
+    const maior = novas.reduce((a, b) => (b.novaParteCents > a.novaParteCents ? b : a));
+    maior.novaParteCents += diferenca;
+  }
+  return novas.map((n, i) => ({
+    id: n.id,
+    novaParteCents: n.novaParteCents,
+    deltaCents: n.novaParteCents - splits[i].shareCents,
+  }));
+}
+
 // ---------- Transferencia programada ----------
 
 // Proxima data de vencimento (dia do mes) a partir de hoje, menos os

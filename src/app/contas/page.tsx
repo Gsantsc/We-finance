@@ -6,6 +6,7 @@ import ErroBanner from "@/components/ErroBanner";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
 import TransferirForm, { type TransferenciaEditavel } from "@/components/TransferirForm";
+import CartaoVisual, { type CartaoResumo } from "@/components/CartaoVisual";
 import { lerValorBR } from "@/lib/rules";
 import { formatDateBR } from "@/lib/formato";
 import Money from "@/components/Money";
@@ -41,6 +42,9 @@ type Account = {
   isManual: boolean;
   entityId?: string | null;
   entity?: Entity | null;
+  cardLimit?: number | null;
+  closingDay?: number | null;
+  dueDay?: number | null;
 };
 
 const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
@@ -72,7 +76,8 @@ export default function ContasPage() {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [erro, setErro] = useState("");
-  const [form, setForm] = useState({ name: "", type: "CORRENTE", entityId: "", balance: "" });
+  const [form, setForm] = useState({ name: "", type: "CORRENTE", entityId: "", balance: "", cardLimit: "", closingDay: "", dueDay: "" });
+  const [cartoes, setCartoes] = useState<CartaoResumo[]>([]);
   const [editandoId, setEditandoId] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState<string | null>(null);
   const [transferindoDe, setTransferindoDe] = useState<string | null>(null);
@@ -87,6 +92,9 @@ export default function ContasPage() {
       type: a.type,
       entityId: a.entityId ?? "",
       balance: String(a.balance),
+      cardLimit: a.cardLimit != null ? String(a.cardLimit) : "",
+      closingDay: a.closingDay != null ? String(a.closingDay) : "",
+      dueDay: a.dueDay != null ? String(a.dueDay) : "",
     });
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -94,7 +102,7 @@ export default function ContasPage() {
 
   function cancelarEdicao() {
     setEditandoId(null);
-    setForm({ name: "", type: "CORRENTE", entityId: "", balance: "" });
+    setForm({ name: "", type: "CORRENTE", entityId: "", balance: "", cardLimit: "", closingDay: "", dueDay: "" });
     setShowForm(false);
   }
 
@@ -114,17 +122,19 @@ export default function ContasPage() {
 
   async function load() {
     try {
-      const [accRes, entRes, transfRes] = await Promise.all([
+      const [accRes, entRes, transfRes, cartoesRes] = await Promise.all([
         getJson<Account[]>("/api/contas"),
         getJson<Entity[]>("/api/entidades"),
         getJson<{ transferencias: Transferencia[]; programadas: Programada[] }>(
           "/api/transferencias"
         ).catch(() => ({ transferencias: [], programadas: [] })),
+        getJson<{ cartoes: CartaoResumo[] }>("/api/cartoes").catch(() => ({ cartoes: [] })),
       ]);
       setAccounts(accRes);
       setEntities(entRes);
       setTransferencias(transfRes.transferencias ?? []);
       setProgramadas(transfRes.programadas ?? []);
+      setCartoes(cartoesRes.cartoes ?? []);
       setErro("");
     } catch (e) {
       setErro(mensagemDeErro(e));
@@ -166,12 +176,24 @@ export default function ContasPage() {
   async function handleSalvar(e: React.FormEvent) {
     e.preventDefault();
     try {
+      const ehCartao = form.type === "CARTAO";
+      const dia = (v: string) => {
+        const n = Number(v);
+        return Number.isInteger(n) && n >= 1 && n <= 31 ? n : null;
+      };
       await postJson("/api/contas", {
         ...(editandoId ? { id: editandoId } : {}),
         name: form.name,
         type: form.type,
         entityId: form.entityId || null,
         balance: lerValorBR(form.balance || "0") ?? 0,
+        ...(ehCartao
+          ? {
+              cardLimit: form.cardLimit ? lerValorBR(form.cardLimit) : null,
+              closingDay: dia(form.closingDay),
+              dueDay: dia(form.dueDay),
+            }
+          : {}),
       });
       cancelarEdicao();
       await load();
@@ -251,6 +273,44 @@ export default function ContasPage() {
               onChange={(e) => setForm({ ...form, balance: e.target.value })}
               className="input"
             />
+            {form.type === "CARTAO" && (
+              <>
+                <p className="text-sm text-sage sm:col-span-4">
+                  Para o cartão mostrar a fatura e o limite disponível, informe o limite e os
+                  dias de fechamento e vencimento (estão no app do banco).
+                </p>
+                <label className="text-sm">
+                  <span className="mb-1 block text-sage">Limite do cartão</span>
+                  <input
+                    placeholder="Ex.: 5.000"
+                    inputMode="decimal"
+                    value={form.cardLimit}
+                    onChange={(e) => setForm({ ...form, cardLimit: e.target.value })}
+                    className="input w-full"
+                  />
+                </label>
+                <label className="text-sm">
+                  <span className="mb-1 block text-sage">Dia de fechamento</span>
+                  <input
+                    placeholder="Ex.: 28"
+                    inputMode="numeric"
+                    value={form.closingDay}
+                    onChange={(e) => setForm({ ...form, closingDay: e.target.value })}
+                    className="input w-full"
+                  />
+                </label>
+                <label className="text-sm">
+                  <span className="mb-1 block text-sage">Dia de vencimento</span>
+                  <input
+                    placeholder="Ex.: 5"
+                    inputMode="numeric"
+                    value={form.dueDay}
+                    onChange={(e) => setForm({ ...form, dueDay: e.target.value })}
+                    className="input w-full"
+                  />
+                </label>
+              </>
+            )}
             <button type="submit" className="btn-primary sm:col-span-4">
               Salvar conta
             </button>
@@ -284,6 +344,33 @@ export default function ContasPage() {
                     ))}
                   </select>
                 </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Cartoes visuais (1.2.0): toque para virar e ver fechamento,
+            vencimento e faturas; pagar e estornar acontecem aqui. */}
+        {cartoes.length > 0 && (
+          <section id="cartoes" className="space-y-4">
+            <div>
+              <h2 className="font-serif text-2xl text-ink">Meus cartões</h2>
+              <p className="text-sm text-sage">
+                Toque no cartão para virar e ver o fechamento, o vencimento e as faturas.
+              </p>
+            </div>
+            <div className="grid gap-6 lg:grid-cols-2">
+              {cartoes.map((c) => (
+                <CartaoVisual
+                  key={c.id}
+                  cartao={c}
+                  contas={accounts}
+                  aoAtualizar={load}
+                  aoConfigurar={() => {
+                    const conta = accounts.find((a) => a.id === c.id);
+                    if (conta) editar(conta);
+                  }}
+                />
               ))}
             </div>
           </section>

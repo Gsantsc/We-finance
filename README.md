@@ -114,13 +114,42 @@ pagar (ex.: sair do CDI um dia antes do débito) — ela executa na data e, até
 lá, nenhum saldo muda. Editar ou apagar uma transferência ajusta os dois lados
 juntos, nunca um lado só.
 
+### Cartões: fatura, cartões visuais e estorno (1.2.0)
+
+Cada cartão de crédito guarda **limite, dia de fechamento e dia de
+vencimento** (em Contas e cartões). Com isso o app monta as **faturas**
+(aberta, fechada, vencida, parcial, paga e futuras): compra feita **depois do
+fechamento cai na fatura seguinte**, e cada parcela do parcelamento entra na
+fatura do seu mês. A fatura é sempre **derivada dos lançamentos** (nunca
+gravada), pelas regras puras de [`src/lib/cartao.ts`](src/lib/cartao.ts) — as
+mesmas que a prévia do lançamento usa, então o que a tela promete é o que o
+servidor grava.
+
+O cartão aparece **visual** no Início e em Contas e cartões: frente com
+limite disponível, fatura atual e barra de uso do limite (com texto, nunca só
+cor); tocar vira e mostra fechamento, vencimento e faturas futuras. Em Contas
+e cartões, cada fatura lista suas compras e tem **Pagar fatura** (escolhe a
+conta de origem; o pagamento é uma transferência, porque a compra já contou
+como gasto na competência — pagar não gasta de novo). A fatura também entra
+na tela **A pagar** como um item único no mês do vencimento, e o sino avisa
+fatura vencida ou vencendo em até 3 dias.
+
+**Estorno** é o crédito que o banco devolve no cartão (compra cancelada, por
+exemplo): ele fica **ligado à compra original**, reduz a fatura dela (mesmo
+que o estorno chegue depois; crédito excedente abate as faturas seguintes),
+aparece identificado no extrato e **nunca conta como receita** — é um tipo
+próprio (`type = 'estorno'`) que as views subtraem da despesa. Estorno
+parcial é permitido até o valor da compra; se a compra era dividida, o
+acerto do mês é recalculado proporcionalmente (e apagar o estorno devolve o
+acerto ao combinado original).
+
 ### Dinheiro
 
 Valores são **centavos inteiros** no banco (`bigint`), nunca `float`. O sinal não
 existe no armazenamento: `amount_cents` é sempre positivo e o sentido vem de
-`transactions.type` (`income` / `expense` / `transfer`; em transferência, a
-direção vem de `transfer_direction`). O sinal é aplicado uma única vez, na
-exibição — ver [`src/lib/dinheiro.ts`](src/lib/dinheiro.ts).
+`transactions.type` (`income` / `expense` / `transfer` / `estorno`; em
+transferência, a direção vem de `transfer_direction`). O sinal é aplicado uma
+única vez, na exibição — ver [`src/lib/dinheiro.ts`](src/lib/dinheiro.ts).
 
 ---
 
@@ -349,9 +378,13 @@ arquivo de volta no mesmo caminho.
   (com programação antes do vencimento) e menus em linguagem do dia a dia
   (Início, Extrato, A pagar, Dividir gastos, Limites, Metas; "+ Lançar" fixo).
   As rotas antigas redirecionam para as novas.
-- **Próximas:** 1.2.0 cartões (fatura detalhada, cartões visuais, estorno);
-  1.3.0 captura rápida (câmera, frase/voz, OFX); 1.4.0 saldo livre ×
-  comprometido, extrato em PDF e configuração guiada.
+- **1.2.0 — Cartões:** fatura detalhada (fechamento/vencimento/limite
+  disponível, compra após o fechamento na fatura seguinte), cartões visuais
+  no Início e em Contas e cartões (tocar para virar), pagamento de fatura
+  como transferência e estorno neutro ligado à compra (parcial permitido,
+  acerto recalculado). Migration `0020`.
+- **Próximas:** 1.3.0 captura rápida (câmera, frase/voz, OFX); 1.4.0 saldo
+  livre × comprometido, extrato em PDF e configuração guiada.
 
 **Pronto agora (Fase 1):**
 - Login individual para você e sua esposa.

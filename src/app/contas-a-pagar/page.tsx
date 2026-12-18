@@ -20,7 +20,7 @@ import { formatDateBR, nomesMeses, rotuloMesCurto } from "@/lib/formato";
 import { addMonthKey, dataDeHojeSP, mesDeHojeSP } from "@/lib/rules";
 
 type Status = "pago" | "atrasado" | "em_aberto";
-type Origem = "recorrente" | "emprestimo" | "parcela" | "avulsa";
+type Origem = "recorrente" | "emprestimo" | "parcela" | "avulsa" | "fatura";
 
 type Item = {
   id: string;
@@ -40,6 +40,7 @@ type Item = {
   parcelaTotal: number | null;
   groupId: string | null;
   billId: string | null;
+  fatura?: { accountId: string; mesFatura: string; total: number; pago: number; restante: number } | null;
 };
 
 type Dados = {
@@ -66,6 +67,7 @@ const ROTULO_ORIGEM: Record<Origem, string> = {
   emprestimo: "Empréstimo",
   parcela: "Parcela",
   avulsa: "Avulsa",
+  fatura: "Fatura de cartão",
 };
 
 function tituloMes(chave: string) {
@@ -287,22 +289,36 @@ function ContasAPagar() {
                     <span className={`chip text-xs ${CHIP_STATUS[i.status]}`}>{ROTULO_STATUS[i.status]}</span>
                     {i.pagoEm && <span className="block text-xs text-sage">em {formatDateBR(i.pagoEm)}</span>}
                   </td>
-                  <td className="px-4 py-2 text-right"><Money valor={i.valor} fluxo="saida" /></td>
+                  <td className="px-4 py-2 text-right"><Money valor={i.valor} fluxo="saida" />
+                    {i.fatura && i.fatura.pago > 0 && i.fatura.restante > 0 && (
+                      <span className="block text-xs text-sage">
+                        falta <Money valor={i.fatura.restante} fluxo="neutro" semCor />
+                      </span>
+                    )}
+                  </td>
                   <td className="px-4 py-2 text-right whitespace-nowrap">
-                    <button
-                      onClick={() => alternarPago(i)}
-                      disabled={ocupado === i.id}
-                      className="link-honey disabled:opacity-50"
-                    >
-                      {i.status === "pago" ? "Desmarcar" : "Marcar pago"}
-                    </button>
-                    <button
-                      onClick={() => excluir(i)}
-                      disabled={ocupado === i.id}
-                      className="ml-3 text-sage hover:text-clay disabled:opacity-50"
-                    >
-                      apagar
-                    </button>
+                    {i.origem === "fatura" ? (
+                      <a href="/contas#cartoes" className="link-honey">
+                        {i.status === "pago" ? "Ver fatura" : "Pagar fatura"}
+                      </a>
+                    ) : (
+                      <>
+                        <button
+                          onClick={() => alternarPago(i)}
+                          disabled={ocupado === i.id}
+                          className="link-honey disabled:opacity-50"
+                        >
+                          {i.status === "pago" ? "Desmarcar" : "Marcar pago"}
+                        </button>
+                        <button
+                          onClick={() => excluir(i)}
+                          disabled={ocupado === i.id}
+                          className="ml-3 text-sage hover:text-clay disabled:opacity-50"
+                        >
+                          apagar
+                        </button>
+                      </>
+                    )}
                   </td>
                 </tr>
               ))}
