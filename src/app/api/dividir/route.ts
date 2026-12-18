@@ -9,11 +9,13 @@ export async function GET(req: NextRequest) {
   return handle(async () => {
     const { householdId } = await requireHousehold();
     const mes = new URL(req.url).searchParams.get("mes") || mesDeHojeSP();
-    const [acerto, pessoas] = await Promise.all([
+    const [acerto, pessoasSugeridas] = await Promise.all([
       acertoDoMes(householdId, mes),
       listPessoasDivisao(householdId),
     ]);
-    return { ...acerto, pessoas };
+    // As sugestoes vao em chave propria: `pessoas` e do acerto
+    // (pessoa/aReceber/itens) e nao pode ser sobrescrita.
+    return { ...acerto, pessoasSugeridas };
   });
 }
 

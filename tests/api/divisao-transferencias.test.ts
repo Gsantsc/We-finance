@@ -63,7 +63,36 @@ describe("@smoke GET /api/dividir", () => {
     expect(res.status).toBe(200);
     expect(acertoDoMes).toHaveBeenCalledWith("house-1", "2026-12");
     const body = await res.json();
-    expect(body.pessoas).toEqual([{ nome: "Ana" }]);
+    expect(body.pessoas).toEqual([]);
+    expect(body.pessoasSugeridas).toEqual([{ nome: "Ana" }]);
+  });
+
+  it("nao sobrescreve as pessoas do acerto com as sugestoes (regressao)", async () => {
+    // Bug: `{ ...acerto, pessoas }` trocava as pessoas do acerto
+    // (pessoa/aReceber/itens) pelas sugestoes (nome/userId/membro) e a
+    // tela /dividir quebrava em `p.itens.filter`.
+    const acerto = {
+      month: "2026-12",
+      pixKey: null,
+      pessoas: [
+        {
+          pessoa: "Ana",
+          aReceber: 7500,
+          aPagar: 0,
+          itens: [{ id: "split-1", valorCents: 7500, acertado: false }],
+        },
+      ],
+    };
+    vi.mocked(acertoDoMes).mockResolvedValue(acerto as any);
+    vi.mocked(listPessoasDivisao).mockResolvedValue([
+      { nome: "Ana", userId: null, membro: false },
+    ] as any);
+    const res = await GET_DIVIDIR(new NextRequest("http://localhost/api/dividir?mes=2026-12"));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.pessoas).toEqual(acerto.pessoas);
+    expect(body.pessoas[0].itens).toHaveLength(1);
+    expect(body.pessoasSugeridas).toEqual([{ nome: "Ana", userId: null, membro: false }]);
   });
 });
 
