@@ -29,7 +29,9 @@ export const config = {
     // Toda rota /api que le dado da casa entra aqui. O requireHousehold() do
     // handler ja barra sozinho, mas deixar a rota fora do matcher tira a camada
     // de fora e faz uma rota nova nascer desprotegida se alguem esquecer a
-    // checagem interna.
+    // checagem interna. A completude desta lista contra src/app/api/* e'
+    // conferida pela matriz cross-household (tests/api/matriz-isolamento.test.ts):
+    // rota de dados fora do matcher quebra o CI.
     "/api/dashboard/:path*",
     "/api/membros/:path*",
     "/api/casa/:path*",
@@ -46,5 +48,9 @@ export const config = {
     "/api/dividir/:path*",
     "/api/transferencias/:path*",
     "/api/extrato/:path*",
+    // 2.1.0: cartoes e estornos (1.2.0) estavam fora do matcher - o
+    // handler ja exigia casa, mas faltava a camada de borda.
+    "/api/cartoes/:path*",
+    "/api/estornos/:path*",
   ],
 };
