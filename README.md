@@ -467,6 +467,13 @@ arquivo de volta no mesmo caminho.
   internet sem uma camada extra de proteção (VPN, proxy com autenticação etc.).
 - Pelo Open Finance você pode **revogar** o acesso da Pluggy a qualquer conta
   quando quiser, direto no seu banco ou no Meu Pluggy.
+- **Isolamento entre casas em duas travas (2.1.0):** a aplicação filtra tudo
+  por casa e responde 404 para recurso de outra casa (matriz cross-household
+  em `tests/api/matriz-isolamento.test.ts`, que quebra o CI se uma rota nova
+  nascer fora dela), e o banco tem RLS com políticas por casa e role própria
+  (`wefinance_app`, migration `0023`). O desenho, a decisão de role e o passo
+  de promoção estão em [`docs/seguranca-rls.md`](docs/seguranca-rls.md); o gate
+  de isolamento no banco é `npm run verificar:rls` (banco descartável).
 
 ---
 
