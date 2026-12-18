@@ -61,16 +61,18 @@ export async function comCasa<T>(
   userId: string,
   fn: (tx: SqlTransacional) => Promise<T>
 ): Promise<T> {
+  // O begin do postgres.js devolve UnwrapPromiseArray<T>; o cast
+  // devolve o T que fn produziu (fn ja resolve a promise).
   return sql.begin(async (tx) => {
     await tx`SELECT set_config('app.household_id', ${householdId}, true)`;
     await tx`SELECT set_config('app.user_id', ${userId}, true)`;
     return fn(tx);
-  });
+  }) as Promise<T>;
 }
 
 export async function comAuth<T>(fn: (tx: SqlTransacional) => Promise<T>): Promise<T> {
   return sql.begin(async (tx) => {
     await tx`SELECT set_config('app.context', 'auth', true)`;
     return fn(tx);
-  });
+  }) as Promise<T>;
 }
