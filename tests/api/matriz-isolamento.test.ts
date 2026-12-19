@@ -111,7 +111,7 @@ vi.mock("@/lib/repo", () => ({
 import { getServerSession } from "next-auth";
 import { ApiError } from "@/lib/errors";
 import * as repo from "@/lib/repo";
-import { config } from "@/middleware";
+import { config } from "@/proxy";
 
 import { GET as GET_CARTOES, POST as POST_CARTOES } from "@/app/api/cartoes/route";
 import { GET as GET_CASA, POST as POST_CASA } from "@/app/api/casa/route";
