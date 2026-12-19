@@ -119,7 +119,7 @@ async function aplicarSeedELinhasExtras() {
     on conflict (id) do nothing;
 
     insert into public.tax_profiles (id, household_id, entity_id, regime)
-    values ('rls-taxprofile-b', 'seed-house-b', 'seed-ent-b-caio', 'simples')
+    values ('rls-taxprofile-b', 'seed-house-b', 'seed-ent-b-caio', 'simples_nacional')
     on conflict (id) do nothing;
 
     insert into public.budgets (id, household_id, entity_id, category_id, month, year, amount, created_at)
@@ -152,7 +152,7 @@ async function aplicarSeedELinhasExtras() {
     on conflict (id) do nothing;
 
     insert into public.installment_plans (id, household_id, group_id, descricao, modo, installment_cents, total_cents, installments_total, first_month, last_month, category_id, account_id, created_by_id)
-    values ('rls-plan-b', 'seed-house-b', 'rls-grp-plan-b', 'Geladeira', 'parcelado', 20000, 60000, 3, '2026-12', '2027-02',
+    values ('rls-plan-b', 'seed-house-b', 'rls-grp-plan-b', 'Geladeira', 'split', 20000, 60000, 3, '2026-12', '2027-02',
             (select id from public.categories where name = 'Mercado'), 'seed-acc-b-cartao', 'seed-user-caio')
     on conflict (id) do nothing;
 
