@@ -12,20 +12,16 @@ import { randomUUID } from "node:crypto";
 // DATABASE_URL no ambiente que empacota o codigo.
 const globalForDb = globalThis as unknown as { _sql?: postgres.Sql };
 
+// SSL obrigatorio em qualquer banco remoto (Supabase). Banco local
+// (localhost/127.0.0.1, ex.: CI e staging local) nao tem TLS: exigir SSL
+// derrubava toda query com erro de conexao.
+const databaseUrl = process.env.DATABASE_URL ?? "";
+const bancoLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(databaseUrl);
+
 export const sql: postgres.Sql =
   globalForDb._sql ??
-  postgres(process.env.DATABASE_URL ?? "", {
-    // Producao/staging (Supabase) exigem TLS. DATABASE_SSL=disable
-    // existe so para banco local descartavel de desenvolvimento e
-    // validacao, onde nao ha certificado - nunca defina em producao.
-    ssl: process.env.DATABASE_SSL === "disable" ? false : "require",
-    // Tamanho do pool por instancia. Sem a variavel, vale o padrao do
-    // postgres.js (10). DATABASE_POOL_MAX=1 e usado na validacao com
-    // banco descartavel de conexao unica (PGlite); em producao, quem
-    // limita conexoes de verdade e o pooler do Supabase.
-    max: process.env.DATABASE_POOL_MAX
-      ? Number(process.env.DATABASE_POOL_MAX)
-      : undefined,
+  postgres(databaseUrl, {
+    ssl: bancoLocal ? false : "require",
     // OBRIGATORIO no pooler de TRANSACAO do Supabase (pgBouncer).
     //
     // postgres.js usa prepared statements por padrao. No pooler de transacao
@@ -36,6 +32,13 @@ export const sql: postgres.Sql =
     // espalhar. Foi exatamente o que aconteceu ao somar mais consultas
     // paralelas ao painel, e derrubou /api/dashboard com 500.
     prepare: false,
+    // Tamanho do pool por instancia. Sem a variavel, vale o padrao do
+    // postgres.js (10). DATABASE_POOL_MAX=1 e usado na validacao com
+    // banco descartavel de conexao unica (PGlite); em producao, quem
+    // limita conexoes de verdade e o pooler do Supabase.
+    max: process.env.DATABASE_POOL_MAX
+      ? Number(process.env.DATABASE_POOL_MAX)
+      : undefined,
   });
 if (!globalForDb._sql) globalForDb._sql = sql;
 
