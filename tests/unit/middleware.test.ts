@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { config } from "@/middleware";
+import { config } from "@/proxy";
 
 describe("@smoke middleware matcher", () => {
   it("protege as rotas de API novas (orcamentos, metas, contas-a-pagar, relatorios)", () => {
