@@ -101,10 +101,11 @@ jobs:
           NEXTAUTH_URL: http://localhost:3000
         run: |
           npm run start > /tmp/app.log 2>&1 &
-          for i in $(seq 1 30); do
+          for i in $(seq 1 60); do
             if curl -sf -o /tmp/login.html http://localhost:3000/login; then break; fi
             sleep 2
           done
+          if [ ! -f /tmp/login.html ]; then echo "=== app.log ==="; cat /tmp/app.log; exit 1; fi
           grep -qi "We Finance" /tmp/login.html
           codigo=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/api/dashboard)
           echo "GET /api/dashboard sem sessao -> $codigo"
