@@ -107,6 +107,11 @@ vi.mock("@/lib/repo", () => ({
   upsertPluggyAccount: vi.fn(),
   upsertCategoryByName: vi.fn(),
   upsertPluggyTransaction: vi.fn(),
+  detectarReparo: vi.fn(),
+  listarConversoesReparo: vi.fn(),
+  aplicarReparo: vi.fn(),
+  recusarCandidatoReparo: vi.fn(),
+  desfazerReparo: vi.fn(),
 }));
 
 import { getServerSession } from "next-auth";
@@ -180,6 +185,7 @@ import {
   PATCH as PATCH_TRANSFERENCIAS,
   DELETE as DELETE_TRANSFERENCIAS,
 } from "@/app/api/transferencias/route";
+import { GET as GET_REPARO, POST as POST_REPARO } from "@/app/api/reparo/route";
 
 const CASA_A = "house-a";
 const RECURSO_B = "recurso-da-casa-b";
@@ -230,6 +236,7 @@ const MATRIZ: Record<string, string[]> = {
   "transacoes/importar": ["criar"],
   "transacoes/importar/preview": ["ler (previa)"],
   transferencias: ["ler", "criar", "editar", "apagar"],
+  reparo: ["ler", "criar (aplicar/recusar)", "editar (desfazer)"],
 };
 
 function rotasDoDisco(): string[] {
@@ -372,6 +379,36 @@ describe("@security matriz cross-household: recurso da outra casa -> 404", () =>
       req("DELETE", `transferencias?programadaId=${RECURSO_B}`)
     );
     expect(res.status).toBe(404);
+  });
+
+  it("GET /api/reparo le so a casa da sessao", async () => {
+    vi.mocked(repo.detectarReparo).mockResolvedValue({ candidatos: [] });
+    vi.mocked(repo.listarConversoesReparo).mockResolvedValue([]);
+    const res = await GET_REPARO();
+    expect(res.status).toBe(200);
+    expect(repo.detectarReparo).toHaveBeenCalledWith(CASA_A);
+    expect(repo.listarConversoesReparo).toHaveBeenCalledWith(CASA_A);
+  });
+
+  it("POST /api/reparo aplicar em lancamento da casa B -> 404", async () => {
+    vi.mocked(repo.aplicarReparo).mockRejectedValue(naoEncontrado());
+    const res = await POST_REPARO(
+      req("POST", "reparo", {
+        acao: "aplicar", tipo: "transferencia", chave: "transf:x:y",
+        saidaId: RECURSO_B, entradaId: RECURSO_B,
+      })
+    );
+    expect(res.status).toBe(404);
+    expect(repo.aplicarReparo).toHaveBeenCalledWith(CASA_A, expect.anything(), "user-a");
+  });
+
+  it("POST /api/reparo desfazer conversao da casa B -> 404", async () => {
+    vi.mocked(repo.desfazerReparo).mockRejectedValue(naoEncontrado());
+    const res = await POST_REPARO(
+      req("POST", "reparo", { acao: "desfazer", conversaoId: RECURSO_B })
+    );
+    expect(res.status).toBe(404);
+    expect(repo.desfazerReparo).toHaveBeenCalledWith(CASA_A, RECURSO_B);
   });
 
   const editores: Array<[string, () => Promise<Response>, () => void]> = [

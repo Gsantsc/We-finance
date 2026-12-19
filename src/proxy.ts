@@ -57,5 +57,7 @@ export const config = {
     // handler ja exigia casa, mas faltava a camada de borda.
     "/api/cartoes/:path*",
     "/api/estornos/:path*",
+    "/api/reparo/:path*",
+    "/reparar/:path*",
   ],
 };

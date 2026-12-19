@@ -28,6 +28,7 @@ const mais = [
   { href: "/casa-e-pessoas", label: "Casa e pessoas", desc: "Separe o que é da casa, o que é de cada um e o que é da PJ." },
   { href: "/categorias", label: "Categorias", desc: "Regras que organizam sozinhas: \"contém iFood\" vira Alimentação." },
   { href: "/importar-extrato", label: "Importar extrato", desc: "Traga o extrato do banco em OFX ou CSV, sem duplicar." },
+  { href: "/reparar", label: "Reparar importações", desc: "Conserte transferências e faturas que entraram como gasto ou receita." },
   { href: "/gerar-extrato", label: "Gerar extrato em PDF", desc: "Baixe o extrato do período ou a fatura do cartão." },
   { href: "/minha-casa", label: "Minha casa", desc: "Membros, convite, chave Pix e seus dados." },
 ];
