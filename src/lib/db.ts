@@ -46,3 +46,43 @@ export function newId(): string {
 export function nowIso(): string {
   return new Date().toISOString();
 }
+
+// ------------------------------------------------------------------
+// Contexto de RLS (2.1.0 - migration 0023, docs/seguranca-rls.md)
+//
+// As politicas de RLS leem tres GUCs por transacao: app.user_id,
+// app.household_id e app.context ('auth' nos fluxos de login/cadastro).
+// Os helpers abaixo abrem a transacao ja com o contexto setado via
+// set_config(..., true) - SET LOCAL, seguro no pooler de transacao
+// porque o valor morre no fim da transacao e nunca vaza para a
+// proxima requisicao que reusar a conexao.
+//
+// Estado nesta fatia: a app ainda conecta como `postgres` (BYPASSRLS)
+// e o repo usa o `sql` global; os helpers sao a peca pronta para o
+// passo de promocao (trocar a DATABASE_URL para a role wefinance_app
+// e passar o repo a rodar dentro de comCasa/comAuth). Enquanto a
+// promocao nao acontece, eles nao mudam comportamento nenhum.
+// ------------------------------------------------------------------
+
+export type SqlTransacional = postgres.TransactionSql;
+
+export async function comCasa<T>(
+  householdId: string,
+  userId: string,
+  fn: (tx: SqlTransacional) => Promise<T>
+): Promise<T> {
+  // O begin do postgres.js devolve UnwrapPromiseArray<T>; o cast
+  // devolve o T que fn produziu (fn ja resolve a promise).
+  return sql.begin(async (tx) => {
+    await tx`SELECT set_config('app.household_id', ${householdId}, true)`;
+    await tx`SELECT set_config('app.user_id', ${userId}, true)`;
+    return fn(tx);
+  }) as Promise<T>;
+}
+
+export async function comAuth<T>(fn: (tx: SqlTransacional) => Promise<T>): Promise<T> {
+  return sql.begin(async (tx) => {
+    await tx`SELECT set_config('app.context', 'auth', true)`;
+    return fn(tx);
+  }) as Promise<T>;
+}
