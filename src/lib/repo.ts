@@ -67,6 +67,15 @@ import {
   type ItemExtrato,
 } from "./extrato";
 import { executarRegexSegura, validarPadraoRegex } from "./regexSegura";
+import {
+  detectarParesNoArquivo,
+  normalizarNome,
+  resolverConta,
+  resolverTipo,
+  type ContaResolvivel,
+  type LinhaResolvida,
+  type TipoImportacao,
+} from "./importacao";
 
 export type EntityType = "CASA" | "PESSOAL" | "PJ";
 export type AccountType =
@@ -1175,8 +1184,8 @@ async function applyBalanceDelta(tx: postgres.TransactionSql, accountId: string,
 }
 
 // Primeira regra ativa (maior prioridade) que casa com a descricao -> categoryId.
-async function ruleCategoryFor(householdId: string, description: string): Promise<string | null> {
-  const rules = await sql`
+async function ruleCategoryFor(householdId: string, description: string, executor: typeof sql | postgres.TransactionSql = sql): Promise<string | null> {
+  const rules = await executor`
     SELECT * FROM categorization_rules
     WHERE household_id = ${householdId} AND active = true
     ORDER BY priority DESC, created_at ASC
@@ -1567,13 +1576,23 @@ export function fingerprintImportacao(r: {
   description: string;
   amount: number;
   fitid?: string | null;
+  // Linhas do modelo (2.2.0): o fingerprint inclui tipo resolvido e
+  // conta de destino, para a mesma linha reimportada colidir consigo
+  // mesma e linhas iguais em contas diferentes nao se confundirem.
+  tipo?: TipoImportacao | null;
+  contaDestinoId?: string | null;
 }): string {
   if (r.fitid) {
     return createHash("sha256").update(`ofx|${r.fitid}`).digest("hex");
   }
-  const type = r.amount < 0 ? "expense" : "income";
   const cents = toCents(Math.abs(r.amount));
   const dateIso = toDateOnly(r.date);
+  if (r.tipo) {
+    return createHash("sha256")
+      .update(`modelo|${dateIso.slice(0, 10)}|${cents}|${r.tipo}|${r.contaDestinoId ?? ""}|${normalizeDesc(r.description)}`)
+      .digest("hex");
+  }
+  const type = r.amount < 0 ? "expense" : "income";
   return createHash("sha256")
     .update(`${dateIso.slice(0, 10)}|${cents}|${type}|${normalizeDesc(r.description)}`)
     .digest("hex");
@@ -1597,6 +1616,269 @@ export async function verificarDuplicadosImportacao(
   return { duplicados: fingerprints.map((f) => conjunto.has(f)) };
 }
 
+// ---------- Importação com modelo (2.2.0 Fatia 1) ----------
+
+// Categoria pelo nome dentro da transação da importação (a da casa
+// ganha da padrão, como em findCategoryByName).
+async function categoryIdByNameTx(tx: postgres.TransactionSql, householdId: string, name: string): Promise<string | null> {
+  const [row] = await tx`
+    SELECT id FROM categories
+    WHERE public.sem_acento(name) = public.sem_acento(${name})
+      AND (household_id IS NULL OR household_id = ${householdId})
+    ORDER BY (household_id IS NOT NULL) DESC
+    LIMIT 1`;
+  return (row?.id as string | undefined) ?? null;
+}
+
+
+export interface LinhaImportacao {
+  date: string;
+  description: string;
+  amount: number;
+  categoryName?: string | null;
+  fitid?: string | null;
+  tipo?: TipoImportacao | null;
+  contaNome?: string | null;
+  contaDestinoNome?: string | null;
+  faturaMonth?: string | null;
+  pago?: boolean;
+  parcela?: { atual: number; total: number } | null;
+  divisaoNome?: string | null;
+}
+
+interface ContaDaCasa extends ContaResolvivel {
+  entityId: string | null;
+}
+
+async function contasResolviveis(householdId: string): Promise<ContaDaCasa[]> {
+  const rows = await sql`
+    SELECT a.id, a.name, a.type, a.entity_id, e.name AS entity_name
+    FROM accounts a LEFT JOIN entities e ON e.id = a.entity_id
+    WHERE a.household_id = ${householdId}
+    ORDER BY a.name ASC`;
+  return rows.map((r) => ({
+    id: r.id as string,
+    name: r.name as string,
+    type: r.type as string,
+    entityId: (r.entity_id as string | null) ?? null,
+    entityName: (r.entity_name as string | null) ?? null,
+  }));
+}
+
+interface LinhaPreparada {
+  indice: number;
+  date: string;
+  description: string;
+  amount: number;
+  cents: number;
+  tipo: TipoImportacao;
+  conta: ContaDaCasa | null;
+  contaDestino: ContaDaCasa | null;
+  contaStatus: "ok" | "nao_reconhecida" | "ambigua";
+  destinoStatus: "ok" | "nao_reconhecida" | "ambigua" | "nao_aplicavel";
+  pago: boolean;
+  parcela: { atual: number; total: number } | null;
+  categoryName: string | null;
+  faturaMonth: string | null;
+  fingerprint: string;
+  duplicado: boolean;
+  faturaSugerida: { mesFatura: string; restanteCents: number } | null;
+  erro: string | null;
+}
+
+async function prepararLinhasImportacao(
+  householdId: string,
+  accountIdPadrao: string | null,
+  rows: LinhaImportacao[]
+): Promise<{ preparadas: LinhaPreparada[]; contas: ContaDaCasa[] }> {
+  const contas = await contasResolviveis(householdId);
+  const porId = new Map(contas.map((c) => [c.id, c]));
+  if (accountIdPadrao && !porId.has(accountIdPadrao)) {
+    throw new ApiError("Conta não encontrada", 404);
+  }
+
+  const preparadas: LinhaPreparada[] = rows.map((r, indice) => {
+    const { tipo } = resolverTipo(r.tipo ?? null, r.amount);
+    const cents = toCents(Math.abs(r.amount));
+    let conta: ContaDaCasa | null = null;
+    let contaStatus: LinhaPreparada["contaStatus"] = "ok";
+    if (r.contaNome) {
+      const res = resolverConta(r.contaNome, contas, r.divisaoNome);
+      if (res.status === "ok") conta = porId.get(res.conta.id) ?? null;
+      else contaStatus = res.status;
+    } else if (accountIdPadrao) {
+      conta = porId.get(accountIdPadrao) ?? null;
+    } else {
+      contaStatus = "nao_reconhecida";
+    }
+
+    let contaDestino: ContaDaCasa | null = null;
+    let destinoStatus: LinhaPreparada["destinoStatus"] = "nao_aplicavel";
+    if (tipo === "transferencia" || tipo === "pagamento_fatura") {
+      if (r.contaDestinoNome) {
+        const res = resolverConta(r.contaDestinoNome, contas, r.divisaoNome);
+        if (res.status === "ok") { contaDestino = porId.get(res.conta.id) ?? null; destinoStatus = "ok"; }
+        else destinoStatus = res.status;
+      } else {
+        destinoStatus = "nao_reconhecida";
+      }
+    }
+
+    let erro: string | null = null;
+    if (contaStatus === "nao_reconhecida") erro = `conta "${r.contaNome ?? ""}" não reconhecida`;
+    else if (contaStatus === "ambigua") erro = `conta "${r.contaNome}" existe em mais de uma divisão — informe a Divisão`;
+    else if ((tipo === "transferencia" || tipo === "pagamento_fatura") && destinoStatus !== "ok") {
+      erro = destinoStatus === "ambigua"
+        ? `conta destino "${r.contaDestinoNome}" existe em mais de uma divisão — informe a Divisão`
+        : "informe a Conta destino";
+    } else if (conta && contaDestino && conta.id === contaDestino.id) {
+      erro = "conta de origem e destino são a mesma";
+    } else if (tipo === "pagamento_fatura" && contaDestino && contaDestino.type !== "CARTAO") {
+      erro = "a Conta destino do pagamento de fatura precisa ser um cartão";
+    }
+
+    return {
+      indice,
+      date: toDateOnly(r.date),
+      description: r.description,
+      amount: r.amount,
+      cents,
+      tipo,
+      conta,
+      contaDestino,
+      contaStatus,
+      destinoStatus,
+      pago: r.pago !== false,
+      parcela: r.parcela ?? null,
+      categoryName: r.categoryName ?? null,
+      faturaMonth: r.faturaMonth ?? null,
+      fingerprint: fingerprintImportacao({
+        date: r.date,
+        description: r.description,
+        amount: r.amount,
+        fitid: r.fitid ?? null,
+        tipo: r.tipo ?? null,
+        contaDestinoId: contaDestino?.id ?? null,
+      }),
+      duplicado: false,
+      faturaSugerida: null,
+      erro,
+    };
+  });
+
+  // Duplicados: fingerprint já gravado na conta resolvida (linhas de
+  // transferência olham a conta de saída, onde o par nasce).
+  const comConta = preparadas.filter((l) => l.conta);
+  if (comConta.length > 0) {
+    const fps = comConta.map((l) => l.fingerprint);
+    const existentes = await sql`
+      SELECT account_id, fingerprint FROM transactions
+      WHERE source = 'import' AND fingerprint = ANY(${fps})
+        AND account_id = ANY(${[...new Set(comConta.map((l) => l.conta!.id))]})`;
+    const conjunto = new Set(existentes.map((e) => `${e.account_id}|${e.fingerprint}`));
+    for (const l of comConta) {
+      l.duplicado = conjunto.has(`${l.conta!.id}|${l.fingerprint}`);
+    }
+  }
+
+  // Fatura sugerida para pagamento de fatura: a fatura cujo restante
+  // casa com o valor; sem casamento exato, a fechada mais recente até
+  // a data do pagamento. Sem fatura correspondente, fica null e a
+  // importação usa o caminho "aguardando fatura" (D-220-7).
+  for (const l of preparadas) {
+    if (l.tipo !== "pagamento_fatura" || !l.contaDestino || l.erro) continue;
+    const [contaCartao] = await sql`SELECT * FROM accounts WHERE id = ${l.contaDestino.id} AND household_id = ${householdId}`;
+    const dados = contaCartao ? await faturasDaConta(contaCartao) : null;
+    if (!dados) continue;
+    const exata = dados.faturas.find((f) => f.restanteCents === l.cents);
+    if (exata) { l.faturaSugerida = { mesFatura: exata.mesFatura, restanteCents: exata.restanteCents }; continue; }
+    const mesPagamento = l.date.slice(0, 7);
+    const candidatas = dados.faturas.filter((f) => f.restanteCents > 0 && f.mesFatura <= mesPagamento);
+    const ultima = candidatas[candidatas.length - 1];
+    if (ultima) l.faturaSugerida = { mesFatura: ultima.mesFatura, restanteCents: ultima.restanteCents };
+  }
+
+  return { preparadas, contas };
+}
+
+// Prévia completa da importação com modelo: resolve contas e tipos,
+// marca duplicados, detecta pares prováveis (no arquivo e contra
+// lançamentos de outras contas) e sugere a fatura dos pagamentos.
+// Nada é gravado aqui.
+export async function previewImportacao(
+  householdId: string,
+  params: { accountId?: string | null; rows: LinhaImportacao[] }
+) {
+  const { preparadas, contas } = await prepararLinhasImportacao(householdId, params.accountId ?? null, params.rows);
+
+  const resolvidas: LinhaResolvida[] = preparadas
+    .filter((l) => !l.erro && !l.duplicado)
+    .map((l) => ({
+      indice: l.indice,
+      date: l.date,
+      description: l.description,
+      cents: l.cents,
+      tipo: l.tipo,
+      contaId: l.conta?.id ?? null,
+      contaDestinoId: l.contaDestino?.id ?? null,
+      pago: l.pago,
+    }));
+  const pares = detectarParesNoArquivo(resolvidas);
+
+  // Pares contra o que já está gravado: saída do arquivo que casa com
+  // uma receita existente em outra conta (±2 dias, mesmo valor) — o
+  // caso de importar o extrato de uma conta hoje e o da outra amanhã.
+  const indicesComPar = new Set(pares.flatMap((p) => [p.saidaIndice, p.entradaIndice ?? -1]));
+  const saidasSemPar = resolvidas.filter((l) => l.tipo === "despesa" && !indicesComPar.has(l.indice));
+  if (saidasSemPar.length > 0) {
+    const datas = saidasSemPar.map((l) => l.date).sort();
+    const existentes = await sql`
+      SELECT t.id, t.account_id, t.amount_cents, t.date, t.description
+      FROM transactions t JOIN accounts a ON a.id = t.account_id
+      WHERE a.household_id = ${householdId} AND t.type = 'income'
+        AND t.date >= ${datas[0]} AND t.date <= ${datas[datas.length - 1]}`;
+    for (const s of saidasSemPar) {
+      const achado = existentes.find((e) =>
+        Number(e.amount_cents) === s.cents &&
+        e.account_id !== s.contaId &&
+        Math.abs(Math.round((Date.parse(s.date + "T00:00:00Z") - Date.parse(String(e.date).slice(0, 10) + "T00:00:00Z")) / 86400000)) <= 2
+      );
+      if (achado) {
+        pares.push({
+          tipo: "transferencia",
+          saidaIndice: s.indice,
+          entradaIndice: null,
+          existenteId: achado.id as string,
+          diasDiferenca: Math.abs(Math.round((Date.parse(s.date + "T00:00:00Z") - Date.parse(String(achado.date).slice(0, 10) + "T00:00:00Z")) / 86400000)),
+          motivo: "mesmo valor que uma receita já lançada em outra conta — parece transferência",
+        });
+      }
+    }
+  }
+
+  return {
+    linhas: preparadas.map((l) => ({
+      indice: l.indice,
+      date: l.date,
+      description: l.description,
+      amount: l.amount,
+      tipo: l.tipo,
+      contaId: l.conta?.id ?? null,
+      contaNome: l.conta?.name ?? null,
+      contaDestinoId: l.contaDestino?.id ?? null,
+      contaDestinoNome: l.contaDestino?.name ?? null,
+      pago: l.pago,
+      parcela: l.parcela,
+      duplicado: l.duplicado,
+      faturaSugerida: l.faturaSugerida,
+      erro: l.erro,
+    })),
+    pares,
+    contas: contas.map((c) => ({ id: c.id, name: c.name, type: c.type, entityName: c.entityName })),
+  };
+}
+
+
 // Importa varias linhas numa conta. Cada linha inserida move o saldo,
 // igual a um lancamento manual: o extrato do banco e' dinheiro que ja
 // entrou/saiu, e sem o delta o "Saldo nas contas" ficava com o valor
@@ -1605,69 +1887,140 @@ export async function verificarDuplicadosImportacao(
 // nao move nada. Conta da Pluggy nao tem saldo ajustado aqui (o saldo
 // dela vem do banco), via applyBalanceDelta. Categoria vem: (1) do nome
 // mapeado na planilha, senao (2) de uma regra que case.
-export async function importTransactions(householdId: string, params: {
-  accountId: string;
-  filename?: string | null;
-  format?: "csv" | "ofx";
-  createdById?: string | null;
-  rows: { date: string; description: string; amount: number; categoryName?: string | null; fitid?: string | null }[];
-}): Promise<{ batchId: string | null; created: number; skipped: number }> {
-  await assertAccountInHousehold(householdId, params.accountId);
-
-  // Pre-carrega categorias e regras uma vez (evita query por linha).
-  // So categorias visiveis para esta casa (padrao + dela); no nome
-  // colidido, a da casa ganha - a ordenacao garante isso no Map.
-  const cats = await sql`
-    SELECT id, lower(name) AS lname FROM categories
-    WHERE household_id IS NULL OR household_id = ${householdId}
-    ORDER BY (household_id IS NOT NULL) ASC
-  `;
-  const catByName = new Map<string, string>(cats.map((c) => [c.lname, c.id]));
-  const rules = await listRules(householdId);
-  const activeRules = rules.filter((r) => r.active);
-
-  function resolveCategory(description: string, categoryName?: string | null): string | null {
-    if (categoryName) {
-      const id = catByName.get(categoryName.trim().toLowerCase());
-      if (id) return id;
-    }
-    for (const rule of activeRules) {
-      const raw = { match_type: rule.matchType, pattern: rule.pattern };
-      if (matchRule(raw, description)) return rule.categoryId;
-    }
-    return null;
+export async function importTransactions(
+  householdId: string,
+  params: {
+    accountId?: string | null;
+    filename?: string | null;
+    format?: "csv" | "ofx" | "xlsx" | null;
+    rows: LinhaImportacao[];
+    createdById?: string | null;
   }
-
+): Promise<{ batchId: string | null; created: number; skipped: number; transferencias: number; pagamentosFatura: number; pendentes: number }> {
+  const format = params.format ?? "csv";
+  const { preparadas } = await prepararLinhasImportacao(householdId, params.accountId ?? null, params.rows);
   const batchId = newId();
   let created = 0;
   let skipped = 0;
+  let transferencias = 0;
+  let pagamentosFatura = 0;
+  let pendentes = 0;
+
+  // Parcelas do mesmo arquivo: linhas com o mesmo total na mesma conta
+  // e descrição parecida compartilham o grupo (e o plano, quando o
+  // conjunto fecha o total).
+  const gruposParcela = new Map<string, { groupId: string; linhas: LinhaPreparada[] }>();
+  for (const l of preparadas) {
+    if (!l.parcela || !l.conta || l.erro || l.duplicado) continue;
+    const chave = `${l.conta.id}|${l.parcela.total}|${normalizeDesc(l.description)}`;
+    if (!gruposParcela.has(chave)) gruposParcela.set(chave, { groupId: newId(), linhas: [] });
+    gruposParcela.get(chave)!.linhas.push(l);
+  }
 
   await inTransaction(async (tx) => {
     await tx`INSERT INTO import_batches (id, household_id, account_id, filename, format, row_count, created_by_id, imported_at)
-      VALUES (${batchId}, ${householdId}, ${params.accountId}, ${params.filename ?? null}, ${params.format ?? "csv"}, ${params.rows.length}, ${params.createdById ?? null}, ${nowIso()})`;
+      VALUES (${batchId}, ${householdId}, ${params.accountId ?? null}, ${params.filename ?? null}, ${format}, ${params.rows.length}, ${params.createdById ?? null}, ${nowIso()})`;
 
-    for (const r of params.rows) {
-      const type = r.amount < 0 ? "expense" : "income";
-      const cents = toCents(Math.abs(r.amount));
-      const dateIso = toDateOnly(r.date);
-      const fingerprint = fingerprintImportacao(r);
-      const categoryId = resolveCategory(r.description, r.categoryName);
+    for (const l of preparadas) {
+      if (l.erro || !l.conta || l.duplicado) { skipped++; continue; }
 
-      const inserted = await tx`
-        INSERT INTO transactions
-          (id, account_id, category_id, description, type, amount_cents, date, paid_at, source, import_batch_id, fingerprint, is_manual, created_by_id, created_at)
-        VALUES
-          (${newId()}, ${params.accountId}, ${categoryId}, ${r.description}, ${type}, ${cents}, ${dateIso}, ${dateIso}, 'import', ${batchId}, ${fingerprint}, false, ${params.createdById ?? null}, ${nowIso()})
+      if (l.tipo === "transferencia" && l.contaDestino) {
+        await criarParTransferencia(tx, householdId, {
+          fromAccountId: l.conta.id,
+          toAccountId: l.contaDestino.id,
+          amountCents: l.cents,
+          description: l.description,
+          date: l.date,
+          createdById: params.createdById,
+          importBatchId: batchId,
+          fingerprint: l.fingerprint,
+        });
+        transferencias++;
+        created++;
+        continue;
+      }
+
+      if (l.tipo === "pagamento_fatura" && l.contaDestino) {
+        const mesFatura = l.faturaMonth ?? l.faturaSugerida?.mesFatura ?? null;
+        let vinculado = false;
+        if (mesFatura) {
+          const [contaCartao] = await tx`SELECT * FROM accounts WHERE id = ${l.contaDestino.id}`;
+          const dados = contaCartao ? await faturasDaConta(contaCartao, tx) : null;
+          const fatura = dados?.faturas.find((f) => f.mesFatura === mesFatura);
+          if (fatura && l.cents <= fatura.restanteCents) {
+            const gid = await criarParTransferencia(tx, householdId, {
+              fromAccountId: l.conta.id,
+              toAccountId: l.contaDestino.id,
+              amountCents: l.cents,
+              description: `Pagamento da fatura ${l.contaDestino.name}`,
+              date: l.date,
+              createdById: params.createdById,
+              importBatchId: batchId,
+              fingerprint: l.fingerprint,
+            });
+            await tx`INSERT INTO card_payments
+              (id, household_id, account_id, from_account_id, transfer_group_id, fatura_month, amount_cents, date, created_by_id, created_at)
+              VALUES (${newId()}, ${householdId}, ${l.contaDestino.id}, ${l.conta.id}, ${gid},
+                      ${mesFatura}, ${l.cents}, ${l.date}, ${params.createdById ?? null}, ${nowIso()})`;
+            vinculado = true;
+          }
+        }
+        if (!vinculado) {
+          // D-220-7: sem fatura correspondente, vira transferência para
+          // o cartão sinalizada — nunca despesa. O vínculo com a fatura
+          // acontece depois, no reparo (Fatia 2).
+          await criarParTransferencia(tx, householdId, {
+            fromAccountId: l.conta.id,
+            toAccountId: l.contaDestino.id,
+            amountCents: l.cents,
+            description: "Pagamento de fatura (aguardando fatura)",
+            date: l.date,
+            createdById: params.createdById,
+            importBatchId: batchId,
+            fingerprint: l.fingerprint,
+          });
+        }
+        pagamentosFatura++;
+        created++;
+        continue;
+      }
+
+      const type = l.tipo === "receita" ? "income" : "expense";
+      const categoryId = l.categoryName
+        ? await categoryIdByNameTx(tx, householdId, l.categoryName)
+        : await ruleCategoryFor(householdId, l.description, tx);
+      const chaveParcela = l.parcela ? `${l.conta.id}|${l.parcela.total}|${normalizeDesc(l.description)}` : null;
+      const grupo = chaveParcela ? gruposParcela.get(chaveParcela) : null;
+      const inserida = await tx`INSERT INTO transactions
+        (id, account_id, category_id, description, type, amount_cents, date, paid_at, source, import_batch_id, fingerprint, installment_group_id, installment_number, installment_total, is_manual, created_by_id, created_at)
+        VALUES (${newId()}, ${l.conta.id}, ${categoryId}, ${l.description}, ${type}, ${l.cents}, ${l.date}, ${l.pago ? l.date : null}, 'import', ${batchId}, ${l.fingerprint}, ${grupo ? grupo.groupId : null}, ${l.parcela?.atual ?? null}, ${l.parcela?.total ?? null}, false, ${params.createdById ?? null}, ${nowIso()})
         ON CONFLICT (account_id, fingerprint) WHERE source = 'import' DO NOTHING
         RETURNING id`;
-      if (inserted.length > 0) {
-        created += 1;
-        // paid_at = data do extrato: o dinheiro ja moveu, entao o saldo
-        // acompanha na mesma transacao da importacao.
-        await applyBalanceDelta(tx, params.accountId, toCents(r.amount));
-      } else skipped += 1;
+      if (inserida.length === 0) { skipped++; continue; }
+      // Pendente não move saldo até ser marcado pago (o caminho de
+      // "marcar pago" já aplica o delta).
+      if (l.pago) await applyBalanceDelta(tx, l.conta.id, type === "income" ? l.cents : -l.cents);
+      else pendentes++;
+      created++;
     }
 
+    // Plano de parcelamento quando o conjunto fecha o total.
+    for (const { groupId, linhas } of gruposParcela.values()) {
+      const total = linhas[0].parcela!.total;
+      if (linhas.length !== total) continue;
+      const ordenadas = [...linhas].sort((a, b) => a.parcela!.atual - b.parcela!.atual);
+      const totalCents = ordenadas.reduce((soma, l) => soma + l.cents, 0);
+      const primeiroMes = ordenadas[0].date.slice(0, 7);
+      const categoryId = ordenadas[0].categoryName
+        ? await categoryIdByNameTx(tx, householdId, ordenadas[0].categoryName)
+        : null;
+      await tx`INSERT INTO installment_plans
+        (id, household_id, group_id, descricao, modo, installment_cents, total_cents,
+         installments_total, first_month, last_month, category_id, account_id, created_by_id)
+        VALUES (${newId()}, ${householdId}, ${groupId}, ${ordenadas[0].description}, 'fixed',
+                ${ordenadas[0].cents}, ${totalCents}, ${total}, ${primeiroMes}, ${addMonthKey(primeiroMes, total - 1)},
+                ${categoryId}, ${ordenadas[0].conta!.id}, ${params.createdById ?? null})`;
+    }
     if (created === 0) {
       await tx`DELETE FROM import_batches WHERE id = ${batchId}`;
     } else {
@@ -1675,7 +2028,7 @@ export async function importTransactions(householdId: string, params: {
     }
   });
 
-  return { batchId: created > 0 ? batchId : null, created, skipped };
+  return { batchId: created > 0 ? batchId : null, created, skipped, transferencias, pagamentosFatura, pendentes };
 }
 
 // ---------- helpers compartilhados das fases 2-4 ----------
@@ -3173,8 +3526,8 @@ function configDoCartao(conta: Row): ConfigCartao | null {
   };
 }
 
-async function lancamentosDoCartao(accountId: string): Promise<LancamentoCartao[]> {
-  const rows = await sql`
+async function lancamentosDoCartao(accountId: string, executor: typeof sql | postgres.TransactionSql = sql): Promise<LancamentoCartao[]> {
+  const rows = await executor`
     SELECT t.id, t.description, t.date, t.type, t.amount_cents,
            t.installment_number, t.installment_total, t.estorno_of_id,
            c.name AS categoria_nome, c.icon AS categoria_icone
@@ -3197,8 +3550,8 @@ async function lancamentosDoCartao(accountId: string): Promise<LancamentoCartao[
   }));
 }
 
-async function pagamentosDoCartao(accountId: string): Promise<PagamentoFatura[]> {
-  const rows = await sql`
+async function pagamentosDoCartao(accountId: string, executor: typeof sql | postgres.TransactionSql = sql): Promise<PagamentoFatura[]> {
+  const rows = await executor`
     SELECT fatura_month, amount_cents, date FROM card_payments
     WHERE account_id = ${accountId} ORDER BY date ASC
   `;
@@ -3233,12 +3586,12 @@ function shapeFatura(f: ReturnType<typeof montarFaturas>[number]): Row {
   };
 }
 
-async function faturasDaConta(conta: Row): Promise<{ cfg: ConfigCartao; faturas: ReturnType<typeof montarFaturas> } | null> {
+async function faturasDaConta(conta: Row, executor: typeof sql | postgres.TransactionSql = sql): Promise<{ cfg: ConfigCartao; faturas: ReturnType<typeof montarFaturas> } | null> {
   const cfg = configDoCartao(conta);
   if (!cfg) return null;
   const [lancamentos, pagamentos] = await Promise.all([
-    lancamentosDoCartao(conta.id),
-    pagamentosDoCartao(conta.id),
+    lancamentosDoCartao(conta.id, executor),
+    pagamentosDoCartao(conta.id, executor),
   ]);
   return { cfg, faturas: montarFaturas(lancamentos, pagamentos, cfg, dataDeHojeSP()) };
 }
@@ -3584,6 +3937,10 @@ async function criarParTransferencia(
     description?: string | null;
     date: string;
     createdById?: string | null;
+    // Importação (2.2.0): os dois lados nascem source='import' com o
+    // lote e o fingerprint da linha, para o dedup continuar estável.
+    importBatchId?: string | null;
+    fingerprint?: string | null;
   }
 ): Promise<string> {
   const groupId = newId();
@@ -3594,14 +3951,15 @@ async function criarParTransferencia(
   }
   const base = p.description?.trim() || "Transferência";
   const data = toDateOnly(p.date);
+  const fonte = p.importBatchId ? "import" : "transfer";
   await tx`INSERT INTO transactions
-    (id, account_id, description, type, amount_cents, date, source, transfer_group_id, transfer_direction, is_manual, created_by_id, created_at)
+    (id, account_id, description, type, amount_cents, date, source, transfer_group_id, transfer_direction, import_batch_id, fingerprint, is_manual, created_by_id, created_at)
     VALUES (${newId()}, ${p.fromAccountId}, ${`${base} para ${nomes.get(p.toAccountId)}`}, 'transfer',
-            ${p.amountCents}, ${data}, 'transfer', ${groupId}, 'saida', true, ${p.createdById ?? null}, ${nowIso()})`;
+            ${p.amountCents}, ${data}, ${fonte}, ${groupId}, 'saida', ${p.importBatchId ?? null}, ${p.fingerprint ?? null}, ${!p.importBatchId}, ${p.createdById ?? null}, ${nowIso()})`;
   await tx`INSERT INTO transactions
-    (id, account_id, description, type, amount_cents, date, source, transfer_group_id, transfer_direction, is_manual, created_by_id, created_at)
+    (id, account_id, description, type, amount_cents, date, source, transfer_group_id, transfer_direction, import_batch_id, fingerprint, is_manual, created_by_id, created_at)
     VALUES (${newId()}, ${p.toAccountId}, ${`${base} de ${nomes.get(p.fromAccountId)}`}, 'transfer',
-            ${p.amountCents}, ${data}, 'transfer', ${groupId}, 'entrada', true, ${p.createdById ?? null}, ${nowIso()})`;
+            ${p.amountCents}, ${data}, ${fonte}, ${groupId}, 'entrada', ${p.importBatchId ?? null}, ${p.fingerprint ?? null}, ${!p.importBatchId}, ${p.createdById ?? null}, ${nowIso()})`;
   await applyBalanceDelta(tx, p.fromAccountId, -p.amountCents);
   await applyBalanceDelta(tx, p.toAccountId, p.amountCents);
   return groupId;

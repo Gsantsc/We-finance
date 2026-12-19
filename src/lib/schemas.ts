@@ -313,12 +313,26 @@ const importRowSchema = z.object({
   // OFX: identificador único do lançamento no banco. É ele que impede
   // importar o mesmo extrato duas vezes (dedup por FITID).
   fitid: z.string().trim().min(1).max(120).nullish(),
+  // Modelo de importação (2.2.0): tipo explícito, conta por linha,
+  // destino (transferência/fatura), pago/pendente, parcela e divisão.
+  // Sem tipo, o sinal decide no servidor (negativo = despesa).
+  tipo: z.enum(["receita", "despesa", "transferencia", "pagamento_fatura"]).optional(),
+  contaNome: z.string().trim().max(120).nullish(),
+  contaDestinoNome: z.string().trim().max(120).nullish(),
+  faturaMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "mês da fatura inválido (use AAAA-MM)").nullish(),
+  pago: z.boolean().optional(),
+  parcela: z.object({
+    atual: z.number().int().min(1).max(360),
+    total: z.number().int().min(2).max(360),
+  }).nullish(),
+  divisaoNome: z.string().trim().max(120).nullish(),
 });
 
 export const importSchema = z.object({
-  accountId: id,
+  // Ausente = arquivo multi-conta do modelo (cada linha resolve a sua).
+  accountId: id.optional(),
   filename: z.string().trim().max(200).nullish(),
-  format: z.enum(["csv", "ofx"]).optional(),
+  format: z.enum(["csv", "ofx", "xlsx"]).optional(),
   rows: z.array(importRowSchema).min(1, "nenhuma linha para importar").max(5000, "no máximo 5000 linhas por vez"),
 });
 

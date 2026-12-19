@@ -4,12 +4,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/repo", () => ({
   importTransactions: vi.fn(),
+  previewImportacao: vi.fn(),
   verificarDuplicadosImportacao: vi.fn(),
   getUserByEmail: vi.fn(),
 }));
 
 import { getServerSession } from "next-auth";
-import { importTransactions, verificarDuplicadosImportacao } from "@/lib/repo";
+import { importTransactions, previewImportacao } from "@/lib/repo";
 import { POST as POST_IMPORTAR } from "@/app/api/transacoes/importar/route";
 import { POST as POST_PREVIEW } from "@/app/api/transacoes/importar/preview/route";
 
@@ -87,7 +88,11 @@ describe("POST /api/transacoes/importar (OFX)", () => {
 
 describe("POST /api/transacoes/importar/preview", () => {
   it("devolve os duplicados por linha sem gravar nada", async () => {
-    vi.mocked(verificarDuplicadosImportacao).mockResolvedValue({ duplicados: [true, false] } as any);
+    vi.mocked(previewImportacao).mockResolvedValue({
+      linhas: [{ indice: 0, duplicado: true }, { indice: 1, duplicado: false }],
+      pares: [],
+      contas: [],
+    } as any);
     const res = await POST_PREVIEW(
       postRequest("http://localhost/api/transacoes/importar/preview", {
         accountId: "acc-1",
@@ -98,10 +103,12 @@ describe("POST /api/transacoes/importar/preview", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.duplicados).toEqual([true, false]);
-    expect(verificarDuplicadosImportacao).toHaveBeenCalledWith(
+    expect(previewImportacao).toHaveBeenCalledWith(
       "house-1",
-      "acc-1",
-      expect.arrayContaining([expect.objectContaining({ fitid: "sal001" })])
+      expect.objectContaining({
+        accountId: "acc-1",
+        rows: expect.arrayContaining([expect.objectContaining({ fitid: "sal001" })]),
+      })
     );
     expect(importTransactions).not.toHaveBeenCalled();
   });
@@ -115,6 +122,6 @@ describe("POST /api/transacoes/importar/preview", () => {
       })
     );
     expect(res.status).toBe(401);
-    expect(verificarDuplicadosImportacao).not.toHaveBeenCalled();
+    expect(previewImportacao).not.toHaveBeenCalled();
   });
 });

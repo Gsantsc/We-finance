@@ -72,6 +72,7 @@ vi.mock("@/lib/repo", () => ({
   createInstallmentPurchase: vi.fn(),
   importTransactions: vi.fn(),
   verificarDuplicadosImportacao: vi.fn(),
+  previewImportacao: vi.fn(),
   createTransfer: vi.fn(),
   updateTransfer: vi.fn(),
   deleteTransfer: vi.fn(),
@@ -530,7 +531,7 @@ describe("@security matriz cross-household: recurso da outra casa -> 404", () =>
             rows: [{ date: "2026-12-18", description: "Invasao", amount: 10 }],
           })
         ),
-      () => vi.mocked(repo.verificarDuplicadosImportacao).mockRejectedValue(naoEncontrado()),
+      () => vi.mocked(repo.previewImportacao).mockRejectedValue(naoEncontrado()),
     ],
   ];
 

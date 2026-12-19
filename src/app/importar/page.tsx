@@ -8,6 +8,7 @@ import { getJson, postJson, mensagemDeErro } from "@/lib/http";
 import { parseCSV, parseAmount, parseDateBR } from "@/lib/csv";
 import { parseOfx, pareceOfx, type LinhaOfx } from "@/lib/ofx";
 import Money from "@/components/Money";
+import ImportarModelo from "./ImportarModelo";
 
 type Account = { id: string; name: string; entity?: { name: string } | null };
 
@@ -212,6 +213,8 @@ export default function ImportarPage() {
             O arquivo fica no seu navegador; só os lançamentos escolhidos são enviados.
           </p>
         </div>
+
+        <ImportarModelo />
 
         <ErroBanner mensagem={erro} />
 
