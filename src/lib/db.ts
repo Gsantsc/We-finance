@@ -12,10 +12,16 @@ import { randomUUID } from "node:crypto";
 // DATABASE_URL no ambiente que empacota o codigo.
 const globalForDb = globalThis as unknown as { _sql?: postgres.Sql };
 
+// SSL obrigatorio em qualquer banco remoto (Supabase). Banco local
+// (localhost/127.0.0.1, ex.: CI e staging local) nao tem TLS: exigir SSL
+// derrubava toda query com erro de conexao.
+const databaseUrl = process.env.DATABASE_URL ?? "";
+const bancoLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(databaseUrl);
+
 export const sql: postgres.Sql =
   globalForDb._sql ??
-  postgres(process.env.DATABASE_URL ?? "", {
-    ssl: "require",
+  postgres(databaseUrl, {
+    ssl: bancoLocal ? false : "require",
     // OBRIGATORIO no pooler de TRANSACAO do Supabase (pgBouncer).
     //
     // postgres.js usa prepared statements por padrao. No pooler de transacao
