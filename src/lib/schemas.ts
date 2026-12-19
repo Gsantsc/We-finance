@@ -22,7 +22,7 @@ const id = z.string().min(1, "obrigatorio");
 const nome = z.string().trim().min(1, "obrigatorio").max(120, "muito longo");
 const cor = z.string().regex(/^#[0-9a-fA-F]{6}$/, "use o formato #rrggbb");
 const valor = z
-  .number({ invalid_type_error: "precisa ser um número" })
+  .number({ error: "precisa ser um número" })
   .finite("precisa ser um número");
 const valorNaoNegativo = valor.refine((v) => v >= 0, "não pode ser negativo");
 const data = z
