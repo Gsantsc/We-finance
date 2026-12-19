@@ -615,3 +615,5 @@ o `vercel.json` versionado fixa framework e comandos de build.
   seed reaplica sem duplicar — o mesmo gate roda no CI a cada PR,
   junto da auditoria de dependências (falha só em severidade
   alta/crítica) e do gate de segredos.
+
+<!-- gates de CI rodam em todo PR para main (test, audit, secret-scan, migrations). -->
