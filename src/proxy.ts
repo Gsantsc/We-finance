@@ -1,6 +1,14 @@
 import { withAuth } from "next-auth/middleware";
+import type { NextRequest, NextResponse } from "next/server";
 
-export default withAuth();
+// withAuth() so e chamado por requisicao: chamar no topo do modulo faz o
+// next-auth executar o handler na importacao (rejeicao nao tratada no CI).
+export default function proxy(req: NextRequest) {
+  const auth = withAuth() as unknown as (
+    r: NextRequest
+  ) => Promise<NextResponse>;
+  return auth(req);
+}
 
 export const config = {
   matcher: [
