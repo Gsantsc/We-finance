@@ -424,3 +424,21 @@ export const transferUpdateSchema = z.object({
 export const pixKeySchema = z.object({
   pixKey: z.string().trim().max(140).nullish(),
 });
+
+// Reparo assistido (2.2.0 Fatia 2): aplicar/recusar/desfazer item a item.
+export const reparoAplicarSchema = z.object({
+  tipo: z.enum(["transferencia", "pagamento_fatura", "duplicado"]),
+  chave: z.string().trim().min(1).max(300),
+  saidaId: id,
+  entradaId: id.nullish(),
+  cartaoId: id.nullish(),
+  mesFatura: z.string().regex(/^\d{4}-\d{2}$/, "mes da fatura invalido").nullish(),
+});
+
+export const reparoRecusarSchema = z.object({
+  chave: z.string().trim().min(1).max(300),
+});
+
+export const reparoDesfazerSchema = z.object({
+  conversaoId: id,
+});

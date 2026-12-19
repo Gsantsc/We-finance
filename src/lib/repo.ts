@@ -40,6 +40,14 @@ import {
   vencimentoNoMes,
 } from "./contasAPagar";
 import { ApiError } from "./errors";
+import { currency } from "./formato";
+import {
+  detectarCandidatosReparo,
+  simularReparo,
+  type CandidatoReparo,
+  type FaturaReparo,
+  type LancamentoReparo,
+} from "./reparo";
 import {
   dividirValorCents,
   partesPorParcela,
@@ -201,7 +209,7 @@ export async function setUserPassword(userId: string, passwordHash: string): Pro
 // Escopo e' a CASA, nao a pessoa: as duas compartilham o mesmo ledger e separar
 // "meus" lancamentos dos "dela" nao faria sentido num app feito para casal.
 export async function exportarDadosDaCasa(householdId: string): Promise<Row> {
-  const [casa, membros, entidades, contas, transacoes, metas, aportes, contasAPagar, orcamentos, regras, lotes, divisoes, programadas, pagamentosFatura] =
+  const [casa, membros, entidades, contas, transacoes, metas, aportes, contasAPagar, orcamentos, regras, lotes, divisoes, programadas, pagamentosFatura, reparos, reparosRecusados] =
     await Promise.all([
       sql`SELECT id, name, created_at, pix_key FROM households WHERE id = ${householdId}`,
       sql`SELECT u.id, u.name, u.email, u.created_at, hm.role, hm.joined_at
@@ -221,6 +229,8 @@ export async function exportarDadosDaCasa(householdId: string): Promise<Row> {
       sql`SELECT * FROM transaction_splits WHERE household_id = ${householdId} ORDER BY month, person_name`,
       sql`SELECT * FROM scheduled_transfers WHERE household_id = ${householdId} ORDER BY scheduled_date`,
       sql`SELECT * FROM card_payments WHERE household_id = ${householdId} ORDER BY date`,
+      sql`SELECT * FROM reparo_conversoes WHERE household_id = ${householdId} ORDER BY created_at`,
+      sql`SELECT * FROM reparo_recusados WHERE household_id = ${householdId} ORDER BY created_at`,
     ]);
 
   return {
@@ -241,6 +251,8 @@ export async function exportarDadosDaCasa(householdId: string): Promise<Row> {
     divisoesDeGastos: divisoes,
     transferenciasProgramadas: programadas,
     pagamentosDeFatura: pagamentosFatura,
+    reparosDeImportacao: reparos,
+    reparosRecusados,
   };
 }
 
@@ -4554,4 +4566,444 @@ export async function marcarSetup(
   const coluna = acao === "concluir" ? "setup_completed_at" : "setup_dismissed_at";
   await sql`UPDATE households SET ${sql(coluna)} = ${nowIso()} WHERE id = ${householdId}`;
   return estadoSetup(householdId);
+}
+
+// ---------- Reparo assistido de pares importados (2.2.0 Fatia 2) ----------
+//
+// Importacoes antigas gravaram transferencias internas como
+// receita+despesa e pagamentos de fatura como despesa nova. O reparo
+// detecta os candidatos (regras puras em reparo.ts) e a pessoa confirma
+// item a item; a conversao reclassifica pelos caminhos nativos,
+// preservando ids, datas, descricoes e saldos, com snapshot para o
+// Desfazer. Recusado nao volta a ser sugerido (reparo_recusados).
+
+type DadosReparo = {
+  contas: Row[];
+  lancamentos: LancamentoReparo[];
+  linhas: Map<string, Row>;
+  faturas: FaturaReparo[];
+  recusados: Set<string>;
+};
+
+async function carregarDadosReparo(
+  householdId: string,
+  executor: typeof sql | postgres.TransactionSql = sql
+): Promise<DadosReparo> {
+  const contas = await executor`
+    SELECT * FROM accounts WHERE household_id = ${householdId} ORDER BY created_at ASC
+  `;
+  const rows = await executor`
+    SELECT t.*,
+      EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) AS tem_split,
+      EXISTS (SELECT 1 FROM transactions e WHERE e.estorno_of_id = t.id) AS tem_estorno_filho,
+      a.type AS conta_tipo
+    FROM transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE a.household_id = ${householdId}
+    ORDER BY t.date ASC, t.id ASC
+    LIMIT 20000
+  `;
+  const recusadosRows = await executor`
+    SELECT chave FROM reparo_recusados WHERE household_id = ${householdId}
+  `;
+  const faturas: FaturaReparo[] = [];
+  for (const conta of contas) {
+    if (conta.type !== "CARTAO") continue;
+    const dados = await faturasDaConta(conta, executor);
+    if (!dados) continue;
+    for (const f of dados.faturas) {
+      faturas.push({
+        accountId: conta.id,
+        mesFatura: f.mesFatura,
+        fechamento: f.fechamento,
+        vencimento: f.vencimento,
+        totalCents: f.totalCents,
+        pagoCents: f.pagoCents,
+        restanteCents: f.restanteCents,
+      });
+    }
+  }
+  return {
+    contas,
+    lancamentos: rows.map((r) => ({
+      id: r.id,
+      accountId: r.account_id,
+      type: r.type,
+      amountCents: Number(r.amount_cents),
+      date: String(r.date).slice(0, 10),
+      description: r.description,
+      paidAt: r.paid_at ?? null,
+      installmentGroupId: r.installment_group_id ?? null,
+      estornoOfId: r.estorno_of_id ?? null,
+      transferGroupId: r.transfer_group_id ?? null,
+      temSplit: Boolean(r.tem_split),
+      temEstornoFilho: Boolean(r.tem_estorno_filho),
+    })),
+    linhas: new Map(rows.map((r) => [r.id as string, r])),
+    faturas,
+    recusados: new Set(recusadosRows.map((r) => r.chave as string)),
+  };
+}
+
+function shapeLancamentoReparo(linha: Row, nomes: Map<string, string>): Row {
+  return {
+    id: linha.id,
+    descricao: linha.description,
+    data: String(linha.date).slice(0, 10),
+    valor: toReais(linha.amount_cents),
+    contaId: linha.account_id,
+    contaNome: nomes.get(linha.account_id) ?? null,
+    fonte: linha.source,
+  };
+}
+
+function shapeCandidatoReparo(c: CandidatoReparo, dados: DadosReparo): Row {
+  const nomes = new Map(dados.contas.map((c2) => [c2.id as string, c2.name as string]));
+  const saida = dados.linhas.get(c.saidaId)!;
+  const entrada = c.entradaId ? dados.linhas.get(c.entradaId) : null;
+  return {
+    chave: c.chave,
+    tipo: c.tipo,
+    valor: toReais(c.valorCents),
+    valorCents: c.valorCents,
+    diasDiferenca: c.diasDiferenca,
+    motivo: c.motivo,
+    saida: shapeLancamentoReparo(saida, nomes),
+    entrada: entrada ? shapeLancamentoReparo(entrada, nomes) : null,
+    fatura: c.fatura
+      ? {
+          cartaoId: c.fatura.cartaoId,
+          cartaoNome: nomes.get(c.fatura.cartaoId) ?? null,
+          mesFatura: c.fatura.mesFatura,
+          fechamento: c.fatura.fechamento,
+          vencimento: c.fatura.vencimento,
+          total: toReais(c.fatura.totalCents),
+          restante: toReais(c.fatura.restanteCents),
+          confianca: c.fatura.confianca,
+        }
+      : null,
+  };
+}
+
+export async function detectarReparo(householdId: string): Promise<Row> {
+  const dados = await carregarDadosReparo(householdId);
+  const { candidatos, revisaoManual } = detectarCandidatosReparo(
+    dados.lancamentos,
+    dados.contas.map((c) => ({ id: c.id, name: c.name, type: c.type })),
+    dados.faturas,
+    dados.recusados
+  );
+  const nomes = new Map(dados.contas.map((c) => [c.id as string, c.name as string]));
+  const resumo = simularReparo(
+    dados.lancamentos,
+    candidatos,
+    new Set(candidatos.map((c) => c.chave))
+  );
+  return {
+    candidatos: candidatos.map((c) => shapeCandidatoReparo(c, dados)),
+    revisaoManual: revisaoManual.map((r) => ({
+      ...shapeLancamentoReparo(dados.linhas.get(r.lancamentoId)!, nomes),
+      motivo: r.motivo,
+    })),
+    // Antes/depois por mes se TODOS os candidatos forem confirmados;
+    // a tela recalcula ao marcar/desmarcar (mesma regra pura).
+    resumoMeses: resumo.map((r) => ({
+      mes: r.mes,
+      entrouAntes: toReais(r.entrouAntesCents),
+      saiuAntes: toReais(r.saiuAntesCents),
+      entrouDepois: toReais(r.entrouDepoisCents),
+      saiuDepois: toReais(r.saiuDepoisCents),
+    })),
+    recusados: dados.recusados.size,
+  };
+}
+
+export async function listarConversoesReparo(householdId: string): Promise<Row[]> {
+  const rows = await sql`
+    SELECT id, tipo, chave, snapshot, created_at, undone_at
+    FROM reparo_conversoes WHERE household_id = ${householdId}
+    ORDER BY created_at DESC
+  `;
+  return rows.map((r) => ({
+    id: r.id,
+    tipo: r.tipo,
+    chave: r.chave,
+    descricao: (r.snapshot as Row)?.descricao ?? null,
+    valor: (r.snapshot as Row)?.valorCents != null ? toReais((r.snapshot as Row).valorCents) : null,
+    criadoEm: r.created_at,
+    desfeitoEm: r.undone_at,
+  }));
+}
+
+export async function recusarCandidatoReparo(
+  householdId: string,
+  chave: string,
+  createdById?: string | null
+): Promise<Row> {
+  await sql`
+    INSERT INTO reparo_recusados (id, household_id, chave, created_by_id, created_at)
+    VALUES (${newId()}, ${householdId}, ${chave}, ${createdById ?? null}, ${nowIso()})
+    ON CONFLICT (household_id, chave) DO NOTHING
+  `;
+  return { ok: true, chave };
+}
+
+// Quanto a perna ja contribuiu para o saldo da conta: despesa paga
+// debitou, receita paga creditou, pendente nao moveu (lancamentoMoveuSaldo).
+function contribuicaoAtual(linha: Row): number {
+  const moveu = lancamentoMoveuSaldo({
+    type: linha.type,
+    paidAt: linha.paid_at ?? null,
+    installmentGroupId: linha.installment_group_id ?? null,
+    contaTipo: linha.conta_tipo,
+  });
+  return moveu ? sinalDoLancamento(linha.type, Number(linha.amount_cents)) : 0;
+}
+
+async function linhaDaCasa(
+  tx: postgres.TransactionSql,
+  householdId: string,
+  id: string
+): Promise<Row> {
+  const [linha] = await tx`
+    SELECT t.*, a.type AS conta_tipo,
+      EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) AS tem_split,
+      EXISTS (SELECT 1 FROM transactions e WHERE e.estorno_of_id = t.id) AS tem_estorno_filho
+    FROM transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE t.id = ${id} AND a.household_id = ${householdId}
+  `;
+  if (!linha) throw new ApiError("Lançamento não encontrado", 404);
+  return linha;
+}
+
+function assertElegivelReparo(linha: Row): void {
+  if (linha.type !== "expense" && linha.type !== "income") {
+    throw new ApiError("Este lançamento não pode ser reparado.", 400, "VALIDACAO");
+  }
+  if (linha.transfer_group_id) {
+    throw new ApiError("Este lançamento já é uma transferência.", 400, "VALIDACAO");
+  }
+  if (linha.estorno_of_id || linha.tem_estorno_filho) {
+    throw new ApiError("Lançamento com estorno precisa de revisão manual.", 400, "VALIDACAO");
+  }
+  if (linha.tem_split) {
+    throw new ApiError("Lançamento dividido precisa de revisão manual.", 400, "VALIDACAO");
+  }
+  if (linha.installment_group_id) {
+    throw new ApiError("Parcela de compra não entra no reparo automático.", 400, "VALIDACAO");
+  }
+}
+
+function snapshotPerna(linha: Row): Row {
+  return {
+    id: linha.id,
+    type: linha.type,
+    categoryId: linha.category_id ?? null,
+    transferGroupId: linha.transfer_group_id ?? null,
+    transferDirection: linha.transfer_direction ?? null,
+  };
+}
+
+export async function aplicarReparo(
+  householdId: string,
+  item: {
+    tipo: "transferencia" | "pagamento_fatura" | "duplicado";
+    chave: string;
+    saidaId: string;
+    entradaId?: string | null;
+    cartaoId?: string | null;
+    mesFatura?: string | null;
+  },
+  createdById?: string | null
+): Promise<Row> {
+  const [recusado] = await sql`
+    SELECT id FROM reparo_recusados WHERE household_id = ${householdId} AND chave = ${item.chave}
+  `;
+  if (recusado) throw new ApiError("Este candidato foi recusado antes.", 400, "VALIDACAO");
+
+  const conversaoId = newId();
+  const resultado = await inTransaction(async (tx) => {
+    const saida = await linhaDaCasa(tx, householdId, item.saidaId);
+    assertElegivelReparo(saida);
+    if (saida.type !== "expense") {
+      throw new ApiError("A saída do reparo precisa ser uma despesa.", 400, "VALIDACAO");
+    }
+    const cents = Number(saida.amount_cents);
+    const deltas: { accountId: string; deltaCents: number }[] = [];
+    const aplicarDelta = async (accountId: string, deltaCents: number) => {
+      if (!deltaCents) return;
+      await applyBalanceDelta(tx, accountId, deltaCents);
+      deltas.push({ accountId, deltaCents });
+    };
+
+    if (item.tipo === "transferencia") {
+      if (!item.entradaId) throw new ApiError("Informe a receita do par.", 400, "VALIDACAO");
+      const entrada = await linhaDaCasa(tx, householdId, item.entradaId);
+      assertElegivelReparo(entrada);
+      if (entrada.type !== "income" || Number(entrada.amount_cents) !== cents || entrada.account_id === saida.account_id) {
+        throw new ApiError("Este par não fecha mais como transferência.", 400, "VALIDACAO");
+      }
+      const groupId = newId();
+      const snapshot = {
+        descricao: `Transferência de ${currency.format(toReais(cents))} entre contas`,
+        valorCents: cents,
+        saida: snapshotPerna(saida),
+        entrada: snapshotPerna(entrada),
+        deltas,
+        groupId,
+      };
+      await tx`UPDATE transactions SET type = 'transfer', transfer_group_id = ${groupId},
+                 transfer_direction = 'saida', category_id = NULL WHERE id = ${saida.id}`;
+      await tx`UPDATE transactions SET type = 'transfer', transfer_group_id = ${groupId},
+                 transfer_direction = 'entrada', category_id = NULL WHERE id = ${entrada.id}`;
+      // Perna de transferencia sempre move saldo; ajusta so o que a
+      // perna ainda nao tinha movido (pendente vira movimento agora).
+      await aplicarDelta(saida.account_id, -cents - contribuicaoAtual(saida));
+      await aplicarDelta(entrada.account_id, cents - contribuicaoAtual(entrada));
+      snapshot.deltas = deltas;
+      await tx`INSERT INTO reparo_conversoes
+        (id, household_id, tipo, chave, transfer_group_id, card_payment_id, snapshot, created_by_id, created_at)
+        VALUES (${conversaoId}, ${householdId}, 'transferencia', ${item.chave}, ${groupId}, NULL,
+                ${tx.json(snapshot as any)}, ${createdById ?? null}, ${nowIso()})`;
+      return { conversaoId, transferGroupId: groupId };
+    }
+
+    if (item.tipo === "pagamento_fatura") {
+      if (!item.cartaoId || !item.mesFatura) {
+        throw new ApiError("Informe o cartão e o mês da fatura.", 400, "VALIDACAO");
+      }
+      if (saida.conta_tipo === "CARTAO") {
+        throw new ApiError("O pagamento precisa sair de uma conta que não é cartão.", 400, "VALIDACAO");
+      }
+      const [contaCartao] = await tx`
+        SELECT * FROM accounts WHERE id = ${item.cartaoId} AND household_id = ${householdId}
+      `;
+      if (!contaCartao) throw new ApiError("Conta não encontrada", 404);
+      if (contaCartao.type !== "CARTAO") throw new ApiError("Esta conta não é um cartão de crédito.", 400, "VALIDACAO");
+      const dados = await faturasDaConta(contaCartao, tx);
+      const fatura = dados?.faturas.find((f) => f.mesFatura === item.mesFatura);
+      if (!fatura) throw new ApiError("Fatura não encontrada para este mês.", 404);
+      if (cents > fatura.restanteCents) {
+        throw new ApiError("O pagamento passa do que falta pagar nesta fatura.", 400, "VALIDACAO");
+      }
+      const data = String(saida.date).slice(0, 10);
+      const groupId = newId();
+      const pernaEntradaId = newId();
+      const pagamentoId = newId();
+      const [contaPagadora] = await tx`SELECT name FROM accounts WHERE id = ${saida.account_id}`;
+      const snapshot = {
+        descricao: `Pagamento da fatura ${item.mesFatura} do ${contaCartao.name}`,
+        valorCents: cents,
+        despesa: snapshotPerna(saida),
+        pernaEntradaId,
+        cardPaymentId: pagamentoId,
+        deltas,
+        groupId,
+      };
+      await tx`UPDATE transactions SET type = 'transfer', transfer_group_id = ${groupId},
+                 transfer_direction = 'saida', category_id = NULL WHERE id = ${saida.id}`;
+      await tx`INSERT INTO transactions
+        (id, account_id, description, type, amount_cents, date, source, transfer_group_id, transfer_direction, is_manual, created_by_id, created_at)
+        VALUES (${pernaEntradaId}, ${item.cartaoId},
+                ${`Pagamento da fatura ${contaCartao.name} de ${contaPagadora?.name ?? "conta"}`},
+                'transfer', ${cents}, ${data}, 'transfer', ${groupId}, 'entrada', ${true},
+                ${createdById ?? null}, ${nowIso()})`;
+      await tx`INSERT INTO card_payments
+        (id, household_id, account_id, from_account_id, transfer_group_id, fatura_month, amount_cents, date, created_by_id, created_at)
+        VALUES (${pagamentoId}, ${householdId}, ${item.cartaoId}, ${saida.account_id}, ${groupId},
+                ${item.mesFatura}, ${cents}, ${data}, ${createdById ?? null}, ${nowIso()})`;
+      await aplicarDelta(saida.account_id, -cents - contribuicaoAtual(saida));
+      await aplicarDelta(item.cartaoId, cents);
+      snapshot.deltas = deltas;
+      await tx`INSERT INTO reparo_conversoes
+        (id, household_id, tipo, chave, transfer_group_id, card_payment_id, snapshot, created_by_id, created_at)
+        VALUES (${conversaoId}, ${householdId}, 'pagamento_fatura', ${item.chave}, ${groupId}, ${pagamentoId},
+                ${tx.json(snapshot as any)}, ${createdById ?? null}, ${nowIso()})`;
+      return { conversaoId, transferGroupId: groupId, cardPaymentId: pagamentoId };
+    }
+
+    // duplicado: a fatura ja consta paga; exclui a despesa importada
+    // devolvendo o saldo, com a linha inteira no snapshot para desfazer.
+    if (!item.cartaoId || !item.mesFatura) {
+      throw new ApiError("Informe o cartão e o mês da fatura.", 400, "VALIDACAO");
+    }
+    const [contaCartao] = await tx`
+      SELECT * FROM accounts WHERE id = ${item.cartaoId} AND household_id = ${householdId}
+    `;
+    if (!contaCartao) throw new ApiError("Conta não encontrada", 404);
+    const dados = await faturasDaConta(contaCartao, tx);
+    const fatura = dados?.faturas.find((f) => f.mesFatura === item.mesFatura);
+    if (!fatura || fatura.restanteCents !== 0 || fatura.pagoCents <= 0 || fatura.totalCents !== cents) {
+      throw new ApiError("Esta fatura não está mais no estado de duplicado.", 400, "VALIDACAO");
+    }
+    const { tem_split: _ts, tem_estorno_filho: _te, conta_tipo: _ct, ...linhaInteira } = saida;
+    const snapshot = {
+      descricao: `Duplicado de pagamento da fatura ${item.mesFatura} do ${contaCartao.name}`,
+      valorCents: cents,
+      despesa: { ...linhaInteira, amount_cents: cents },
+      deltas,
+    };
+    await aplicarDelta(saida.account_id, -contribuicaoAtual(saida));
+    await tx`DELETE FROM transactions WHERE id = ${saida.id}`;
+    snapshot.deltas = deltas;
+    await tx`INSERT INTO reparo_conversoes
+      (id, household_id, tipo, chave, transfer_group_id, card_payment_id, snapshot, created_by_id, created_at)
+      VALUES (${conversaoId}, ${householdId}, 'duplicado_excluido', ${item.chave}, NULL, NULL,
+              ${tx.json(snapshot as any)}, ${createdById ?? null}, ${nowIso()})`;
+    return { conversaoId };
+  });
+
+  return { ok: true, ...resultado };
+}
+
+export async function desfazerReparo(householdId: string, conversaoId: string): Promise<Row> {
+  const [conversao] = await sql`
+    SELECT * FROM reparo_conversoes WHERE id = ${conversaoId} AND household_id = ${householdId}
+  `;
+  if (!conversao) throw new ApiError("Conversão não encontrada", 404);
+  if (conversao.undone_at) throw new ApiError("Esta conversão já foi desfeita.", 400, "VALIDACAO");
+  const snapshot = conversao.snapshot as Row;
+
+  await inTransaction(async (tx) => {
+    const reverterDeltas = async () => {
+      for (const d of (snapshot.deltas ?? []) as { accountId: string; deltaCents: number }[]) {
+        await applyBalanceDelta(tx, d.accountId, -d.deltaCents);
+      }
+    };
+    const restaurarPerna = async (perna: Row) => {
+      await tx`UPDATE transactions SET type = ${perna.type}, category_id = ${perna.categoryId ?? null},
+                 transfer_group_id = ${perna.transferGroupId ?? null},
+                 transfer_direction = ${perna.transferDirection ?? null}
+               WHERE id = ${perna.id}`;
+    };
+
+    if (conversao.tipo === "transferencia") {
+      await restaurarPerna(snapshot.saida);
+      await restaurarPerna(snapshot.entrada);
+      await reverterDeltas();
+    } else if (conversao.tipo === "pagamento_fatura") {
+      await tx`DELETE FROM card_payments WHERE id = ${snapshot.cardPaymentId}`;
+      await tx`DELETE FROM transactions WHERE id = ${snapshot.pernaEntradaId}`;
+      await restaurarPerna(snapshot.despesa);
+      await reverterDeltas();
+    } else {
+      // duplicado_excluido: reinsere a linha exatamente como era.
+      const d = snapshot.despesa as Row;
+      await tx`INSERT INTO transactions
+        (id, account_id, category_id, description, type, amount_cents, date, source, is_manual, notes,
+         created_by_id, pluggy_transaction_id, installment_group_id, installment_number, installment_total,
+         import_batch_id, fingerprint, created_at, bill_id, due_date, paid_at, transfer_group_id,
+         transfer_direction, estorno_of_id)
+        VALUES (${d.id}, ${d.account_id}, ${d.category_id ?? null}, ${d.description}, ${d.type},
+                ${Number(d.amount_cents)}, ${d.date}, ${d.source}, ${d.is_manual}, ${d.notes ?? null},
+                ${d.created_by_id ?? null}, ${d.pluggy_transaction_id ?? null}, ${d.installment_group_id ?? null},
+                ${d.installment_number ?? null}, ${d.installment_total ?? null}, ${d.import_batch_id ?? null},
+                ${d.fingerprint ?? null}, ${d.created_at}, ${d.bill_id ?? null}, ${d.due_date ?? null},
+                ${d.paid_at ?? null}, ${d.transfer_group_id ?? null}, ${d.transfer_direction ?? null},
+                ${d.estorno_of_id ?? null})`;
+      await reverterDeltas();
+    }
+    await tx`UPDATE reparo_conversoes SET undone_at = ${nowIso()} WHERE id = ${conversaoId}`;
+  });
+
+  return { ok: true, conversaoId };
 }

@@ -549,6 +549,19 @@ E as regras de sempre:
   Migrations `0024`–`0026`. Detalhes em
   [`docs/seguranca-fatia2.md`](docs/seguranca-fatia2.md) e
   [`docs/backup-restauracao.md`](docs/backup-restauracao.md).
+- **2.2.0 — Ajustes decididos:** **Fatia 1 (importação):** modelo
+  baixável CSV/XLSX (data DD/MM/YYYY, valor com sinal, tipos
+  Transferência e Pagamento de fatura), arquivo multi-conta, prévia
+  com sinal/tipo por linha e detecção de pares que sugere converter —
+  transferência interna não soma no resultado e pagamento de fatura
+  não vira despesa nova. Migration `0028`. **Fatia 2 (reparo
+  assistido):** tela "Reparar importações" (`/reparar`) que detecta os
+  pares que já entraram errados (transferência como receita+despesa,
+  pagamento de fatura como despesa, duplicado de pagamento já
+  registrado), mostra o antes/depois de cada mês e converte item a
+  item com confirmação — saldos preservados, snapshot com Desfazer,
+  recusado não volta a ser sugerido, dividido/estorno vai para
+  revisão manual. Migration `0029`.
 
 **Pronto agora (Fase 1):**
 - Login individual para você e sua esposa.
