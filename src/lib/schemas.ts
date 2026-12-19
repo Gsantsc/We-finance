@@ -190,6 +190,28 @@ export const transactionCreateSchema = z.object({
   creditor: z.string().trim().max(120).nullish(),
 });
 
+// ---------- Categorias (2.1.0: padrao global + por casa) ----------
+
+// Em qual fatia da entrada a categoria conta no painel. E a coluna
+// painel_fatia (nao o nome) que decide o numero: renomear a categoria
+// nao move dinheiro de fatia em silencio.
+export const painelFatiaSchema = z.enum(["SALARIO", "VA", "VR", "INVESTIMENTO"]);
+
+export const categoryCreateSchema = z.object({
+  name: nome,
+  icon: z.string().trim().min(1).max(8).optional(),
+  isIncome: z.boolean().optional(),
+  painelFatia: painelFatiaSchema.nullish(),
+});
+
+export const categoryUpdateSchema = z.object({
+  id,
+  name: nome.optional(),
+  icon: z.string().trim().min(1).max(8).optional(),
+  isIncome: z.boolean().optional(),
+  painelFatia: painelFatiaSchema.nullish(),
+});
+
 // ---------- Regras de categorizacao ----------
 
 export const ruleUpdateSchema = z.object({

@@ -29,21 +29,23 @@
 -- (scripts/seed-staging.ts) pelo bcrypt da senha de staging definida
 -- em SEED_STAGING_PASSWORD. Nenhuma senha real mora neste arquivo.
 
--- 1) Categorias (globais; reaproveita as que ja existirem por nome) ----------
-insert into public.categories (id, name, icon, is_income) values
-  ('seed-cat-moradia',       'Moradia',       '🏠', false),
-  ('seed-cat-alimentacao',   'Alimentação',   '🍽️', false),
-  ('seed-cat-mercado',       'Mercado',       '🛒', false),
-  ('seed-cat-transporte',    'Transporte',    '🚗', false),
-  ('seed-cat-contas',        'Contas',        '🧾', false),
-  ('seed-cat-saude',         'Saúde',         '🩺', false),
-  ('seed-cat-lazer',         'Lazer',         '🎉', false),
-  ('seed-cat-compras',       'Compras',       '🛍️', false),
-  ('seed-cat-salario',       'Salário',       '💰', true),
-  ('seed-cat-receita-pj',    'Receita PJ',    '📈', true),
-  ('seed-cat-investimentos', 'Investimentos', '📊', false),
-  ('seed-cat-outros',        'Outros',        '💸', false)
-on conflict (name) do nothing;
+-- 1) Categorias padrao (household_id NULL; reaproveita as que ja
+-- existirem). painel_fatia acompanha a 0025: e a coluna que decide a
+-- fatia do painel, nao o nome.
+insert into public.categories (id, name, icon, is_income, household_id, painel_fatia) values
+  ('seed-cat-moradia',       'Moradia',       '🏠', false, null, null),
+  ('seed-cat-alimentacao',   'Alimentação',   '🍽️', false, null, null),
+  ('seed-cat-mercado',       'Mercado',       '🛒', false, null, null),
+  ('seed-cat-transporte',    'Transporte',    '🚗', false, null, null),
+  ('seed-cat-contas',        'Contas',        '🧾', false, null, null),
+  ('seed-cat-saude',         'Saúde',         '🩺', false, null, null),
+  ('seed-cat-lazer',         'Lazer',         '🎉', false, null, null),
+  ('seed-cat-compras',       'Compras',       '🛍️', false, null, null),
+  ('seed-cat-salario',       'Salário',       '💰', true,  null, 'SALARIO'),
+  ('seed-cat-receita-pj',    'Receita PJ',    '📈', true,  null, null),
+  ('seed-cat-investimentos', 'Investimentos', '📊', false, null, 'INVESTIMENTO'),
+  ('seed-cat-outros',        'Outros',        '💸', false, null, null)
+on conflict do nothing;
 
 -- 2) Usuarios ficticios (e-mail ja verificado, so para staging) -------------
 insert into public.users (id, name, email, password_hash, created_at, email_verified_at, must_change_password) values
@@ -53,10 +55,10 @@ insert into public.users (id, name, email, password_hash, created_at, email_veri
 on conflict (id) do update set password_hash = excluded.password_hash;
 
 -- 3) Casas -------------------------------------------------------------------
-insert into public.households (id, name, invite_code, created_at, pix_key, setup_completed_at) values
-  ('seed-house-a', 'Casa da Ana e do Bruno (staging)', 'SEED-CASA-A', '2026-12-01T12:00:00.000Z', 'ana@staging.exemplo.com', '2026-12-01T12:00:00.000Z'),
-  ('seed-house-b', 'Casa do Caio (staging)',           'SEED-CASA-B', '2026-12-01T12:00:00.000Z', null,                       '2026-12-01T12:00:00.000Z')
-on conflict (id) do nothing;
+insert into public.households (id, name, invite_code, invite_expires_at, created_at, pix_key, setup_completed_at) values
+  ('seed-house-a', 'Casa da Ana e do Bruno (staging)', 'SEED-CASA-A', '2027-12-01T12:00:00.000Z', '2026-12-01T12:00:00.000Z', 'ana@staging.exemplo.com', '2026-12-01T12:00:00.000Z'),
+  ('seed-house-b', 'Casa do Caio (staging)',           'SEED-CASA-B', '2027-12-01T12:00:00.000Z', '2026-12-01T12:00:00.000Z', null,                       '2026-12-01T12:00:00.000Z')
+on conflict (id) do update set invite_expires_at = excluded.invite_expires_at;
 
 insert into public.household_members (household_id, user_id, joined_at, role) values
   ('seed-house-a', 'seed-user-ana',   '2026-12-01T12:00:00.000Z', 'owner'),

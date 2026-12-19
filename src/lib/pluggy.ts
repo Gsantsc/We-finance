@@ -21,8 +21,11 @@ async function getApiKey(): Promise<string> {
   const clientSecret = process.env.PLUGGY_CLIENT_SECRET;
 
   if (!clientId || !clientSecret) {
-    throw new Error(
-      "PLUGGY_CLIENT_ID / PLUGGY_CLIENT_SECRET não configurados no .env. Veja o README."
+    // Erro claro (400), nao 500: sem credenciais a sincronizacao
+    // simplesmente nao esta configurada neste ambiente.
+    throw new ApiError(
+      "A conexão com o banco (Pluggy) não está configurada neste ambiente.",
+      400
     );
   }
 

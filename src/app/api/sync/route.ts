@@ -1,19 +1,15 @@
 import { NextResponse } from "next/server";
 import { requireHousehold } from "@/lib/api";
 import { ApiError, corpoDeErro } from "@/lib/errors";
-import {
-  listItems,
-  listAccounts,
-  listTransactions,
-  mapAccountType,
-  normalizeBalance,
-} from "@/lib/pluggy";
-import { upsertPluggyAccount, upsertCategoryByName, upsertPluggyTransaction } from "@/lib/repo";
+import { sincronizarPluggy } from "@/lib/pluggySync";
 
 // As credenciais da Pluggy sao GLOBAIS do deploy (um unico client id/secret),
 // entao listItems() enxerga os bancos de todo mundo. Sem esta trava, qualquer
 // usuario autenticado importaria contas e extratos das outras casas para a
 // dele. So os emails em PLUGGY_SYNC_EMAILS podem sincronizar; vazio = ninguem.
+//
+// A orquestracao (com as travas de casa) vive em lib/pluggySync.ts e e
+// testada com respostas gravadas, sem rede.
 function podeSincronizar(email: string | null | undefined): boolean {
   if (!email) return false;
   return (process.env.PLUGGY_SYNC_EMAILS ?? "")
@@ -30,45 +26,8 @@ export async function POST() {
       throw new ApiError("Sincronização não habilitada para este usuário.", 403);
     }
 
-    const items = await listItems();
-    let accountsSynced = 0;
-    let transactionsSynced = 0;
-
-    for (const item of items) {
-      const pluggyAccounts = await listAccounts(item.id);
-
-      for (const pa of pluggyAccounts) {
-        const account = await upsertPluggyAccount(householdId, {
-          name: pa.name,
-          type: mapAccountType(pa.type, pa.subtype),
-          balance: normalizeBalance(pa.type, pa.balance),
-          currency: pa.currencyCode || "BRL",
-          institution: item.connector?.name || null,
-          pluggyItemId: item.id,
-          pluggyAccountId: pa.id,
-        });
-        accountsSynced += 1;
-
-        const transactions = await listTransactions(pa.id);
-        for (const t of transactions) {
-          let categoryId: string | null = null;
-          if (t.category) {
-            categoryId = (await upsertCategoryByName(t.category)).id;
-          }
-          await upsertPluggyTransaction({
-            accountId: account.id,
-            description: t.description,
-            amount: t.amount,
-            date: t.date,
-            categoryId,
-            pluggyTransactionId: t.id,
-          });
-          transactionsSynced += 1;
-        }
-      }
-    }
-
-    return NextResponse.json({ ok: true, accountsSynced, transactionsSynced });
+    const resultado = await sincronizarPluggy(householdId);
+    return NextResponse.json({ ok: true, ...resultado });
   } catch (err) {
     // Mesmo shape { code, message } das demais rotas. Num 500 a mensagem crua
     // fica so no log - ela pode ecoar a resposta bruta da Pluggy.

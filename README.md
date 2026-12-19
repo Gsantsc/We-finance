@@ -431,32 +431,53 @@ E, opcionalmente, para o servidor subir sozinho junto com o Windows:
 
 ## 9. Backup dos dados
 
-Tudo fica em **um único arquivo**. Por padrão ele fica **fora do OneDrive** (para
-a sincronização na nuvem não corromper o banco enquanto o app escreve nele):
+Os dados vivem no **Postgres do Supabase** (produção e staging — ver
+"Ambientes" no fim deste README), não mais num arquivo local. O backup
+de produção é o do próprio Supabase (painel do projeto → Database →
+Backups), complementado por `pg_dump` antes de qualquer migration
+arriscada.
 
-- **Windows:** `%LOCALAPPDATA%\nossas-financas\app.db`
-  (normalmente `C:\Users\SEU-USUARIO\AppData\Local\nossas-financas\app.db`)
-- **Outros / Docker:** `./data/app.db`
+O procedimento completo — backup, restauração, conferência dos
+números ao centavo e rollback das migrations — está em
+[`docs/backup-restauracao.md`](docs/backup-restauracao.md). O ciclo
+backup → dano → restauração é provado em banco descartável, sem tocar
+o banco real:
 
-> Se você já tinha um banco na antiga pasta `data/`, o app **move sozinho** para o
-> novo local na primeira vez que roda — sem perder nada.
-
-Para fazer backup, copie esse arquivo (com o app parado, de preferência). No
-Windows (PowerShell):
-
-```powershell
-Copy-Item "$env:LOCALAPPDATA\nossas-financas\app.db" "$HOME\Desktop\backup-financas-$(Get-Date -Format yyyyMMdd).db"
+```bash
+npm run testar:backup
 ```
-
-Guarde a cópia num lugar seguro (pen drive, HD externo). Restaurar = colocar o
-arquivo de volta no mesmo caminho.
-
-> Quer manter o banco noutro lugar? Defina `DATABASE_PATH` no `.env` com o caminho
-> que preferir.
 
 ---
 
 ## 10. Segurança
+
+O desenho de segurança da Versão 2.1.0 (Fatia 2) está detalhado em
+[`docs/seguranca-fatia2.md`](docs/seguranca-fatia2.md). Resumo:
+
+- **Sessões revogáveis:** trocar/resetar a senha ou remover um membro
+  da casa derruba as sessões antigas na hora (o token de 7 dias não é
+  mais irrevogável). Trocar a senha pede entrar de novo com a nova.
+- **Convite com validade:** o link de convite da casa vale **7 dias**;
+  regenerar invalida o anterior na hora. A tela Minha casa mostra a
+  data de validade.
+- **Rate limit global:** tentativas de login/cadastro/reenvio são
+  limitadas no Postgres (valem para todas as instâncias): 5 falhas de
+  login por e-mail a cada 15 min, 20 por IP, e tetos próprios nos
+  demais caminhos. Login certo não consome tentativa.
+- **Seed sem senha fraca:** `npm run seed` exige `USER1_PASSWORD` /
+  `USER2_PASSWORD` fortes no `.env` (12+ caracteres) e falha alto sem
+  elas — não existe senha padrão de seed.
+- **CSP em report-only:** o navegador relata violações em
+  `/api/csp-report` sem bloquear nada ainda; a promoção a bloqueio
+  segue o passo a passo do doc de segurança.
+- **Regras de categorização protegidas:** regex perigosa (ReDoS) é
+  recusada na criação/edição com mensagem amigável, e a execução tem
+  limite real de tempo/tamanho.
+- **Categorias por casa:** cada casa tem as suas categorias além das
+  padrão; renomear nunca muda os números do painel (a fatia
+  salário/VA/VR/investimento é uma coluna, não o nome).
+
+E as regras de sempre:
 
 - Dado financeiro é sensível, **mesmo rodando local**. Use **senhas fortes** no
   login (campos `USER*_PASSWORD` do `.env`).
@@ -505,6 +526,22 @@ arquivo de volta no mesmo caminho.
   pago; marcar fixo/parcela/boleto debita), cadastro com reenvio de
   confirmação e transação sem deadlock de pool. Migration `0022`
   (backfill + parcela do mês corrente no patrimônio).
+- **2.0.0 — Ambientes (Fase 2):** Meu Controle como staging, WeFinance
+  como produção, colaboração recíproca no GitHub (ver "Ambientes" no
+  fim deste README).
+- **2.1.0 — Segurança:** Fatia 1 (RLS/isolamento entre casas, PR
+  próprio) e **Fatia 2**: sessões revogáveis (troca/reset de senha e
+  remoção de membro derrubam sessões antigas), convite de casa com
+  validade de 7 dias, rate limit global no Postgres, seed sem senha
+  fraca, CSP em report-only com coletor de violações, regras de
+  categorização protegidas contra ReDoS, categorias por casa com a
+  fatia do painel desacoplada do nome, sync Pluggy com travas
+  anti-cross-household testado com respostas gravadas, backup/
+  restauração provados em banco descartável e indexes medidos (o
+  painel caiu de ~400 ms para ~5 ms com 60 mil lançamentos).
+  Migrations `0024`–`0026`. Detalhes em
+  [`docs/seguranca-fatia2.md`](docs/seguranca-fatia2.md) e
+  [`docs/backup-restauracao.md`](docs/backup-restauracao.md).
 
 **Pronto agora (Fase 1):**
 - Login individual para você e sua esposa.

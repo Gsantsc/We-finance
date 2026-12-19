@@ -6,8 +6,9 @@
 //   * exige ALLOW_STAGING_SEED=1 explicito;
 //   * recusa a DATABASE_URL se ela apontar para o projeto Supabase de
 //     producao (ref na lista de bloqueio abaixo);
-//   * a senha dos usuarios ficticios vem de SEED_STAGING_PASSWORD
-//     (padrao de staging documentado; troque no ambiente real).
+//   * a senha dos usuarios ficticios vem de SEED_STAGING_PASSWORD,
+//     obrigatoria e forte: sem ela o seed falha alto em vez de criar
+//     usuario com senha padrao conhecida (2.1.0, Fatia 2).
 //
 // O SQL e idempotente (ids deterministicos + ON CONFLICT), entao rodar
 // de novo restaura os saldos de referencia sem duplicar nada.
@@ -24,6 +25,27 @@ export const REF_PRODUCAO_BLOQUEADO = "mskxulfjdhourvmuzpal";
 export type AvaliacaoSeed =
   | { permitido: true }
   | { permitido: false; motivo: string };
+
+/** A senha do seed de staging precisa existir e ser forte. */
+export function avaliarSenhaSeedStaging(
+  senha: string | undefined
+): AvaliacaoSeed {
+  if (!senha) {
+    return {
+      permitido: false,
+      motivo:
+        "Seed de staging recusado: defina SEED_STAGING_PASSWORD (sem ela o seed nao cria usuario com senha padrao).",
+    };
+  }
+  if (senha.length < 12 || senha === "staging-apenas") {
+    return {
+      permitido: false,
+      motivo:
+        "Seed de staging recusado: SEED_STAGING_PASSWORD precisa ter pelo menos 12 caracteres e nao pode ser a antiga senha padrao.",
+    };
+  }
+  return { permitido: true };
+}
 
 /** Decisao pura (testavel) de se o seed pode rodar neste ambiente. */
 export function avaliarAmbienteSeed(
@@ -60,13 +82,12 @@ async function main() {
     process.exit(1);
   }
 
-  const senha = process.env.SEED_STAGING_PASSWORD || "staging-apenas";
-  if (!process.env.SEED_STAGING_PASSWORD) {
-    console.warn(
-      "SEED_STAGING_PASSWORD nao definida: usando a senha padrao de staging. Defina uma propria no ambiente de staging."
-    );
+  const avaliacaoSenha = avaliarSenhaSeedStaging(process.env.SEED_STAGING_PASSWORD);
+  if (!avaliacaoSenha.permitido) {
+    console.error(avaliacaoSenha.motivo);
+    process.exit(1);
   }
-  const hash = await bcrypt.hash(senha, 10);
+  const hash = await bcrypt.hash(process.env.SEED_STAGING_PASSWORD as string, 10);
 
   const caminho = join(process.cwd(), "supabase", "seed", "staging_seed.sql");
   const conteudo = readFileSync(caminho, "utf8").replaceAll(

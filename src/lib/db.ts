@@ -15,7 +15,17 @@ const globalForDb = globalThis as unknown as { _sql?: postgres.Sql };
 export const sql: postgres.Sql =
   globalForDb._sql ??
   postgres(process.env.DATABASE_URL ?? "", {
-    ssl: "require",
+    // Producao/staging (Supabase) exigem TLS. DATABASE_SSL=disable
+    // existe so para banco local descartavel de desenvolvimento e
+    // validacao, onde nao ha certificado - nunca defina em producao.
+    ssl: process.env.DATABASE_SSL === "disable" ? false : "require",
+    // Tamanho do pool por instancia. Sem a variavel, vale o padrao do
+    // postgres.js (10). DATABASE_POOL_MAX=1 e usado na validacao com
+    // banco descartavel de conexao unica (PGlite); em producao, quem
+    // limita conexoes de verdade e o pooler do Supabase.
+    max: process.env.DATABASE_POOL_MAX
+      ? Number(process.env.DATABASE_POOL_MAX)
+      : undefined,
     // OBRIGATORIO no pooler de TRANSACAO do Supabase (pgBouncer).
     //
     // postgres.js usa prepared statements por padrao. No pooler de transacao

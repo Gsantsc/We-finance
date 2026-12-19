@@ -7,7 +7,7 @@ import {
   invalidarTokensVerificacao,
 } from "@/lib/repo";
 import { sendVerificationEmail } from "@/lib/email";
-import { rateLimit } from "@/lib/ratelimit";
+import { rateLimitGlobal } from "@/lib/ratelimit";
 
 // Reenvia o e-mail de confirmacao de cadastro.
 //
@@ -22,13 +22,13 @@ export async function POST(req: NextRequest) {
   return handle(async () => {
     const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "sem-ip";
 
-    if (!rateLimit(`reenviar-ip:${ip}`, 10, 60 * 60 * 1000)) {
+    if (!(await rateLimitGlobal(`reenviar-ip:${ip}`, 10, 60 * 60 * 1000))) {
       throw new ApiError("Muitas tentativas. Tente daqui a pouco.", 429);
     }
 
     const body = validate(reenviarConfirmacaoSchema, await readJson(req));
 
-    if (!rateLimit(`reenviar-email:${body.email}`, 3, 60 * 60 * 1000)) {
+    if (!(await rateLimitGlobal(`reenviar-email:${body.email}`, 3, 60 * 60 * 1000))) {
       throw new ApiError("Muitas tentativas. Tente daqui a pouco.", 429);
     }
 

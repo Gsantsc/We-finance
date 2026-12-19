@@ -7,7 +7,21 @@ import ErroBanner from "@/components/ErroBanner";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
 import { getJson, postJson, patchJson, deleteJson, mensagemDeErro } from "@/lib/http";
 
-type Category = { id: string; name: string; icon: string };
+type Category = {
+  id: string;
+  name: string;
+  icon: string;
+  isIncome?: boolean;
+  padrao?: boolean;
+  painelFatia?: string | null;
+};
+
+const fatiaLabel: Record<string, string> = {
+  SALARIO: "conta como Salário no painel",
+  VA: "conta como VA no painel",
+  VR: "conta como VR no painel",
+  INVESTIMENTO: "conta como Investimento no painel",
+};
 type Rule = {
   id: string;
   matchType: "contains" | "starts_with" | "regex";
@@ -29,6 +43,8 @@ export default function RegrasPage() {
   const [erro, setErro] = useState("");
   const [form, setForm] = useState({ matchType: "contains", pattern: "", categoryId: "", priority: "0" });
   const [editandoId, setEditandoId] = useState<string | null>(null);
+  const [catForm, setCatForm] = useState({ name: "", icon: "💸", isIncome: false, painelFatia: "" });
+  const [editandoCatId, setEditandoCatId] = useState<string | null>(null);
 
   // Edita no MESMO formulario de cima, que ja esta na tela - abrir um segundo
   // lugar para editar seria pedir para a pessoa reaprender o layout.
@@ -72,11 +88,13 @@ export default function RegrasPage() {
     e.preventDefault();
     try {
       await postJson("/api/regras", {
+        ...(editandoId ? { id: editandoId } : {}),
         matchType: form.matchType,
         pattern: form.pattern,
         categoryId: form.categoryId,
         priority: parseInt(form.priority || "0", 10),
       });
+      setEditandoId(null);
       setForm({ matchType: "contains", pattern: "", categoryId: "", priority: "0" });
       await load();
     } catch (err) {
@@ -100,6 +118,35 @@ export default function RegrasPage() {
   async function remover(id: string) {
     try {
       await deleteJson(`/api/regras?id=${id}`);
+      await load();
+    } catch (err) {
+      setErro(mensagemDeErro(err));
+    }
+  }
+
+  function editarCategoria(c: Category) {
+    setEditandoCatId(c.id);
+    setCatForm({
+      name: c.name,
+      icon: c.icon,
+      isIncome: !!c.isIncome,
+      painelFatia: c.painelFatia ?? "",
+    });
+    window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+  }
+
+  async function salvarCategoria(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await postJson("/api/categorias", {
+        ...(editandoCatId ? { id: editandoCatId } : {}),
+        name: catForm.name,
+        icon: catForm.icon || "💸",
+        isIncome: catForm.isIncome,
+        painelFatia: catForm.painelFatia || null,
+      });
+      setEditandoCatId(null);
+      setCatForm({ name: "", icon: "💸", isIncome: false, painelFatia: "" });
       await load();
     } catch (err) {
       setErro(mensagemDeErro(err));
@@ -192,6 +239,90 @@ export default function RegrasPage() {
             </p>
           )}
         </div>
+
+        <section className="space-y-3">
+          <div>
+            <h2 className="font-serif text-xl text-ink">Categorias da sua casa</h2>
+            <p className="mt-1 text-sm text-sage">
+              As categorias padrão valem para todas as casas e não mudam. As da sua casa são
+              só suas: criar ou renomear aqui não mexe em nenhuma outra casa, e renomear não
+              muda os números do painel — quem decide a fatia (Salário, VA, VR, Investimento)
+              é a escolha abaixo, não o nome.
+            </p>
+          </div>
+
+          <form onSubmit={salvarCategoria} className="grid gap-3 card p-5 sm:grid-cols-6">
+            <input
+              required
+              placeholder='Nome (ex: "Feira")'
+              value={catForm.name}
+              onChange={(e) => setCatForm({ ...catForm, name: e.target.value })}
+              className="input sm:col-span-2"
+            />
+            <input
+              placeholder="Ícone"
+              value={catForm.icon}
+              onChange={(e) => setCatForm({ ...catForm, icon: e.target.value })}
+              className="input sm:col-span-1"
+            />
+            <select
+              value={catForm.painelFatia}
+              onChange={(e) => setCatForm({ ...catForm, painelFatia: e.target.value })}
+              className="input sm:col-span-2"
+            >
+              <option value="">Não conta numa fatia do painel</option>
+              <option value="SALARIO">Conta como Salário</option>
+              <option value="VA">Conta como VA</option>
+              <option value="VR">Conta como VR</option>
+              <option value="INVESTIMENTO">Conta como Investimento</option>
+            </select>
+            <button type="submit" className="btn-primary sm:col-span-1">
+              {editandoCatId ? "Salvar" : "Criar"}
+            </button>
+            <label className="flex items-center gap-2 text-sm text-sage sm:col-span-6">
+              <input
+                type="checkbox"
+                checked={catForm.isIncome}
+                onChange={(e) => setCatForm({ ...catForm, isIncome: e.target.checked })}
+              />
+              É categoria de entrada (receita)
+            </label>
+            {editandoCatId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditandoCatId(null);
+                  setCatForm({ name: "", icon: "💸", isIncome: false, painelFatia: "" });
+                }}
+                className="btn-ghost sm:col-span-6"
+              >
+                Cancelar edição
+              </button>
+            )}
+          </form>
+
+          <div className="card divide-y divide-pine/8">
+            {categories.map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center gap-3 px-5 py-3">
+                <p className="min-w-0 flex-1 text-sm text-ink">
+                  {c.icon} {c.name}
+                  <span className="ml-2 text-xs text-sage">
+                    {c.padrao ? "padrão" : "da sua casa"}
+                    {c.painelFatia ? ` · ${fatiaLabel[c.painelFatia] ?? c.painelFatia}` : ""}
+                  </span>
+                </p>
+                {!c.padrao && (
+                  <button
+                    onClick={() => editarCategoria(c)}
+                    className="text-sm font-medium text-pine hover:text-honey-deep"
+                  >
+                    Renomear / editar
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
 
         <p className="text-sm text-sage">
           Dica: importe uma planilha em{" "}

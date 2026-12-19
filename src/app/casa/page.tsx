@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import { SkeletonLinha } from "@/components/Skeleton";
-import { signOut } from "next-auth/react";
+import { signOut, useSession } from "next-auth/react";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
 
 type Membro = { id: string; name: string; role?: string };
@@ -12,12 +12,15 @@ type Casa = {
   id: string;
   name: string;
   inviteCode: string;
+  inviteExpiresAt: string | null;
   pixKey: string | null;
   membros: Membro[];
   vagas: number;
 };
 
 export default function CasaPage() {
+  const { data: sessao } = useSession();
+  const meuId = (sessao?.user as any)?.id as string | undefined;
   const [casa, setCasa] = useState<Casa | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
@@ -93,6 +96,24 @@ export default function CasaPage() {
     }
   }
 
+  async function removerMembro(m: Membro) {
+    const souEu = m.id === meuId;
+    const texto = souEu
+      ? "Sair desta casa? Você perde o acesso aos lançamentos dela na hora."
+      : `Remover ${m.name} da casa? A sessão dela cai na hora e o link de convite é trocado.`;
+    if (!confirm(texto)) return;
+    try {
+      await deleteJson(`/api/membros?userId=${m.id}`);
+      if (souEu) {
+        await signOut({ callbackUrl: "/login" });
+        return;
+      }
+      await load();
+    } catch (e) {
+      setErro(mensagemDeErro(e));
+    }
+  }
+
   async function regenerar() {
     if (!confirm("Gerar um convite novo? O link atual para de funcionar imediatamente.")) return;
     setRegenerando(true);
@@ -126,14 +147,31 @@ export default function CasaPage() {
             <section className="card p-5">
               <h2 className="font-medium text-ink">Quem já está aqui</h2>
               <ul className="mt-3 divide-y divide-pine/8">
-                {casa.membros.map((m) => (
-                  <li key={m.id} className="flex items-center justify-between py-2.5 text-sm">
-                    <span className="text-ink">{m.name}</span>
-                    {m.role === "owner" && (
-                      <span className="chip bg-pine/8 text-xs text-pine/70">criou a casa</span>
-                    )}
-                  </li>
-                ))}
+                {casa.membros.map((m) => {
+                  const souOwner = casa.membros.some((x) => x.id === meuId && x.role === "owner");
+                  const podeRemover = casa.membros.length > 1 && (m.id === meuId || souOwner);
+                  return (
+                    <li key={m.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                      <span className="text-ink">
+                        {m.name}
+                        {m.id === meuId && <span className="text-sage"> (você)</span>}
+                      </span>
+                      <span className="flex items-center gap-3">
+                        {m.role === "owner" && (
+                          <span className="chip bg-pine/8 text-xs text-pine/70">criou a casa</span>
+                        )}
+                        {podeRemover && (
+                          <button
+                            onClick={() => removerMembro(m)}
+                            className="text-sm font-medium text-clay hover:underline"
+                          >
+                            {m.id === meuId ? "Sair da casa" : "Remover"}
+                          </button>
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
 
@@ -168,6 +206,8 @@ export default function CasaPage() {
                   <p className="mt-3 text-xs text-sage">
                     Trate como senha: quem tiver este link entra na casa e vê todo o dinheiro
                     de vocês.
+                    {casa.inviteExpiresAt &&
+                      ` Este link vale até ${new Date(casa.inviteExpiresAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" })}; depois disso, gere um novo.`}
                   </p>
                 </>
               )}

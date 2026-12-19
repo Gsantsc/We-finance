@@ -26,6 +26,7 @@ export async function GET() {
       id: casa.id,
       name: casa.name,
       inviteCode: casa.inviteCode,
+      inviteExpiresAt: casa.inviteExpiresAt ?? null,
       pixKey: casa.pixKey ?? null,
       membros,
       vagas: Math.max(0, MAX_MEMBROS - membros.length),
@@ -59,6 +60,11 @@ export async function POST(req: NextRequest) {
       throw new ApiError("Ação desconhecida.", 400);
     }
     const inviteCode = await regenerateInviteCode(householdId);
-    return { inviteCode, vagas: Math.max(0, MAX_MEMBROS - (await countHouseholdMembers(householdId))) };
+    const casa = await getHousehold(householdId);
+    return {
+      inviteCode,
+      inviteExpiresAt: casa?.inviteExpiresAt ?? null,
+      vagas: Math.max(0, MAX_MEMBROS - (await countHouseholdMembers(householdId))),
+    };
   });
 }

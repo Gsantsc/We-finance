@@ -66,6 +66,7 @@ import {
   type FiltrosExtrato,
   type ItemExtrato,
 } from "./extrato";
+import { executarRegexSegura, validarPadraoRegex } from "./regexSegura";
 
 export type EntityType = "CASA" | "PESSOAL" | "PJ";
 export type AccountType =
@@ -118,6 +119,9 @@ function shapeUser(row: Row): Row {
     createdAt: row.created_at,
     emailVerifiedAt: row.email_verified_at,
     mustChangePassword: row.must_change_password,
+    // Versao da sessao (0024): o JWT carrega este numero e o callback
+    // do NextAuth recusa token com versao diferente.
+    sessionVersion: Number(row.session_version ?? 1),
   };
 }
 
@@ -146,7 +150,8 @@ export async function upsertUser(u: {
 }): Promise<Row> {
   const existing = await getUserByEmail(u.email);
   if (existing) {
-    await sql`UPDATE users SET name = ${u.name}, password_hash = ${u.passwordHash} WHERE id = ${existing.id}`;
+    // Senha nova pelo seed tambem derruba as sessoes antigas.
+    await sql`UPDATE users SET name = ${u.name}, password_hash = ${u.passwordHash}, session_version = session_version + 1 WHERE id = ${existing.id}`;
     return (await getUserById(existing.id))!;
   }
   const id = newId();
@@ -172,7 +177,11 @@ export async function createPendingUser(u: {
 }
 
 export async function setUserPassword(userId: string, passwordHash: string): Promise<void> {
-  await sql`UPDATE users SET password_hash = ${passwordHash}, must_change_password = false WHERE id = ${userId}`;
+  // session_version sobe junto: toda sessao emitida antes da troca
+  // (inclusive a atual) deixa de valer e a pessoa entra de novo com a
+  // senha nova. E o comportamento esperado de "troquei a senha porque
+  // alguem pode ter a antiga".
+  await sql`UPDATE users SET password_hash = ${passwordHash}, must_change_password = false, session_version = session_version + 1 WHERE id = ${userId}`;
 }
 
 // ---------- LGPD: portabilidade e exclusao ----------
@@ -321,7 +330,8 @@ export async function consumePasswordResetToken(
     // cair na tela de troca obrigatoria logo depois.
     await tx`UPDATE users
              SET password_hash = ${passwordHash}, must_change_password = false,
-                 email_verified_at = COALESCE(email_verified_at, ${ts})
+                 email_verified_at = COALESCE(email_verified_at, ${ts}),
+                 session_version = session_version + 1
              WHERE id = ${row.user_id}`;
     const [user] = await tx`SELECT * FROM users WHERE id = ${row.user_id}`;
     return user ? shapeUser(user) : null;
@@ -390,6 +400,9 @@ function shapeHousehold(row: Row): Row {
     id: row.id,
     name: row.name,
     inviteCode: row.invite_code,
+    inviteExpiresAt: row.invite_expires_at
+      ? new Date(row.invite_expires_at).toISOString()
+      : null,
     createdAt: row.created_at,
     pixKey: row.pix_key ?? null,
     setupCompletedAt: row.setup_completed_at ?? null,
@@ -415,14 +428,27 @@ function generateInviteCode(): string {
   return randomBytes(8).toString("hex");
 }
 
+// Validade do link de convite: 7 dias. Tempo de sobra para a outra
+// pessoa abrir o link, curto o bastante para um link vazado nao virar
+// porta aberta permanente.
+export const CONVITE_VALIDADE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function conviteExpiraEm(): string {
+  return new Date(Date.now() + CONVITE_VALIDADE_MS).toISOString();
+}
+
 // Troca o codigo da casa. Existe para o caso de o link ter sido compartilhado
-// no grupo errado: o antigo para de valer na hora.
-export async function regenerateInviteCode(householdId: string): Promise<string> {
+// no grupo errado: o antigo para de valer na hora. O novo nasce com o
+// prazo de 7 dias renovado.
+export async function regenerateInviteCode(
+  householdId: string,
+  client: postgres.Sql | postgres.TransactionSql = sql
+): Promise<string> {
   let code = generateInviteCode();
-  while ((await sql`SELECT 1 FROM households WHERE invite_code = ${code}`).length > 0) {
+  while ((await client`SELECT 1 FROM households WHERE invite_code = ${code}`).length > 0) {
     code = generateInviteCode();
   }
-  await sql`UPDATE households SET invite_code = ${code} WHERE id = ${householdId}`;
+  await client`UPDATE households SET invite_code = ${code}, invite_expires_at = ${conviteExpiraEm()} WHERE id = ${householdId}`;
   return code;
 }
 
@@ -446,9 +472,15 @@ export async function getHousehold(id: string): Promise<Row | undefined> {
   return row ? shapeHousehold(row) : undefined;
 }
 
+// Convite expirado (ou sem prazo gravado) nao encontra casa: a rota de
+// cadastro responde "Convite invalido ou expirado" sem distinguir os
+// casos, para o link nao virar oraculo de quais codigos existem.
 export async function findHouseholdByInviteCode(code: string): Promise<Row | undefined> {
   const [row] = await sql`SELECT * FROM households WHERE invite_code = ${code}`;
-  return row ? shapeHousehold(row) : undefined;
+  if (!row) return undefined;
+  const expira = row.invite_expires_at ? new Date(row.invite_expires_at).getTime() : 0;
+  if (expira <= Date.now()) return undefined;
+  return shapeHousehold(row);
 }
 
 export async function createHousehold(name: string): Promise<Row> {
@@ -457,7 +489,7 @@ export async function createHousehold(name: string): Promise<Row> {
   while ((await sql`SELECT 1 FROM households WHERE invite_code = ${code}`).length > 0) {
     code = generateInviteCode();
   }
-  await sql`INSERT INTO households (id, name, invite_code, created_at) VALUES (${id}, ${name}, ${code}, ${nowIso()})`;
+  await sql`INSERT INTO households (id, name, invite_code, invite_expires_at, created_at) VALUES (${id}, ${name}, ${code}, ${conviteExpiraEm()}, ${nowIso()})`;
   return (await getHousehold(id))!;
 }
 
@@ -482,8 +514,68 @@ export async function listHouseholdMembers(householdId: string): Promise<Row[]> 
 }
 
 export async function addHouseholdMember(householdId: string, userId: string): Promise<void> {
-  await sql`INSERT INTO household_members (household_id, user_id, joined_at)
-    VALUES (${householdId}, ${userId}, ${nowIso()}) ON CONFLICT DO NOTHING`;
+  // A primeira pessoa da casa e a dona (role owner): e ela quem pode
+  // remover a outra pessoa. Sem isto, casas criadas depois da 0004
+  // nasciam sem owner e a remocao de membro nunca era permitida.
+  await sql`
+    INSERT INTO household_members (household_id, user_id, joined_at, role)
+    SELECT ${householdId}, ${userId}, ${nowIso()},
+      CASE WHEN EXISTS (SELECT 1 FROM household_members WHERE household_id = ${householdId})
+        THEN 'member' ELSE 'owner' END
+    ON CONFLICT DO NOTHING
+  `;
+}
+
+// Remove uma pessoa da casa (ou a pessoa sai, removendo a si mesma).
+//
+// Regras:
+//   * quem criou a casa (role owner) pode remover a outra pessoa;
+//   * qualquer membro pode sair removendo a si mesmo;
+//   * o ultimo membro nao sai por aqui (a casa ficaria orfa - o caminho
+//     e apagar a casa em Minha casa > Seus dados);
+//   * quem criou a casa nao sai deixando outra pessoa dentro (remova a
+//     outra pessoa primeiro, ou apague a casa).
+//
+// Efeitos de seguranca, na mesma transacao: a sessao da pessoa removida
+// e derrubada (session_version sobe) e o convite da casa e regenerado,
+// para o link antigo nao servir de volta. As outras casas da pessoa
+// nao sao tocadas.
+export async function removeHouseholdMember(
+  householdId: string,
+  targetUserId: string,
+  requesterUserId: string
+): Promise<void> {
+  await inTransaction(async (tx) => {
+    const membros = await tx`
+      SELECT user_id, role FROM household_members WHERE household_id = ${householdId}
+    `;
+    const alvo = membros.find((m) => m.user_id === targetUserId);
+    if (!alvo) throw new ApiError("Pessoa não encontrada nesta casa", 404);
+    const solicitante = membros.find((m) => m.user_id === requesterUserId);
+    if (!solicitante) throw new ApiError("Pessoa não encontrada nesta casa", 404);
+
+    const saindo = targetUserId === requesterUserId;
+    if (!saindo && solicitante.role !== "owner") {
+      throw new ApiError("Só quem criou a casa pode remover outra pessoa.", 403);
+    }
+    if (membros.length <= 1) {
+      throw new ApiError(
+        "Esta é a única pessoa da casa. Para encerrar, apague a casa em Minha casa > Seus dados.",
+        409
+      );
+    }
+    if (saindo && solicitante.role === "owner") {
+      throw new ApiError(
+        "Quem criou a casa não sai deixando outra pessoa dentro. Remova a outra pessoa primeiro ou apague a casa.",
+        409
+      );
+    }
+
+    await tx`DELETE FROM household_members
+             WHERE household_id = ${householdId} AND user_id = ${targetUserId}`;
+    await tx`UPDATE users SET session_version = session_version + 1 WHERE id = ${targetUserId}`;
+    await regenerateInviteCode(householdId, tx);
+  });
 }
 
 // ---------- Entities ----------
@@ -706,7 +798,12 @@ export async function updateAccount(householdId: string, id: string, patch: Row)
   return shapeAccount(row);
 }
 
-// Usado no sync: cria/atualiza conta pela pluggyAccountId
+// Usado no sync: cria/atualiza conta pela pluggyAccountId.
+//
+// pluggy_account_id e unico no banco inteiro. Se a conta Pluggy ja
+// estiver vinculada a OUTRA casa, o sync para com erro claro em vez de
+// importar o extrato alheio para esta casa (ou estourar a unicidade
+// com um 500 sem explicacao).
 export async function upsertPluggyAccount(householdId: string, a: {
   name: string;
   type: AccountType;
@@ -717,6 +814,15 @@ export async function upsertPluggyAccount(householdId: string, a: {
   pluggyAccountId: string;
 }): Promise<Row> {
   const [existing] = await sql`SELECT * FROM accounts WHERE pluggy_account_id = ${a.pluggyAccountId} AND household_id = ${householdId}`;
+  if (!existing) {
+    const [deOutraCasa] = await sql`SELECT household_id FROM accounts WHERE pluggy_account_id = ${a.pluggyAccountId}`;
+    if (deOutraCasa) {
+      throw new ApiError(
+        "Esta conta do banco já está vinculada a outra casa no WeFinance. A sincronização foi interrompida para não misturar extratos.",
+        409
+      );
+    }
+  }
   const ts = nowIso();
   if (existing) {
     await sql`UPDATE accounts SET name = ${a.name}, balance = ${toCents(a.balance)}, currency = ${a.currency}, institution = ${a.institution ?? null}, pluggy_item_id = ${a.pluggyItemId}, updated_at = ${ts} WHERE id = ${existing.id}`;
@@ -730,33 +836,158 @@ export async function upsertPluggyAccount(householdId: string, a: {
   return shapeAccount(row);
 }
 
-// ---------- Categories (globais, compartilhadas entre households) ----------
+// ---------- Categorias (padrao global + por casa, 2.1.0 Fatia 2) ----------
+//
+// household_id NULL = categoria padrao (seed): todas as casas veem,
+// nenhuma casa altera. household_id preenchido = categoria daquela
+// casa: so ela ve e renomeia. painel_fatia diz em qual fatia da
+// entrada a categoria conta (SALARIO/VA/VR/INVESTIMENTO) - e a coluna,
+// nao o nome, que decide o numero do painel.
+
+export type PainelFatia = "SALARIO" | "VA" | "VR" | "INVESTIMENTO";
 
 function shapeCategory(row: Row): Row {
-  return { id: row.id, name: row.name, icon: row.icon, isIncome: row.is_income };
+  return {
+    id: row.id,
+    name: row.name,
+    icon: row.icon,
+    isIncome: row.is_income,
+    householdId: row.household_id ?? null,
+    padrao: row.household_id == null,
+    painelFatia: row.painel_fatia ?? null,
+  };
 }
 
-export async function listCategories(): Promise<Row[]> {
-  const rows = await sql`SELECT * FROM categories ORDER BY name ASC`;
+export async function listCategories(householdId?: string | null): Promise<Row[]> {
+  const rows = householdId
+    ? await sql`SELECT * FROM categories
+                WHERE household_id IS NULL OR household_id = ${householdId}
+                ORDER BY (household_id IS NOT NULL) ASC, name ASC`
+    : await sql`SELECT * FROM categories WHERE household_id IS NULL ORDER BY name ASC`;
   return rows.map(shapeCategory);
 }
 
-export async function findCategoryByName(name: string): Promise<Row | undefined> {
-  const [row] = await sql`SELECT * FROM categories WHERE lower(name) = ${name.trim().toLowerCase()} LIMIT 1`;
-  return row ? shapeCategory(row) : undefined;
+// Categoria visivel para a casa (padrao ou dela). Categoria de OUTRA
+// casa responde 404, igual a qualquer recurso de outra casa: a
+// existencia dela nao vaza.
+export async function assertCategoryVisible(
+  householdId: string,
+  categoryId: string,
+  client: postgres.Sql | postgres.TransactionSql = sql
+): Promise<Row> {
+  const [row] = await client`
+    SELECT * FROM categories
+    WHERE id = ${categoryId} AND (household_id IS NULL OR household_id = ${householdId})
+  `;
+  if (!row) throw new ApiError("Categoria não encontrada", 404);
+  return shapeCategory(row);
+}
+
+export async function findCategoryByName(
+  name: string,
+  householdId?: string | null
+): Promise<Row | undefined> {
+  // A da casa ganha da padrao quando os nomes colidem (sem acento).
+  const rows = await sql`
+    SELECT * FROM categories
+    WHERE public.sem_acento(name) = public.sem_acento(${name})
+      AND (household_id IS NULL ${householdId ? sql`OR household_id = ${householdId}` : sql``})
+    ORDER BY (household_id IS NOT NULL) DESC
+    LIMIT 1
+  `;
+  return rows[0] ? shapeCategory(rows[0]) : undefined;
 }
 
 // Casa SEM ACENTO de proposito. Com comparacao exata, "Salario" e "Salário"
 // viram duas categorias: o seed recriaria as versoes sem acento que a migracao
 // 0007 acabou de corrigir, e o sync da Pluggy (que passa o nome vindo da API
 // deles) multiplicaria variante a cada grafia diferente.
-export async function upsertCategoryByName(name: string, icon = "💸", isIncome = false): Promise<Row> {
-  const [existing] = await sql`
-    SELECT * FROM categories WHERE public.sem_acento(name) = public.sem_acento(${name})
-  `;
-  if (existing) return shapeCategory(existing);
+//
+// Com householdId (sync/importacao de uma casa): reusa a padrao ou a da
+// casa se existirem; se nao, cria NA CASA - uma casa nunca mais cria
+// categoria na lista das outras. Sem householdId (seed): cria padrao.
+// Fatia sugerida pelo nome, so na CRIACAO via upsert (seed/Pluggy):
+// reproduz a regra antiga para a categoria nascer contando certo no
+// painel. Depois de criada, quem manda e a coluna - renomear nao
+// recalcula nada.
+export function fatiaSugeridaPorNome(name: string): PainelFatia | null {
+  const n = name
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase();
+  if (n.startsWith("vale alimenta")) return "VA";
+  if (n.startsWith("vale refei")) return "VR";
+  if (n.startsWith("investimento")) return "INVESTIMENTO";
+  if (n.startsWith("salario")) return "SALARIO";
+  return null;
+}
+
+export async function upsertCategoryByName(
+  name: string,
+  icon = "💸",
+  isIncome = false,
+  householdId?: string | null
+): Promise<Row> {
+  const existing = await findCategoryByName(name, householdId);
+  if (existing) return existing;
   const id = newId();
-  await sql`INSERT INTO categories (id, name, icon, is_income) VALUES (${id}, ${name}, ${icon}, ${isIncome})`;
+  await sql`INSERT INTO categories (id, name, icon, is_income, household_id, painel_fatia)
+            VALUES (${id}, ${name}, ${icon}, ${isIncome}, ${householdId ?? null}, ${fatiaSugeridaPorNome(name)})`;
+  const [row] = await sql`SELECT * FROM categories WHERE id = ${id}`;
+  return shapeCategory(row);
+}
+
+export async function createCategory(
+  householdId: string,
+  c: { name: string; icon?: string; isIncome?: boolean; painelFatia?: PainelFatia | null }
+): Promise<Row> {
+  const existente = await findCategoryByName(c.name, householdId);
+  if (existente) {
+    throw new ApiError(
+      existente.padrao
+        ? "Já existe uma categoria padrão com esse nome. Use a padrão ou escolha outro nome."
+        : "Sua casa já tem uma categoria com esse nome.",
+      409
+    );
+  }
+  const id = newId();
+  await sql`INSERT INTO categories (id, name, icon, is_income, household_id, painel_fatia)
+            VALUES (${id}, ${c.name}, ${c.icon ?? "💸"}, ${c.isIncome ?? false}, ${householdId}, ${c.painelFatia ?? null})`;
+  const [row] = await sql`SELECT * FROM categories WHERE id = ${id}`;
+  return shapeCategory(row);
+}
+
+// Renomear/editar so vale para categoria DA CASA. Padrao nao muda (a
+// mudanca afetaria todas as casas) e categoria de outra casa e 404.
+// Renomear nao mexe em painel_fatia: os numeros do painel nao mudam
+// em silencio; trocar a fatia e uma escolha explicita no formulario.
+export async function updateCategory(
+  householdId: string,
+  id: string,
+  patch: { name?: string; icon?: string; isIncome?: boolean; painelFatia?: PainelFatia | null }
+): Promise<Row> {
+  const [cur] = await sql`SELECT * FROM categories WHERE id = ${id}`;
+  if (!cur || (cur.household_id !== null && cur.household_id !== householdId)) {
+    throw new ApiError("Categoria não encontrada", 404);
+  }
+  if (cur.household_id === null) {
+    throw new ApiError(
+      "Categorias padrão não podem ser alteradas. Crie uma categoria da sua casa com o nome que quiser.",
+      403
+    );
+  }
+  if (patch.name && patch.name.trim().toLowerCase() !== String(cur.name).toLowerCase()) {
+    const colide = await findCategoryByName(patch.name, householdId);
+    if (colide && colide.id !== id) {
+      throw new ApiError("Já existe uma categoria com esse nome.", 409);
+    }
+  }
+  await sql`UPDATE categories SET
+      name = ${patch.name ?? cur.name},
+      icon = ${patch.icon ?? cur.icon},
+      is_income = ${patch.isIncome === undefined ? cur.is_income : patch.isIncome},
+      painel_fatia = ${patch.painelFatia === undefined ? cur.painel_fatia : patch.painelFatia}
+    WHERE id = ${id} AND household_id = ${householdId}`;
   const [row] = await sql`SELECT * FROM categories WHERE id = ${id}`;
   return shapeCategory(row);
 }
@@ -1045,7 +1276,9 @@ export async function createTransaction(householdId: string, t: {
   const id = newId();
   const type = t.amount < 0 ? "expense" : "income";
   const cents = toCents(Math.abs(t.amount));
-  // Sem categoria informada, deixa uma regra pre-preencher (lancamento rapido).
+  // Categoria informada precisa ser padrao ou desta casa (404 se for
+  // de outra casa). Sem categoria, uma regra pre-preenche.
+  if (t.categoryId) await assertCategoryVisible(householdId, t.categoryId);
   const categoryId = t.categoryId ?? (await ruleCategoryFor(householdId, t.description));
   const data = toDateOnly(t.date);
   // Cartao: a compra debita o saldo do cartao na criacao, mas paid_at
@@ -1091,6 +1324,7 @@ export async function createInstallmentPurchase(householdId: string, t: {
   const groupId = newId();
   const parts = installmentPlanCents(toCents(Math.abs(t.amount)), n, t.mode);
   const baseDate = toDateOnly(t.date);
+  if (t.categoryId) await assertCategoryVisible(householdId, t.categoryId);
   const categoryId = t.categoryId ?? (await ruleCategoryFor(householdId, t.description));
   const totalCents = parts.reduce((s, x) => s + x, 0);
   const primeiroMes = baseDate.slice(0, 7);
@@ -1152,6 +1386,7 @@ export async function updateTransaction(householdId: string, id: string, patch: 
     throw new ApiError("Esta compra tem estorno. Apague o estorno antes de alterar valor, conta ou data.", 400, "VALIDACAO");
   }
   if (patch.accountId) await assertAccountInHousehold(householdId, patch.accountId);
+  if (patch.categoryId) await assertCategoryVisible(householdId, patch.categoryId);
 
   const oldSignedCents = cur.type === "expense" ? -Number(cur.amount_cents) : Number(cur.amount_cents);
   const newSignedCents = patch.amount === undefined ? oldSignedCents : toCents(patch.amount);
@@ -1187,23 +1422,43 @@ export async function updateTransaction(householdId: string, id: string, patch: 
 }
 
 // Usado no sync (Pluggy): cria/atualiza pela pluggyTransactionId.
-export async function upsertPluggyTransaction(t: {
-  accountId: string;
-  description: string;
-  amount: number; // reais, com sinal
-  date: string;
-  categoryId?: string | null;
-  pluggyTransactionId: string;
-}): Promise<void> {
+export type ResultadoPluggyTx = "criada" | "atualizada" | "ignorada-outra-casa";
+
+// Upsert de lancamento Pluggy COM a casa resolvida (2.1.0, Fatia 2).
+// Antes a busca era so pelo pluggy_transaction_id global: um sync
+// apontando para a conta errada atualizava o lancamento de outra casa.
+// Agora: a conta precisa ser da casa do sync, a categoria precisa ser
+// visivel para ela, e um lancamento que ja existe em outra casa e
+// IGNORADO (nunca atualizado, nunca duplicado - o id e unico).
+export async function upsertPluggyTransaction(
+  householdId: string,
+  t: {
+    accountId: string;
+    description: string;
+    amount: number; // reais, com sinal
+    date: string;
+    categoryId?: string | null;
+    pluggyTransactionId: string;
+  }
+): Promise<ResultadoPluggyTx> {
+  await assertAccountInHousehold(householdId, t.accountId);
+  if (t.categoryId) await assertCategoryVisible(householdId, t.categoryId);
+
   const type = t.amount < 0 ? "expense" : "income";
   const cents = toCents(Math.abs(t.amount));
-  const [existing] = await sql`SELECT id FROM transactions WHERE pluggy_transaction_id = ${t.pluggyTransactionId}`;
+  const [existing] = await sql`
+    SELECT t.id, a.household_id
+    FROM transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE t.pluggy_transaction_id = ${t.pluggyTransactionId}
+  `;
   if (existing) {
+    if (existing.household_id !== householdId) return "ignorada-outra-casa";
     await sql`UPDATE transactions SET description = ${t.description}, type = ${type}, amount_cents = ${cents}, date = ${toDateOnly(t.date)}, category_id = ${t.categoryId ?? null} WHERE id = ${existing.id}`;
-    return;
+    return "atualizada";
   }
   await sql`INSERT INTO transactions (id, account_id, category_id, description, type, amount_cents, date, pluggy_transaction_id, source, is_manual, created_at)
     VALUES (${newId()}, ${t.accountId}, ${t.categoryId ?? null}, ${t.description}, ${type}, ${cents}, ${toDateOnly(t.date)}, ${t.pluggyTransactionId}, 'pluggy', false, ${nowIso()})`;
+  return "criada";
 }
 
 // ---------- Import (CSV) + regras de categorizacao ----------
@@ -1224,14 +1479,23 @@ export async function listRules(householdId: string): Promise<Row[]> {
   return rows.map(shapeRule);
 }
 
+// Regra regex so nasce se passar na validacao anti-ReDoS (analise
+// estrutural + sondas com limite de tempo). A recusa acontece na
+// criacao, com mensagem amigavel - nunca na hora de lancar.
+function validarRegra(matchType: string, pattern: string): void {
+  if (matchType !== "regex") return;
+  const v = validarPadraoRegex(pattern);
+  if (!v.ok) throw new ApiError(v.motivo, 400, "VALIDACAO");
+}
+
 export async function createRule(householdId: string, r: {
   matchType: "contains" | "starts_with" | "regex";
   pattern: string;
   categoryId: string;
   priority?: number;
 }): Promise<Row> {
-  const [cat] = await sql`SELECT id FROM categories WHERE id = ${r.categoryId}`;
-  if (!cat) throw new ApiError("Categoria não encontrada", 404);
+  validarRegra(r.matchType, r.pattern);
+  await assertCategoryVisible(householdId, r.categoryId);
   const id = newId();
   await sql`INSERT INTO categorization_rules (id, household_id, match_type, pattern, category_id, priority, active, created_at)
     VALUES (${id}, ${householdId}, ${r.matchType}, ${r.pattern}, ${r.categoryId}, ${r.priority ?? 0}, true, ${nowIso()})`;
@@ -1248,6 +1512,12 @@ export async function updateRule(householdId: string, id: string, patch: Row): P
     SELECT * FROM categorization_rules WHERE id = ${id} AND household_id = ${householdId}
   `;
   if (!cur) throw new ApiError("Regra não encontrada", 404);
+
+  // Valida o RESULTADO da edicao (tipo + padrao finais), nao so o que
+  // mudou: trocar o tipo para regex com padrao antigo perigoso tambem
+  // e recusado.
+  validarRegra(patch.matchType ?? cur.match_type, patch.pattern ?? cur.pattern);
+  if (patch.categoryId) await assertCategoryVisible(householdId, patch.categoryId);
 
   await sql`
     UPDATE categorization_rules SET
@@ -1273,11 +1543,16 @@ function matchRule(rule: Row, descricao: string): boolean {
   if (rule.match_type === "contains") return d.includes(p);
   if (rule.match_type === "starts_with") return d.startsWith(p);
   if (rule.match_type === "regex") {
-    try {
-      return new RegExp(rule.pattern, "i").test(descricao);
-    } catch {
-      return false; // regex invalida do usuario nunca derruba o import
+    // Execucao com limite real de tempo (node:vm): regra antiga ja
+    // gravada antes da validacao anti-ReDoS nao trava a requisicao -
+    // no pior caso ela simplesmente nao casa desta vez.
+    const r = executarRegexSegura(String(rule.pattern), descricao);
+    if (r.estourouTempo) {
+      console.error(
+        `[regras] regex estourou o limite de tempo e foi ignorada: ${JSON.stringify(String(rule.pattern).slice(0, 80))}`
+      );
     }
+    return r.casou;
   }
   return false;
 }
@@ -1340,7 +1615,13 @@ export async function importTransactions(householdId: string, params: {
   await assertAccountInHousehold(householdId, params.accountId);
 
   // Pre-carrega categorias e regras uma vez (evita query por linha).
-  const cats = await sql`SELECT id, lower(name) AS lname FROM categories`;
+  // So categorias visiveis para esta casa (padrao + dela); no nome
+  // colidido, a da casa ganha - a ordenacao garante isso no Map.
+  const cats = await sql`
+    SELECT id, lower(name) AS lname FROM categories
+    WHERE household_id IS NULL OR household_id = ${householdId}
+    ORDER BY (household_id IS NOT NULL) ASC
+  `;
   const catByName = new Map<string, string>(cats.map((c) => [c.lname, c.id]));
   const rules = await listRules(householdId);
   const activeRules = rules.filter((r) => r.active);
@@ -1483,6 +1764,7 @@ export async function upsertBudget(householdId: string, b: {
   amount: number;
 }): Promise<Row> {
   await assertEntityInHousehold(householdId, b.entityId);
+  await assertCategoryVisible(householdId, b.categoryId);
   const cents = toCents(b.amount);
   const [existente] = await sql`
     SELECT id FROM budgets WHERE household_id = ${householdId} AND entity_id = ${b.entityId} AND category_id = ${b.categoryId} AND month = ${b.month} AND year = ${b.year}
@@ -2024,6 +2306,7 @@ export async function editarLancamento(
     WHERE t.id = ${patch.id} AND a.household_id = ${householdId}
   `;
   if (!atual) throw new ApiError("Lançamento não encontrado", 404);
+  if (patch.categoryId) await assertCategoryVisible(householdId, patch.categoryId);
   // Mesmas travas do caminho do Extrato (updateTransaction): sem elas,
   // editar pelo A pagar desfazia a conta do estorno e do par da
   // transferencia sem ajustar saldo nem acerto.

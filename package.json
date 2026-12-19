@@ -18,7 +18,9 @@
     "icones": "node scripts/gerar-icones.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:cov": "vitest run --coverage"
+    "test:cov": "vitest run --coverage",
+    "testar:backup": "node scripts/testar-backup.mjs",
+    "medir:consultas": "node scripts/medir-consultas.mjs"
   },
   "dependencies": {
     "@zxing/browser": "^0.1.5",

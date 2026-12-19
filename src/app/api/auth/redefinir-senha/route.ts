@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import { handle, readJson, validate, ApiError } from "@/lib/api";
 import { resetPasswordSchema } from "@/lib/schemas";
 import { consumePasswordResetToken } from "@/lib/repo";
-import { rateLimit } from "@/lib/ratelimit";
+import { rateLimitGlobal } from "@/lib/ratelimit";
 
 // Consome o token do link e grava a senha nova.
 //
@@ -14,7 +14,7 @@ export async function POST(req: NextRequest) {
     const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "sem-ip";
     // O token tem 256 bits, entao forca bruta e' inviavel de qualquer jeito -
     // este limite existe para nao virar caminho barato de martelar o banco.
-    if (!rateLimit(`redefinir:${ip}`, 20, 15 * 60 * 1000)) {
+    if (!(await rateLimitGlobal(`redefinir:${ip}`, 20, 15 * 60 * 1000))) {
       throw new ApiError("Muitas tentativas. Tente daqui a pouco.", 429);
     }
 

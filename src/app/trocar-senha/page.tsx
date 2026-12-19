@@ -2,12 +2,11 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { useSession } from "next-auth/react";
+import { signOut } from "next-auth/react";
 import { postJson, mensagemDeErro } from "@/lib/http";
 
 export default function TrocarSenhaPage() {
   const router = useRouter();
-  const { update } = useSession();
   const [form, setForm] = useState({ newPassword: "", confirm: "" });
   const [erro, setErro] = useState("");
   const [salvando, setSalvando] = useState(false);
@@ -22,8 +21,11 @@ export default function TrocarSenhaPage() {
     setSalvando(true);
     try {
       await postJson("/api/auth/trocar-senha", { newPassword: form.newPassword });
-      await update(); // limpa o mustChangePassword do JWT antes de seguir
-      router.push("/inicio");
+      // Trocar a senha derruba TODAS as sessoes (inclusive esta): e a
+      // protecao contra alguem com a senha antiga continuar dentro.
+      // A pessoa entra de novo, ja com a senha nova.
+      await signOut({ redirect: false });
+      router.push("/login?senha=alterada");
     } catch (err) {
       setErro(mensagemDeErro(err));
     } finally {
@@ -38,7 +40,8 @@ export default function TrocarSenhaPage() {
         <h1 className="mt-2 font-serif text-2xl text-ink">Crie a sua senha</h1>
         <p className="mt-1 text-sm text-sage">
           Você entrou com a senha temporária. Escolha a definitiva: 8+ caracteres,
-          com maiuscula, minuscula e numero.
+          com maiuscula, minuscula e numero. Ao salvar, você entra de novo com a
+          senha nova — trocar a senha encerra as sessões abertas.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">

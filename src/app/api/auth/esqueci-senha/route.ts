@@ -3,7 +3,7 @@ import { handle, readJson, validate, ApiError } from "@/lib/api";
 import { forgotPasswordSchema } from "@/lib/schemas";
 import { getUserByEmail, createPasswordResetToken } from "@/lib/repo";
 import { sendPasswordResetEmail } from "@/lib/email";
-import { rateLimit } from "@/lib/ratelimit";
+import { rateLimitGlobal } from "@/lib/ratelimit";
 
 // Pede o link de redefinição.
 //
@@ -18,13 +18,13 @@ export async function POST(req: NextRequest) {
 
     // Dois limites: por IP (impede varrer muitos e-mails de uma origem) e por
     // e-mail (impede encher a caixa de uma vitima especifica de links).
-    if (!rateLimit(`esqueci-ip:${ip}`, 10, 60 * 60 * 1000)) {
+    if (!(await rateLimitGlobal(`esqueci-ip:${ip}`, 10, 60 * 60 * 1000))) {
       throw new ApiError("Muitas tentativas. Tente daqui a pouco.", 429);
     }
 
     const body = validate(forgotPasswordSchema, await readJson(req));
 
-    if (!rateLimit(`esqueci-email:${body.email}`, 3, 60 * 60 * 1000)) {
+    if (!(await rateLimitGlobal(`esqueci-email:${body.email}`, 3, 60 * 60 * 1000))) {
       throw new ApiError("Muitas tentativas. Tente daqui a pouco.", 429);
     }
 

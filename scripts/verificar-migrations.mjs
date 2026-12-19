@@ -15,6 +15,7 @@
 // NUNCA aponte para producao: o script recusa o ref de producao.
 
 import { readFileSync, readdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import bcrypt from "bcryptjs";
 import postgres from "postgres";
@@ -78,7 +79,10 @@ async function aplicarMigrations() {
 }
 
 async function aplicarSeed(rotulo) {
-  const hash = await bcrypt.hash("staging-apenas", 10);
+  // Senha aleatoria por execucao: o gate so confere contagens/numeros
+  // num banco descartavel, nao precisa de senha conhecida (e nenhuma
+  // senha padrao vive mais no codigo de seed/gate).
+  const hash = await bcrypt.hash(randomBytes(24).toString("hex"), 10);
   const conteudo = readFileSync(
     join(process.cwd(), "supabase", "seed", "staging_seed.sql"),
     "utf8"

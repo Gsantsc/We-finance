@@ -1,12 +1,22 @@
 import { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
-import { getUserByEmail, getHouseholdIdForUser } from "./repo";
-import { rateLimit } from "./ratelimit";
+import { getUserByEmail, getUserById, getHouseholdIdForUser } from "./repo";
+import { rateLimitExcedido, rateLimitLimpar, rateLimitRegistrarFalha } from "./ratelimit";
 
 // Hash de senha inexistente: comparado quando o email nao esta cadastrado,
 // para o tempo de resposta nao entregar se o email existe ou nao.
 const HASH_DUMMY = "$2a$10$XKPYdKY0jXCLl0M6t0iC/uXNvxU3AcXo8W4W6FZ35cW0eLROOMEim";
+
+// Revogacao de sessao (2.1.0, Fatia 2): o JWT carrega a claim `sv`
+// (session_version do usuario no banco). A cada leitura de sessao o
+// callback jwt reconfere o banco: se a versao mudou (troca/reset de
+// senha, remocao da casa) o token morre na hora - devolver null
+// invalida a sessao. Tokens emitidos antes desta versao nao tem `sv`
+// e tambem sao recusados (logout unico no deploy, documentado).
+//
+// A casa tambem e resolvida de novo a cada leitura: quem foi removido
+// da casa perde o householdId mesmo que o token ainda fosse valido.
 
 export const authOptions: NextAuthOptions = {
   // 7 dias (em vez dos 30 padrao): app financeiro, sessao mais curta.
@@ -19,57 +29,95 @@ export const authOptions: NextAuthOptions = {
         email: { label: "Email", type: "email" },
         password: { label: "Senha", type: "password" },
       },
-      async authorize(credentials) {
+      async authorize(credentials, req) {
         if (!credentials?.email || !credentials?.password) return null;
         const email = credentials.email.trim().toLowerCase();
 
         // Com a senha inicial padrao sendo publica, brute force de login e o
-        // caminho obvio de sequestro - 5 tentativas por email a cada 15 min.
-        if (!rateLimit(`login:${email}`, 5, 15 * 60 * 1000)) {
+        // caminho obvio de sequestro. Limites GLOBAIS (Postgres, 0024):
+        // 5 FALHAS por email a cada 15 min + 20 por IP (impede varrer
+        // muitos emails de uma origem). So falha conta: login
+        // bem-sucedido nao consome tentativa e zera o contador do
+        // email. O teto e conferido ANTES de procurar o usuario: o
+        // bloqueio nao entrega se a conta existe.
+        const ip =
+          (req?.headers?.["x-forwarded-for"] as string | undefined)
+            ?.split(",")[0]
+            ?.trim() || "sem-ip";
+        const JANELA = 15 * 60 * 1000;
+        if (
+          (await rateLimitExcedido(`login:${email}`, 5)) ||
+          (await rateLimitExcedido(`login-ip:${ip}`, 20))
+        ) {
           throw new Error("MUITAS_TENTATIVAS");
         }
+        const falhou = async () => {
+          await rateLimitRegistrarFalha(`login:${email}`, 5, JANELA);
+          await rateLimitRegistrarFalha(`login-ip:${ip}`, 20, JANELA);
+        };
 
         const user = await getUserByEmail(email);
         if (!user) {
           await bcrypt.compare(credentials.password, HASH_DUMMY);
+          await falhou();
           return null;
         }
 
         const valid = await bcrypt.compare(credentials.password, user.passwordHash);
-        if (!valid) return null;
+        if (!valid) {
+          await falhou();
+          return null;
+        }
 
         // Sem email confirmado nao entra - e o clique no link que prova que o
         // email e' da pessoa (a senha padrao sozinha nao prova nada).
         if (!user.emailVerifiedAt) {
+          await falhou();
           throw new Error("EMAIL_NAO_VERIFICADO");
         }
+
+        await rateLimitLimpar(`login:${email}`);
 
         return {
           id: user.id,
           name: user.name,
           email: user.email,
           mustChangePassword: !!user.mustChangePassword,
+          sessionVersion: Number(user.sessionVersion ?? 1),
         } as any;
       },
     }),
   ],
   callbacks: {
-    async jwt({ token, user, trigger }) {
+    async jwt({ token, user }) {
       if (user) {
         token.id = (user as any).id;
         token.mustChangePassword = (user as any).mustChangePassword;
+        token.sv = (user as any).sessionVersion;
         token.householdId = await getHouseholdIdForUser((user as any).id);
+        return token;
       }
-      // Depois da troca de senha a tela chama update() na sessao - reconsulta
-      // o banco para o token nao ficar preso no mustChangePassword antigo.
-      if (trigger === "update" && token.id) {
-        const { getUserById } = await import("./repo");
-        const fresh = await getUserById(token.id as string);
-        if (fresh) token.mustChangePassword = !!fresh.mustChangePassword;
+      if (!token.id) return token;
+
+      const fresh = await getUserById(token.id as string);
+      // Usuario sumiu ou a versao da sessao mudou: token revogado.
+      // Devolver claims vazios (nunca null: o NextAuth v4 lanca
+      // JWT_SESSION_ERROR com null) faz o cookie ser regravado sem
+      // identidade; o callback de sessao entao nao expoe usuario e as
+      // rotas respondem 401.
+      if (!fresh || Number(fresh.sessionVersion ?? 1) !== Number(token.sv)) {
+        return {};
       }
+      token.mustChangePassword = !!fresh.mustChangePassword;
+      token.householdId = await getHouseholdIdForUser(token.id as string);
       return token;
     },
     async session({ session, token }) {
+      if (!token?.id) {
+        // Token revogado: sessao sem usuario (requireSession devolve 401).
+        (session as any).user = undefined;
+        return session;
+      }
       if (session.user) {
         (session.user as any).id = token.id as string;
         (session.user as any).householdId = token.householdId as string | null;

@@ -30,6 +30,37 @@ const nextConfig = {
           // Camera e microfone sao usados pela captura rapida (1.3.0):
           // liberados so para a propria origem. Geolocalizacao nao e usada.
           { key: "Permissions-Policy", value: "camera=(self), microphone=(self), geolocation=()" },
+          // CSP em modo REPORT-ONLY (2.1.0, Fatia 2): o navegador nao
+          // bloqueia nada ainda, mas reporta cada violacao para
+          // /api/csp-report. A promocao a bloqueio acontece depois do
+          // periodo de observacao em staging com relatorio zerado
+          // (passo a passo em docs/seguranca-fatia2.md).
+          //
+          // Diretivas pensadas para o app real: scripts/estilos proprios
+          // (o Next injeta inline, dai unsafe-inline por ora - a
+          // promocao troca por nonce via middleware), graficos e PDF
+          // locais, camera/voz com blob:, PWA (worker/manifest da
+          // propria origem) e connect-src https: para a consulta
+          // opcional da NFC-e na SEFAZ a partir do QR code.
+          {
+            key: "Content-Security-Policy-Report-Only",
+            value: [
+              "default-src 'self'",
+              "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+              "style-src 'self' 'unsafe-inline'",
+              "img-src 'self' data: blob:",
+              "font-src 'self' data:",
+              "connect-src 'self' https:",
+              "media-src 'self' blob:",
+              "worker-src 'self' blob:",
+              "manifest-src 'self'",
+              "object-src 'none'",
+              "base-uri 'self'",
+              "form-action 'self'",
+              "frame-ancestors 'none'",
+              "report-uri /api/csp-report",
+            ].join("; "),
+          },
         ],
       },
     ];
