@@ -157,11 +157,12 @@ describe("@smoke GET/DELETE /api/transferencias", () => {
   });
 
   it("DELETE com groupId apaga o par", async () => {
-    vi.mocked(deleteTransfer).mockResolvedValue(undefined as any);
+    vi.mocked(deleteTransfer).mockResolvedValue({ exclusaoId: "exc-1" } as any);
     const res = await DELETE_TRANSF(
       new NextRequest("http://localhost/api/transferencias?groupId=g1", { method: "DELETE" })
     );
     expect(res.status).toBe(200);
-    expect(deleteTransfer).toHaveBeenCalledWith("house-1", "g1");
+    expect(deleteTransfer).toHaveBeenCalledWith("house-1", "g1", "user-1");
+    expect((await res.json()).exclusaoId).toBe("exc-1");
   });
 });

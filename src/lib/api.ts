@@ -27,6 +27,12 @@ export async function requireHousehold() {
   if (session.user.mustChangePassword) {
     throw new ApiError("Troque a senha temporaria antes de continuar.", 403);
   }
+  // Casa apagada (2.2.0 Fatia 3a): o callback JWT ja resolveu a casa
+  // como inexistente e marcou casaApagada - aqui vira 404 em tudo. O
+  // caminho de volta e POST /api/casa/restaurar, que nao passa aqui.
+  if (session.user.casaApagada) {
+    throw new ApiError("Casa não encontrada", 404);
+  }
   const householdId = session.user.householdId;
   if (!householdId) throw new ApiError("Usuário sem casa associada.", 403);
   return { session, householdId };

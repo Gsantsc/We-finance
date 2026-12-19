@@ -5,7 +5,31 @@ import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import { SkeletonLinha } from "@/components/Skeleton";
 import { signOut, useSession } from "next-auth/react";
-import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
+import { getJson, postJson, deleteJson, deleteJsonComCorpo, mensagemDeErro } from "@/lib/http";
+import Modal from "@/components/Modal";
+
+type PreviewExclusao = {
+  casa: { nome: string };
+  contagens: {
+    lancamentos: number;
+    contasECartoes: number;
+    cartoes: number;
+    divisoes: number;
+    metas: number;
+    aportes: number;
+    contasFixas: number;
+    membros: number;
+    lotes: number;
+    acertos: number;
+    orcamentos: number;
+    regras: number;
+    programadas: number;
+    pagamentosFatura: number;
+  };
+  backupBaixadoEm: string | null;
+  backupValido: boolean;
+  podeApagar: boolean;
+};
 
 type Membro = { id: string; name: string; role?: string };
 type Casa = {
@@ -27,6 +51,16 @@ export default function CasaPage() {
   const [copiado, setCopiado] = useState(false);
   const [regenerando, setRegenerando] = useState(false);
   const [excluindo, setExcluindo] = useState(false);
+  // Trava do apagar dados (2.2.0 Fatia 3a): modal em 3 passos.
+  const [modalApagar, setModalApagar] = useState(false);
+  const [preview, setPreview] = useState<PreviewExclusao | null>(null);
+  const [nomeDigitado, setNomeDigitado] = useState("");
+  const [senhaApagar, setSenhaApagar] = useState("");
+  const [erroApagar, setErroApagar] = useState("");
+  const [apagadaAte, setApagadaAte] = useState<string | null>(null);
+  // Confirmacoes simples no modal proprio (remover membro, convite).
+  const [membroAlvo, setMembroAlvo] = useState<Membro | null>(null);
+  const [confirmandoConvite, setConfirmandoConvite] = useState(false);
   const [pixKey, setPixKey] = useState("");
   const [salvandoPix, setSalvandoPix] = useState(false);
   const [pixSalva, setPixSalva] = useState(false);
@@ -76,34 +110,62 @@ export default function CasaPage() {
     }
   }
 
-  // Duas confirmacoes de proposito: a segunda exige DIGITAR a palavra. Um
-  // "tem certeza?" sozinho e' clicado no automatico, e aqui nao ha volta.
+  // Trava do apagar dados (2.2.0 Fatia 3a): o modal mostra as
+  // contagens reais, baixar o backup e passo que destrava, e a
+  // confirmacao forte e nome da casa + senha (conferidos no servidor).
+  // Depois de apagar, a casa fica 30 dias restauravel na tela de
+  // entrada - e so quem criou a casa chega ate aqui.
+  async function abrirApagar() {
+    setModalApagar(true);
+    setNomeDigitado("");
+    setSenhaApagar("");
+    setErroApagar("");
+    setApagadaAte(null);
+    setPreview(null);
+    try {
+      setPreview(await getJson<PreviewExclusao>("/api/casa/dados/preview"));
+    } catch (e) {
+      setErroApagar(mensagemDeErro(e));
+    }
+  }
+
+  async function baixarBackup() {
+    // O download registra backup_baixado_em no servidor; depois dele,
+    // reler a previa destrava o passo 3 sem fechar o modal.
+    window.open("/api/casa/dados", "_blank");
+    setTimeout(async () => {
+      try {
+        setPreview(await getJson<PreviewExclusao>("/api/casa/dados/preview"));
+      } catch {
+        /* a previa antiga continua; o servidor confere no apagar */
+      }
+    }, 1500);
+  }
+
   async function excluir() {
     if (!casa) return;
-    if (!confirm("Apagar a casa e TODOS os dados de vocês? Isso não pode ser desfeito.")) return;
-    const digitado = prompt('Para confirmar, digite APAGAR em maiúsculas:');
-    if (digitado !== "APAGAR") {
-      if (digitado !== null) setErro("Confirmação não conferiu. Nada foi apagado.");
-      return;
-    }
     setExcluindo(true);
+    setErroApagar("");
     try {
-      await deleteJson("/api/casa/dados?confirmacao=APAGAR");
-      await signOut({ callbackUrl: "/" });
+      const r = await deleteJsonComCorpo<{ expiraEm: string }>("/api/casa/dados", {
+        nomeCasa: nomeDigitado,
+        senha: senhaApagar,
+      });
+      setApagadaAte(r.expiraEm);
     } catch (e) {
-      setErro(mensagemDeErro(e));
+      setErroApagar(mensagemDeErro(e));
+    } finally {
       setExcluindo(false);
     }
   }
 
-  async function removerMembro(m: Membro) {
+  async function confirmarRemoverMembro() {
+    const m = membroAlvo;
+    if (!m) return;
     const souEu = m.id === meuId;
-    const texto = souEu
-      ? "Sair desta casa? Você perde o acesso aos lançamentos dela na hora."
-      : `Remover ${m.name} da casa? A sessão dela cai na hora e o link de convite é trocado.`;
-    if (!confirm(texto)) return;
     try {
       await deleteJson(`/api/membros?userId=${m.id}`);
+      setMembroAlvo(null);
       if (souEu) {
         await signOut({ callbackUrl: "/login" });
         return;
@@ -111,14 +173,15 @@ export default function CasaPage() {
       await load();
     } catch (e) {
       setErro(mensagemDeErro(e));
+      setMembroAlvo(null);
     }
   }
 
   async function regenerar() {
-    if (!confirm("Gerar um convite novo? O link atual para de funcionar imediatamente.")) return;
     setRegenerando(true);
     try {
       await postJson("/api/casa", { acao: "regenerar" });
+      setConfirmandoConvite(false);
       await load();
     } catch (e) {
       setErro(mensagemDeErro(e));
@@ -162,7 +225,7 @@ export default function CasaPage() {
                         )}
                         {podeRemover && (
                           <button
-                            onClick={() => removerMembro(m)}
+                            onClick={() => setMembroAlvo(m)}
                             className="text-sm font-medium text-clay hover:underline"
                           >
                             {m.id === meuId ? "Sair da casa" : "Remover"}
@@ -213,7 +276,7 @@ export default function CasaPage() {
               )}
 
               <button
-                onClick={regenerar}
+                onClick={() => setConfirmandoConvite(true)}
                 disabled={regenerando}
                 className="btn-ghost mt-4 text-sm disabled:opacity-60"
               >
@@ -258,18 +321,185 @@ export default function CasaPage() {
               </p>
 
               <div className="mt-6 rounded-xl border border-clay/25 bg-clay/5 p-4">
-                <p className="text-sm font-medium text-clay">Apagar a conta</p>
-                <p className="mt-1 text-xs text-ink/70">
-                  Apaga a casa, os lançamentos e os cadastros de vocês dois, de forma
-                  definitiva. Não dá para desfazer — baixe seus dados antes.
-                </p>
-                <button onClick={excluir} disabled={excluindo} className="btn-ghost mt-3 text-sm text-clay disabled:opacity-60">
-                  {excluindo ? "Apagando..." : "Apagar tudo definitivamente"}
-                </button>
+                <p className="text-sm font-medium text-clay">Apagar a casa</p>
+                {casa.membros.some((m) => m.id === meuId && m.role === "owner") ? (
+                  <>
+                    <p className="mt-1 text-xs text-ink/70">
+                      Apaga a casa e os dados de vocês. Antes, você baixa o backup e
+                      confirma com o nome da casa e sua senha. Depois de apagar, dá
+                      para restaurar por 30 dias na tela de entrada; passado esse
+                      prazo, a exclusão é definitiva.
+                    </p>
+                    <button onClick={abrirApagar} className="btn-ghost mt-3 text-sm text-clay">
+                      Apagar tudo definitivamente
+                    </button>
+                  </>
+                ) : (
+                  <p className="mt-1 text-xs text-ink/70">
+                    Só quem criou a casa pode apagar a casa. Se você quer sair, use
+                    "Sair da casa" na lista de quem já está aqui.
+                  </p>
+                )}
               </div>
             </section>
           </>
         )}
+
+        <Modal
+          aberto={membroAlvo !== null}
+          titulo={
+            membroAlvo?.id === meuId
+              ? "Sair desta casa?"
+              : `Remover ${membroAlvo?.name ?? ""} da casa?`
+          }
+          aoFechar={() => setMembroAlvo(null)}
+        >
+          <p className="text-sm text-ink/80">
+            {membroAlvo?.id === meuId
+              ? "Você perde o acesso aos lançamentos dela na hora."
+              : "A sessão dela cai na hora e o link de convite é trocado."}
+          </p>
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <button onClick={() => setMembroAlvo(null)} className="btn-ghost text-sm">
+              Não
+            </button>
+            <button onClick={confirmarRemoverMembro} className="btn-primary text-sm">
+              {membroAlvo?.id === meuId ? "Sair da casa" : "Remover"}
+            </button>
+          </div>
+        </Modal>
+
+        <Modal
+          aberto={confirmandoConvite}
+          titulo="Gerar um convite novo?"
+          aoFechar={() => !regenerando && setConfirmandoConvite(false)}
+        >
+          <p className="text-sm text-ink/80">
+            O link atual para de funcionar imediatamente.
+          </p>
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <button
+              onClick={() => setConfirmandoConvite(false)}
+              disabled={regenerando}
+              className="btn-ghost text-sm disabled:opacity-60"
+            >
+              Não
+            </button>
+            <button
+              onClick={regenerar}
+              disabled={regenerando}
+              className="btn-primary text-sm disabled:opacity-60"
+            >
+              {regenerando ? "Gerando..." : "Gerar convite novo"}
+            </button>
+          </div>
+        </Modal>
+
+        <Modal
+          aberto={modalApagar}
+          titulo={apagadaAte ? "Casa apagada" : "Apagar a casa e todos os dados?"}
+          aoFechar={() => !excluindo && setModalApagar(false)}
+        >
+          {apagadaAte ? (
+            <>
+              <p className="text-sm text-ink/80">
+                A casa sumiu do app para todo mundo. Se foi engano, você pode
+                restaurar até{" "}
+                {new Date(apagadaAte).toLocaleDateString("pt-BR", {
+                  day: "2-digit",
+                  month: "2-digit",
+                  year: "numeric",
+                })}{" "}
+                na tela de entrada, com sua senha. Depois disso, a exclusão é
+                definitiva.
+              </p>
+              <div className="mt-5 flex justify-end">
+                <button
+                  onClick={() => signOut({ callbackUrl: "/login" })}
+                  className="btn-primary text-sm"
+                >
+                  Entendi, sair
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <ErroBanner mensagem={erroApagar} />
+              <p className="text-sm font-medium text-ink">1 · O que some</p>
+              {preview ? (
+                <p className="mt-1 text-sm text-ink/80">
+                  Isto apaga, para as {preview.contagens.membros}{" "}
+                  {preview.contagens.membros === 1 ? "pessoa" : "pessoas"} da casa:{" "}
+                  {preview.contagens.lancamentos} lançamentos ·{" "}
+                  {preview.contagens.contasECartoes} contas e cartões ·{" "}
+                  {preview.contagens.divisoes} divisões · {preview.contagens.metas}{" "}
+                  metas · {preview.contagens.contasFixas} contas fixas ·{" "}
+                  {preview.contagens.lotes} lotes de importação, acertos e regras.
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-sage">Contando o que a casa tem...</p>
+              )}
+
+              <p className="mt-4 text-sm font-medium text-ink">2 · Baixe o backup</p>
+              <p className="mt-1 text-sm text-ink/80">
+                {preview?.backupValido
+                  ? "Backup baixado. Ele é a sua cópia dos dados."
+                  : "Sem o backup baixado, não dá para apagar. Ele é a sua cópia dos dados."}
+              </p>
+              <button onClick={baixarBackup} className="btn-ghost mt-2 text-sm">
+                Baixar backup (JSON)
+              </button>
+
+              <p className="mt-4 text-sm font-medium text-ink">3 · Confirme</p>
+              <label className="mt-2 block text-sm text-ink">
+                Digite o nome da casa ({casa?.name})
+                <input
+                  value={nomeDigitado}
+                  onChange={(e) => setNomeDigitado(e.target.value)}
+                  className="input mt-1 w-full"
+                  aria-label="Nome da casa"
+                  autoComplete="off"
+                />
+              </label>
+              <label className="mt-3 block text-sm text-ink">
+                Sua senha
+                <input
+                  type="password"
+                  value={senhaApagar}
+                  onChange={(e) => setSenhaApagar(e.target.value)}
+                  className="input mt-1 w-full"
+                  aria-label="Sua senha"
+                  autoComplete="current-password"
+                />
+              </label>
+              <p className="mt-3 text-xs text-sage">
+                Depois de apagar, a casa fica 30 dias restaurável na tela de
+                entrada. Passado esse prazo, a exclusão é definitiva.
+              </p>
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
+                <button
+                  onClick={() => setModalApagar(false)}
+                  disabled={excluindo}
+                  className="btn-ghost text-sm disabled:opacity-60"
+                >
+                  Não apagar
+                </button>
+                <button
+                  onClick={excluir}
+                  disabled={
+                    excluindo ||
+                    !preview?.backupValido ||
+                    nomeDigitado.trim() !== (casa?.name ?? "") ||
+                    senhaApagar.length === 0
+                  }
+                  className="btn-primary text-sm disabled:opacity-60"
+                >
+                  {excluindo ? "Apagando..." : "Apagar os dados"}
+                </button>
+              </div>
+            </>
+          )}
+        </Modal>
       </main>
     </div>
   );

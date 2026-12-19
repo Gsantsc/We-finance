@@ -125,8 +125,10 @@ describe("@critical DELETE /api/contas-a-pagar", () => {
 
   it("remove quando o id vem na query", async () => {
     vi.mocked(getServerSession).mockResolvedValue(session as any);
+    vi.mocked(deleteBill).mockResolvedValue({ exclusaoId: "exc-1" } as any);
     const res = await DELETE(new NextRequest(`${URL}?id=b1`, { method: "DELETE" }));
     expect(res.status).toBe(200);
-    expect(deleteBill).toHaveBeenCalledWith("house-1", "b1");
+    expect(deleteBill).toHaveBeenCalledWith("house-1", "b1", "user-1");
+    expect((await res.json()).exclusaoId).toBe("exc-1");
   });
 });

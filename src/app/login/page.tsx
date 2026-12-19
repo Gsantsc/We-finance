@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { signIn, getSession } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -36,6 +36,58 @@ function LoginForm() {
   const [naoVerificado, setNaoVerificado] = useState(false);
   const [reenviando, setReenviando] = useState(false);
   const [reenvioOk, setReenvioOk] = useState("");
+  // Casa apagada na graca (2.2.0 Fatia 3a): quem entra e a casa esta
+  // apagada ve o Restaurar aqui, em vez de cair num app vazio.
+  const [casaApagada, setCasaApagada] = useState<{
+    nomeCasa: string;
+    apagadoEm: string;
+    expiraEm: string;
+    podeRestaurar: boolean;
+  } | null>(null);
+  const [senhaRestaurar, setSenhaRestaurar] = useState("");
+  const [restaurando, setRestaurando] = useState(false);
+  const [erroRestaurar, setErroRestaurar] = useState("");
+
+  async function verificarCasaApagada(): Promise<boolean> {
+    try {
+      const res = await fetch("/api/casa/restaurar");
+      if (!res.ok) return false;
+      const dados = await res.json();
+      if (dados?.apagada) {
+        setCasaApagada(dados);
+        return true;
+      }
+    } catch {
+      /* sem sessao ou rede: segue o fluxo normal */
+    }
+    return false;
+  }
+
+  useEffect(() => {
+    void verificarCasaApagada();
+  }, []);
+
+  async function handleRestaurar() {
+    setRestaurando(true);
+    setErroRestaurar("");
+    try {
+      const res = await fetch("/api/casa/restaurar", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ senha: senhaRestaurar }),
+      });
+      const dados = await res.json().catch(() => null);
+      if (!res.ok) {
+        setErroRestaurar(dados?.message ?? "Não consegui restaurar. Tente de novo.");
+        return;
+      }
+      router.push("/inicio");
+    } catch {
+      setErroRestaurar("Não consegui restaurar. Tente de novo.");
+    } finally {
+      setRestaurando(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -55,7 +107,13 @@ function LoginForm() {
       return;
     }
     const session = await getSession();
-    router.push(session?.user?.mustChangePassword ? "/trocar-senha" : "/inicio");
+    if (session?.user?.mustChangePassword) {
+      router.push("/trocar-senha");
+      return;
+    }
+    // Casa apagada: fica aqui, com o Restaurar a vista.
+    if (await verificarCasaApagada()) return;
+    router.push("/inicio");
   }
 
   // Conta criada mas o e-mail de confirmacao nao chegou (falha de
@@ -100,6 +158,58 @@ function LoginForm() {
         >
           {aviso.texto}
         </p>
+      )}
+
+      {casaApagada && (
+        <div className="mt-5 rounded-xl border border-clay/25 bg-clay/5 px-4 py-4">
+          <p className="text-sm font-medium text-clay">
+            Sua casa foi apagada em{" "}
+            {new Date(casaApagada.apagadoEm).toLocaleDateString("pt-BR", {
+              day: "2-digit",
+              month: "2-digit",
+              year: "numeric",
+            })}
+            .
+          </p>
+          <p className="mt-1 text-sm text-ink/80">
+            Dá para restaurar até{" "}
+            {new Date(casaApagada.expiraEm).toLocaleDateString("pt-BR", {
+              day: "2-digit",
+              month: "2-digit",
+              year: "numeric",
+            })}
+            . Depois disso, a exclusão é definitiva.
+          </p>
+          {casaApagada.podeRestaurar ? (
+            <>
+              <label className="mt-3 block text-sm text-ink">
+                Sua senha para restaurar
+                <input
+                  type="password"
+                  value={senhaRestaurar}
+                  onChange={(e) => setSenhaRestaurar(e.target.value)}
+                  className="input mt-1 w-full"
+                  autoComplete="current-password"
+                />
+              </label>
+              {erroRestaurar && (
+                <p className="mt-2 text-sm font-medium text-clay">{erroRestaurar}</p>
+              )}
+              <button
+                onClick={handleRestaurar}
+                disabled={restaurando || senhaRestaurar.length === 0}
+                className="btn-primary mt-3 w-full disabled:opacity-60"
+              >
+                {restaurando ? "Restaurando..." : "Restaurar a casa"}
+              </button>
+            </>
+          ) : (
+            <p className="mt-2 text-sm text-ink/80">
+              Só quem apagou a casa pode restaurar. Peça para essa pessoa entrar
+              e restaurar por aqui.
+            </p>
+          )}
+        </div>
       )}
 
       <form onSubmit={handleSubmit} className="mt-6 space-y-4">

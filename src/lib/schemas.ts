@@ -442,3 +442,14 @@ export const reparoRecusarSchema = z.object({
 export const reparoDesfazerSchema = z.object({
   conversaoId: id,
 });
+
+// Trava do "apagar dados" (2.2.0 Fatia 3a): confirmacao forte com o
+// nome exato da casa + a senha de quem apaga (conferida no servidor).
+export const apagarCasaSchema = z.object({
+  nomeCasa: z.string().trim().min(1).max(120),
+  senha: z.string().min(1).max(200),
+});
+
+export const restaurarCasaSchema = z.object({
+  senha: z.string().min(1).max(200),
+});

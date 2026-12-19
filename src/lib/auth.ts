@@ -1,7 +1,12 @@
 import { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
-import { getUserByEmail, getUserById, getHouseholdIdForUser } from "./repo";
+import {
+  getUserByEmail,
+  getUserById,
+  getHouseholdIdForUser,
+  usuarioTemCasaApagada,
+} from "./repo";
 import { rateLimitExcedido, rateLimitLimpar, rateLimitRegistrarFalha } from "./ratelimit";
 
 // Hash de senha inexistente: comparado quando o email nao esta cadastrado,
@@ -95,6 +100,12 @@ export const authOptions: NextAuthOptions = {
         token.mustChangePassword = (user as any).mustChangePassword;
         token.sv = (user as any).sessionVersion;
         token.householdId = await getHouseholdIdForUser((user as any).id);
+        // Casa apagada na graca (2.2.0 Fatia 3a): sem householdId, mas
+        // com a marca que faz o requireHousehold responder 404 e a
+        // tela de entrada oferecer o Restaurar.
+        token.casaApagada =
+          !token.householdId &&
+          (await usuarioTemCasaApagada((user as any).id));
         return token;
       }
       if (!token.id) return token;
@@ -110,6 +121,9 @@ export const authOptions: NextAuthOptions = {
       }
       token.mustChangePassword = !!fresh.mustChangePassword;
       token.householdId = await getHouseholdIdForUser(token.id as string);
+      token.casaApagada =
+        !token.householdId &&
+        (await usuarioTemCasaApagada(token.id as string));
       return token;
     },
     async session({ session, token }) {
@@ -122,6 +136,7 @@ export const authOptions: NextAuthOptions = {
         (session.user as any).id = token.id as string;
         (session.user as any).householdId = token.householdId as string | null;
         (session.user as any).mustChangePassword = !!token.mustChangePassword;
+        (session.user as any).casaApagada = !!token.casaApagada;
       }
       return session;
     },

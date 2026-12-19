@@ -9,6 +9,7 @@ import { SkeletonLinha } from "@/components/Skeleton";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
 import Money from "@/components/Money";
+import Modal from "@/components/Modal";
 
 type Entity = { id: string; name: string };
 type Goal = {
@@ -61,6 +62,10 @@ export default function MetasPage() {
     monthlyAmount: "",
     targetDate: "",
   });
+  // Modal do Guardar (2.2.0 Fatia 3a): meta alvo + valor digitado.
+  const [guardandoEm, setGuardandoEm] = useState<Goal | null>(null);
+  const [valorGuardar, setValorGuardar] = useState("");
+  const [salvandoAporte, setSalvandoAporte] = useState(false);
 
   async function load() {
     try {
@@ -127,24 +132,39 @@ export default function MetasPage() {
 
   // Grava um APORTE (linha datada em goal_contributions), nao um numero solto.
   // E' o que permite responder "quanto entrou neste mês" no dashboard.
-  async function depositar(id: string) {
-    const valor = prompt("Quanto guardar nesta meta? (use negativo para tirar)");
-    if (valor === null) return;
-    const n = lerValorBR(valor);
+  // O valor entra no modal proprio, com o ja guardado visivel (o
+  // prompt() antigo nao mostrava nada - 2.2.0 Fatia 3a).
+  function depositar(g: Goal) {
+    setGuardandoEm(g);
+    setValorGuardar("");
+    setErro("");
+  }
+
+  async function confirmarGuardar() {
+    const g = guardandoEm;
+    if (!g) return;
+    const n = lerValorBR(valorGuardar);
     if (n === null) {
-      setErro(`Não entendi o valor "${valor}". Use por exemplo 1.500,50 ou 1500,50.`);
+      setErro(`Não entendi o valor "${valorGuardar}". Use por exemplo 1.500,50 ou 1500,50.`);
       return;
     }
-    if (n === 0) return;
+    if (n === 0) {
+      setGuardandoEm(null);
+      return;
+    }
+    setSalvandoAporte(true);
     try {
       await postJson("/api/metas/aportes", {
-        goalId: id,
+        goalId: g.id,
         amount: n,
         date: dataDeHojeSP(),
       });
+      setGuardandoEm(null);
       await load();
     } catch (err) {
       setErro(mensagemDeErro(err));
+    } finally {
+      setSalvandoAporte(false);
     }
   }
 
@@ -153,8 +173,9 @@ export default function MetasPage() {
   // apagado, e a meta continuava la. deleteJson passa pelo mesmo unwrap.
   async function remover(id: string) {
     try {
-      await deleteJson(`/api/metas?id=${id}`);
+      const r = await deleteJson<{ exclusaoId?: string }>(`/api/metas?id=${id}`);
       await load();
+      return r.exclusaoId;
     } catch (err) {
       setErro(mensagemDeErro(err));
     }
@@ -311,7 +332,7 @@ export default function MetasPage() {
 
               <div className="mt-4 flex items-center justify-between gap-3 text-sm">
                 <button
-                  onClick={() => depositar(g.id)}
+                  onClick={() => depositar(g)}
                   className="rounded-lg bg-honey/15 px-3 py-1.5 font-semibold text-honey-deep hover:bg-honey/25"
                 >
                   Guardar
@@ -331,6 +352,63 @@ export default function MetasPage() {
             <p className="text-sm text-sage">Nenhuma meta ainda. Crie uma em "Nova meta".</p>
           )}
         </div>
+
+        <Modal
+          aberto={guardandoEm !== null}
+          titulo={guardandoEm ? `Guardar em "${guardandoEm.name}"` : "Guardar"}
+          aoFechar={() => !salvandoAporte && setGuardandoEm(null)}
+        >
+          {guardandoEm && (
+            <>
+              <p className="text-sm text-ink/80">
+                Já guardado:{" "}
+                <strong>
+                  <Money
+                    valor={progresso[guardandoEm.id]?.contributedTotal ?? guardandoEm.currentAmount}
+                    fluxo="neutro"
+                    semCor
+                  />
+                </strong>{" "}
+                de <Money valor={guardandoEm.targetAmount} fluxo="neutro" semCor />
+                {" · "}falta{" "}
+                <Money
+                  valor={progresso[guardandoEm.id]?.restante ?? guardandoEm.restante}
+                  fluxo="neutro"
+                  semCor
+                />
+                .
+              </p>
+              <label className="mt-4 block text-sm text-ink">
+                Quanto guardar? (use negativo para tirar)
+                <input
+                  value={valorGuardar}
+                  onChange={(e) => setValorGuardar(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && confirmarGuardar()}
+                  placeholder="Ex.: 500,00"
+                  inputMode="decimal"
+                  className="input mt-1 w-full"
+                  aria-label="Valor a guardar"
+                />
+              </label>
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
+                <button
+                  onClick={() => setGuardandoEm(null)}
+                  disabled={salvandoAporte}
+                  className="btn-ghost text-sm disabled:opacity-60"
+                >
+                  Cancelar
+                </button>
+                <button
+                  onClick={confirmarGuardar}
+                  disabled={salvandoAporte}
+                  className="btn-primary text-sm disabled:opacity-60"
+                >
+                  {salvandoAporte ? "Guardando..." : "Guardar"}
+                </button>
+              </div>
+            </>
+          )}
+        </Modal>
       </main>
     </div>
   );

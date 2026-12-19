@@ -69,13 +69,13 @@ export async function PATCH(req: NextRequest) {
 // Apaga transferencia feita (?groupId=) ou cancela programada (?programadaId=).
 export async function DELETE(req: NextRequest) {
   return handle(async () => {
-    const { householdId } = await requireHousehold();
+    const { session, householdId } = await requireHousehold();
     const params = new URL(req.url).searchParams;
     const groupId = params.get("groupId");
     const programadaId = params.get("programadaId");
     if (groupId) {
-      await deleteTransfer(householdId, groupId);
-      return { ok: true };
+      const { exclusaoId } = await deleteTransfer(householdId, groupId, session.user.id);
+      return { ok: true, exclusaoId };
     }
     if (programadaId) {
       await cancelScheduledTransfer(householdId, programadaId);

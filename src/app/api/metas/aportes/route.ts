@@ -36,10 +36,10 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   return handle(async () => {
-    const { householdId } = await requireHousehold();
+    const { session, householdId } = await requireHousehold();
     const id = new URL(req.url).searchParams.get("id");
     if (!id) throw new ApiError("Informe o id do aporte a remover.");
-    await deleteGoalContribution(householdId, id);
-    return { ok: true };
+    const { exclusaoId } = await deleteGoalContribution(householdId, id, session.user.id);
+    return { ok: true, exclusaoId };
   });
 }

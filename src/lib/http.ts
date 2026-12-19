@@ -60,6 +60,15 @@ export function deleteJson<T>(url: string): Promise<T> {
   return fetch(url, { method: "DELETE" }).then(unwrap);
 }
 
+// DELETE com corpo (o apagar casa manda { nomeCasa, senha }).
+export function deleteJsonComCorpo<T>(url: string, body: unknown): Promise<T> {
+  return fetch(url, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then(unwrap);
+}
+
 // Texto pronto para o ErroBanner a partir de qualquer excecao capturada numa
 // tela. Erro de rede (fetch rejeitado) nao tem "message" util, entao vira aviso
 // de conexao em vez de "Failed to fetch".

@@ -99,6 +99,12 @@ vi.mock("@/lib/repo", () => ({
   marcarSetup: vi.fn(),
   exportarDadosDaCasa: vi.fn(),
   excluirCasaEDados: vi.fn(),
+  previewExclusaoCasa: vi.fn(),
+  registrarBackupBaixado: vi.fn(),
+  apagarCasaComTrava: vi.fn(),
+  estadoCasaApagada: vi.fn(),
+  restaurarCasa: vi.fn(),
+  restaurarExclusao: vi.fn(),
   extratoParaExportacao: vi.fn(),
   dashboardMonth: vi.fn(),
   monthlySummary: vi.fn(),
@@ -122,6 +128,9 @@ import { config } from "@/proxy";
 import { GET as GET_CARTOES, POST as POST_CARTOES } from "@/app/api/cartoes/route";
 import { GET as GET_CASA, POST as POST_CASA } from "@/app/api/casa/route";
 import { GET as GET_CASA_DADOS, DELETE as DELETE_CASA_DADOS } from "@/app/api/casa/dados/route";
+import { GET as GET_CASA_PREVIEW } from "@/app/api/casa/dados/preview/route";
+import { GET as GET_CASA_RESTAURAR, POST as POST_CASA_RESTAURAR } from "@/app/api/casa/restaurar/route";
+import { POST as POST_EXCLUSAO_RESTAURAR } from "@/app/api/exclusoes/[id]/restaurar/route";
 import { GET as GET_CATEGORIAS } from "@/app/api/categorias/route";
 import {
   GET as GET_CONTAS_PAGAR,
@@ -213,7 +222,10 @@ const MATRIZ: Record<string, string[]> = {
   "auth/trocar-senha": ["editar (sessao)"],
   cartoes: ["ler", "criar (pagar fatura)"],
   casa: ["ler", "editar (pix/setup/convite)"],
-  "casa/dados": ["ler (exportar)", "apagar (a propria casa)"],
+  "casa/dados": ["ler (exportar)", "apagar (a propria casa, com trava)"],
+  "casa/dados/preview": ["ler (contagens do apagar)"],
+  "casa/restaurar": ["ler (estado da graca)", "criar (restaurar a propria casa)"],
+  "exclusoes/[id]/restaurar": ["criar (desfazer exclusao da propria casa)"],
   categorias: ["ler"],
   "contas-a-pagar": ["ler", "criar", "editar", "apagar"],
   "contas-a-pagar/gerar": ["criar (materializar fixas)"],
@@ -635,13 +647,47 @@ describe("@security matriz cross-household: escopo sempre e' a casa da sessao", 
     expect(repo.marcarSetup).toHaveBeenCalledWith(CASA_A, "concluir");
   });
 
-  it("GET /api/casa/dados exporta so a casa da sessao; DELETE idem", async () => {
+  it("GET /api/casa/dados exporta so a casa da sessao e registra o backup; DELETE idem", async () => {
     const res = await GET_CASA_DADOS();
     expect(res.status).toBe(200);
     expect(repo.exportarDadosDaCasa).toHaveBeenCalledWith(CASA_A);
-    const del = await DELETE_CASA_DADOS(req("DELETE", "casa/dados?confirmacao=APAGAR"));
+    expect(repo.registrarBackupBaixado).toHaveBeenCalledWith(CASA_A);
+    const del = await DELETE_CASA_DADOS(
+      req("DELETE", "casa/dados", { nomeCasa: "Casa A", senha: "segredo" })
+    );
     expect(del.status).toBe(200);
-    expect(repo.excluirCasaEDados).toHaveBeenCalledWith(CASA_A);
+    expect(repo.apagarCasaComTrava).toHaveBeenCalledWith(CASA_A, "user-a", {
+      nomeCasa: "Casa A",
+      senha: "segredo",
+    });
+    // O contrato antigo (?confirmacao=APAGAR) nao existe mais.
+    const antigo = await DELETE_CASA_DADOS(req("DELETE", "casa/dados?confirmacao=APAGAR"));
+    expect(antigo.status).toBe(400);
+  });
+
+  it("GET /api/casa/dados/preview conta so a casa da sessao", async () => {
+    const res = await GET_CASA_PREVIEW();
+    expect(res.status).toBe(200);
+    expect(repo.previewExclusaoCasa).toHaveBeenCalledWith(CASA_A, "user-a");
+  });
+
+  it("casa/restaurar resolve pelo usuario da sessao (casa apagada nao tem householdId)", async () => {
+    vi.mocked(repo.estadoCasaApagada).mockResolvedValue({ apagada: false } as any);
+    const res = await GET_CASA_RESTAURAR();
+    expect(res.status).toBe(200);
+    expect(repo.estadoCasaApagada).toHaveBeenCalledWith("user-a");
+    const post = await POST_CASA_RESTAURAR(req("POST", "casa/restaurar", { senha: "segredo" }));
+    expect(post.status).toBe(200);
+    expect(repo.restaurarCasa).toHaveBeenCalledWith("user-a", "segredo");
+  });
+
+  it("POST /api/exclusoes/:id/restaurar de outra casa -> 404", async () => {
+    vi.mocked(repo.restaurarExclusao).mockRejectedValue(naoEncontrado());
+    const res = await POST_EXCLUSAO_RESTAURAR(req("POST", `exclusoes/${RECURSO_B}/restaurar`, {}), {
+      params: Promise.resolve({ id: RECURSO_B }),
+    });
+    expect(res.status).toBe(404);
+    expect(repo.restaurarExclusao).toHaveBeenCalledWith(CASA_A, RECURSO_B);
   });
 
   it("GET /api/categorias exige sessao com casa (categorias sao globais)", async () => {

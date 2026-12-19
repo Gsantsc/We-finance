@@ -15,7 +15,7 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   return handle(async () => {
-    const { householdId } = await requireHousehold();
+    const { session, householdId } = await requireHousehold();
     const p = new URL(req.url).searchParams;
     const id = p.get("id");
     if (!id) throw new ApiError("Informe o lançamento a excluir.");
@@ -23,7 +23,8 @@ export async function DELETE(req: NextRequest) {
     return excluirLancamento(
       householdId,
       id,
-      escopo === "esta_e_futuras" ? "esta_e_futuras" : "so_esta"
+      escopo === "esta_e_futuras" ? "esta_e_futuras" : "so_esta",
+      session.user.id
     );
   });
 }

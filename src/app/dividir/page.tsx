@@ -7,6 +7,8 @@ import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import Money from "@/components/Money";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
+import Modal from "@/components/Modal";
+import { avisarApagado } from "@/components/AvisoDesfazer";
 import { formatDateBR, nomesMeses } from "@/lib/formato";
 import { addMonthKey, mesDeHojeSP } from "@/lib/rules";
 import {
@@ -132,10 +134,16 @@ function DividirConteudo() {
     }
   }
 
-  async function removerDivisao(item: Item) {
+  const [tirandoItem, setTirandoItem] = useState<Item | null>(null);
+
+  async function confirmarRemoverDivisao() {
+    const item = tirandoItem;
+    if (!item) return;
     setOcupado(item.id);
     try {
-      await deleteJson(`/api/dividir?id=${item.id}`);
+      const r = await deleteJson<{ exclusaoId?: string }>(`/api/dividir?id=${item.id}`);
+      setTirandoItem(null);
+      avisarApagado(r.exclusaoId);
       await load();
       setErro("");
     } catch (e) {
@@ -350,7 +358,7 @@ function DividirConteudo() {
                               {item.status === "acertado" ? "Reabrir" : "Acertado"}
                             </button>
                             <button
-                              onClick={() => removerDivisao(item)}
+                              onClick={() => setTirandoItem(item)}
                               disabled={ocupado === item.id}
                               className="btn-ghost text-xs text-clay disabled:opacity-60"
                             >
@@ -411,6 +419,33 @@ function DividirConteudo() {
             </div>
           </section>
         )}
+
+        <Modal
+          aberto={tirandoItem !== null}
+          titulo={`Tirar "${tirandoItem?.descricao ?? ""}" da divisão?`}
+          aoFechar={() => !ocupado && setTirandoItem(null)}
+        >
+          <p className="text-sm text-ink/80">
+            A parte de {tirandoItem?.pessoa} neste gasto sai do acerto. Se tirar
+            sem querer, dá para desfazer logo em seguida.
+          </p>
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <button
+              onClick={() => setTirandoItem(null)}
+              disabled={ocupado !== null}
+              className="btn-ghost text-sm disabled:opacity-60"
+            >
+              Não tirar
+            </button>
+            <button
+              onClick={confirmarRemoverDivisao}
+              disabled={ocupado !== null}
+              className="btn-primary text-sm disabled:opacity-60"
+            >
+              {ocupado ? "Tirando..." : "Tirar da divisão"}
+            </button>
+          </div>
+        </Modal>
       </main>
     </div>
   );

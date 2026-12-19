@@ -43,10 +43,10 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   return handle(async () => {
-    const { householdId } = await requireHousehold();
+    const { session, householdId } = await requireHousehold();
     const id = new URL(req.url).searchParams.get("id");
     if (!id) throw new ApiError("Informe o id da regra a remover.");
-    await deleteRule(householdId, id);
-    return { ok: true };
+    const { exclusaoId } = await deleteRule(householdId, id, session.user.id);
+    return { ok: true, exclusaoId };
   });
 }

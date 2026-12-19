@@ -16,6 +16,8 @@ import ErroBanner from "@/components/ErroBanner";
 import Money from "@/components/Money";
 import { SkeletonLinha } from "@/components/Skeleton";
 import { deleteJson, getJson, postJson, mensagemDeErro } from "@/lib/http";
+import Modal from "@/components/Modal";
+import { avisarApagado } from "@/components/AvisoDesfazer";
 import { formatDateBR, nomesMeses, rotuloMesCurto } from "@/lib/formato";
 import { addMonthKey, dataDeHojeSP, mesDeHojeSP } from "@/lib/rules";
 
@@ -85,6 +87,8 @@ function ContasAPagar() {
   const [filtroCategoria, setFiltroCategoria] = useState("");
   const [filtroDono, setFiltroDono] = useState("");
   const [semConta, setSemConta] = useState<string[]>([]);
+  // Item aguardando a escolha do modal de apagar (2.2.0 Fatia 3a).
+  const [apagandoItem, setApagandoItem] = useState<Item | null>(null);
 
   const carregar = useCallback(async (chave: string) => {
     setCarregando(true);
@@ -127,23 +131,25 @@ function ContasAPagar() {
     }
   }
 
-  async function excluir(item: Item) {
-    // Em parcela, apagar "esta" e apagar "as futuras" sao acoes diferentes o
-    // bastante para merecerem pergunta - nao um confirm generico.
-    let escopo = "so_esta";
-    if (item.groupId) {
-      const futuras = confirm(
-        `"${item.descricao}" é parcela ${item.parcela}/${item.parcelaTotal}.\n\n` +
-          `OK = apagar esta E todas as futuras.\n` +
-          `Cancelar = apagar somente esta.`
-      );
-      escopo = futuras ? "esta_e_futuras" : "so_esta";
-    } else if (!confirm(`Apagar "${item.descricao}"?`)) {
-      return;
-    }
+  // Em parcela, apagar "esta" e apagar "as futuras" sao acoes
+  // diferentes o bastante para merecerem pergunta - no modal proprio,
+  // com as tres saidas explicitas. O confirm() antigo tinha a
+  // armadilha de "Cancelar" apagar so esta parcela (nao existia
+  // "nao apagar nada"); aqui nao apagar e um botao de verdade.
+  function excluir(item: Item) {
+    setApagandoItem(item);
+  }
+
+  async function confirmarExcluir(escopo: "so_esta" | "esta_e_futuras") {
+    const item = apagandoItem;
+    if (!item) return;
     setOcupado(item.id);
     try {
-      await deleteJson(`/api/contas-a-pagar/lancamento?id=${item.id}&escopo=${escopo}`);
+      const r = await deleteJson<{ exclusaoId?: string | null }>(
+        `/api/contas-a-pagar/lancamento?id=${item.id}&escopo=${escopo}`
+      );
+      setApagandoItem(null);
+      avisarApagado(r.exclusaoId);
       await carregar(mes);
     } catch (e) {
       setErro(mensagemDeErro(e));
@@ -338,6 +344,70 @@ function ContasAPagar() {
 
         <Recorrencias aoMudar={() => carregar(mes)} />
 
+        <Modal
+          aberto={apagandoItem !== null}
+          titulo={
+            apagandoItem?.groupId
+              ? `Apagar "${apagandoItem.descricao}"?`
+              : `Apagar "${apagandoItem?.descricao ?? ""}"?`
+          }
+          aoFechar={() => !ocupado && setApagandoItem(null)}
+        >
+          {apagandoItem?.groupId ? (
+            <>
+              <p className="text-sm text-ink/80">
+                É a parcela {apagandoItem.parcela}/{apagandoItem.parcelaTotal}. O que
+                você quer apagar?
+              </p>
+              <div className="mt-5 flex flex-col gap-2">
+                <button
+                  onClick={() => confirmarExcluir("so_esta")}
+                  disabled={ocupado !== null}
+                  className="btn-ghost text-left text-sm disabled:opacity-60"
+                >
+                  Apagar só esta parcela
+                </button>
+                <button
+                  onClick={() => confirmarExcluir("esta_e_futuras")}
+                  disabled={ocupado !== null}
+                  className="btn-primary text-left text-sm disabled:opacity-60"
+                >
+                  Apagar esta e todas as futuras
+                </button>
+                <button
+                  onClick={() => setApagandoItem(null)}
+                  disabled={ocupado !== null}
+                  className="btn-ghost text-left text-sm disabled:opacity-60"
+                >
+                  Não apagar nada
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-sage">
+                Se apagar sem querer, dá para desfazer logo em seguida.
+              </p>
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
+                <button
+                  onClick={() => setApagandoItem(null)}
+                  disabled={ocupado !== null}
+                  className="btn-ghost text-sm disabled:opacity-60"
+                >
+                  Não apagar
+                </button>
+                <button
+                  onClick={() => confirmarExcluir("so_esta")}
+                  disabled={ocupado !== null}
+                  className="btn-primary text-sm disabled:opacity-60"
+                >
+                  {ocupado ? "Apagando..." : "Apagar"}
+                </button>
+              </div>
+            </>
+          )}
+        </Modal>
+
         <section className="space-y-3">
           <div>
             <h2 className="eyebrow">Próximos 12 meses</h2>
@@ -431,10 +501,15 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
     }
   }
 
-  async function remover(b: Bill) {
-    if (!confirm(`Parar de gerar "${b.name}" todo mês?\n\nOs lançamentos já criados continuam.`)) return;
+  const [parandoBill, setParandoBill] = useState<Bill | null>(null);
+
+  async function confirmarParar() {
+    const b = parandoBill;
+    if (!b) return;
     try {
-      await deleteJson(`/api/contas-a-pagar?id=${b.id}`);
+      const r = await deleteJson<{ exclusaoId?: string | null }>(`/api/contas-a-pagar?id=${b.id}`);
+      setParandoBill(null);
+      avisarApagado(r.exclusaoId);
       await carregar();
       aoMudar();
     } catch (err) {
@@ -481,13 +556,32 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
                   <span className="ml-2 text-xs text-sage">todo dia {b.dueDay}</span>
                 </span>
                 <Money valor={b.amount} fluxo="saida" />
-                <button onClick={() => remover(b)} className="text-sage hover:text-clay">apagar</button>
+                <button onClick={() => setParandoBill(b)} className="text-sage hover:text-clay">apagar</button>
               </li>
             ))}
             {bills.length === 0 && <li className="py-3 text-sm text-sage">Nenhuma conta fixa cadastrada.</li>}
           </ul>
         </div>
       )}
+
+      <Modal
+        aberto={parandoBill !== null}
+        titulo={`Parar de gerar "${parandoBill?.name ?? ""}" todo mês?`}
+        aoFechar={() => setParandoBill(null)}
+      >
+        <p className="text-sm text-ink/80">
+          Os lançamentos já criados continuam. Se apagar sem querer, dá para
+          desfazer logo em seguida.
+        </p>
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <button onClick={() => setParandoBill(null)} className="btn-ghost text-sm">
+            Não apagar
+          </button>
+          <button onClick={confirmarParar} className="btn-primary text-sm">
+            Parar de gerar
+          </button>
+        </div>
+      </Modal>
     </section>
   );
 }

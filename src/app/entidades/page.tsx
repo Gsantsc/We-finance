@@ -95,9 +95,10 @@ export default function EntidadesPage() {
   async function apagar(ent: Entity) {
     setOcupado(ent.id);
     try {
-      await deleteJson(`/api/entidades?id=${ent.id}`);
+      const r = await deleteJson<{ exclusaoId?: string }>(`/api/entidades?id=${ent.id}`);
       await load();
       setErro("");
+      return r.exclusaoId;
     } catch (err) {
       // A recusa do servidor ja vem explicando o que fazer (ver exclusao.ts).
       setErro(mensagemDeErro(err));

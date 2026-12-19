@@ -172,6 +172,14 @@ async function aplicarSeedELinhasExtras() {
     insert into public.categorization_rules (id, household_id, match_type, pattern, category_id, priority, active)
     values ('rls-rule-b', 'seed-house-b', 'contains', 'mercado', (select id from public.categories where name = 'Mercado'), 1, true)
     on conflict (id) do nothing;
+
+    insert into public.casas_apagadas (id, household_id, snapshot, apagado_por, apagado_em, expira_em)
+    values ('rls-casa-apagada-b', 'seed-house-b', '{"casa": "B"}'::jsonb, 'seed-user-caio', '2026-12-19T12:00:00.000Z', '2027-01-18T12:00:00.000Z')
+    on conflict (id) do nothing;
+
+    insert into public.exclusoes_restauraveis (id, household_id, tipo, retrato, apagado_por, apagado_em, expira_em)
+    values ('rls-exclusao-b', 'seed-house-b', 'lancamento', '{"tabelas": {}, "saldos": []}'::jsonb, 'seed-user-caio', '2026-12-19T12:00:00.000Z', '2027-01-18T12:00:00.000Z')
+    on conflict (id) do nothing;
   `);
   console.log("ok   linhas extras da Casa B");
 }
@@ -267,6 +275,8 @@ async function conferirIsolamento() {
     ["invoice_tax_breakdown (via nota)", `SELECT count(*) AS valor FROM invoice_tax_breakdown WHERE invoice_id = 'rls-invoice-b'`],
     ["monthly_closings", `SELECT count(*) AS valor FROM monthly_closings WHERE household_id = 'seed-house-b'`],
     ["tax_profiles", `SELECT count(*) AS valor FROM tax_profiles WHERE household_id = 'seed-house-b'`],
+    ["casas_apagadas", `SELECT count(*) AS valor FROM casas_apagadas WHERE household_id = 'seed-house-b'`],
+    ["exclusoes_restauraveis", `SELECT count(*) AS valor FROM exclusoes_restauraveis WHERE household_id = 'seed-house-b'`],
     ["households", `SELECT count(*) AS valor FROM households WHERE id = 'seed-house-b'`],
     ["household_members (outro usuario)", `SELECT count(*) AS valor FROM household_members WHERE household_id = 'seed-house-b'`],
     ["users (outro usuario)", `SELECT count(*) AS valor FROM users WHERE id = 'seed-user-caio'`],

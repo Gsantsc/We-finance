@@ -4,10 +4,11 @@ vi.mock("@/lib/repo", () => ({
   getUserByEmail: vi.fn(),
   getUserById: vi.fn(),
   getHouseholdIdForUser: vi.fn(),
+  usuarioTemCasaApagada: vi.fn().mockResolvedValue(false),
 }));
 
 import { authOptions } from "@/lib/auth";
-import { getUserById, getHouseholdIdForUser } from "@/lib/repo";
+import { getUserById, getHouseholdIdForUser, usuarioTemCasaApagada } from "@/lib/repo";
 
 const jwt = authOptions.callbacks!.jwt!;
 const session = authOptions.callbacks!.session!;
@@ -69,6 +70,24 @@ describe("revogacao de sessao (session_version)", () => {
     vi.mocked(getUserById).mockResolvedValue(undefined);
     const token = await jwt({ token: { id: "u9", sv: 1 } as any } as any);
     expect(token.id).toBeUndefined(); // claims vazios = token revogado
+  });
+
+  it("casa apagada: token sem householdId e com casaApagada (2.2.0 Fatia 3a)", async () => {
+    vi.mocked(getUserById).mockResolvedValue({ id: "u1", sessionVersion: 2, mustChangePassword: false } as any);
+    vi.mocked(getHouseholdIdForUser).mockResolvedValue(null);
+    vi.mocked(usuarioTemCasaApagada).mockResolvedValue(true);
+    const token = await jwt({ token: { id: "u1", sv: 2, householdId: "casa-1" } as any } as any);
+    expect(token.householdId).toBeNull();
+    expect(token.casaApagada).toBe(true);
+  });
+
+  it("sem casa e sem casa apagada: casaApagada fica falso", async () => {
+    vi.mocked(getUserById).mockResolvedValue({ id: "u2", sessionVersion: 5, mustChangePassword: false } as any);
+    vi.mocked(getHouseholdIdForUser).mockResolvedValue(null);
+    vi.mocked(usuarioTemCasaApagada).mockResolvedValue(false);
+    const token = await jwt({ token: { id: "u2", sv: 5 } as any } as any);
+    expect(token.householdId).toBeNull();
+    expect(token.casaApagada).toBe(false);
   });
 
   it("sessao de token revogado nao tem usuario (API responde 401)", async () => {

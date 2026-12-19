@@ -561,7 +561,22 @@ E as regras de sempre:
   registrado), mostra o antes/depois de cada mês e converte item a
   item com confirmação — saldos preservados, snapshot com Desfazer,
   recusado não volta a ser sugerido, dividido/estorno vai para
-  revisão manual. Migration `0029`.
+  revisão manual. Migration `0029`. **Fatia 3a (trava do "apagar
+  dados"):** apagar a casa deixou de ser um DELETE em 3 toques — o
+  modal próprio mostra as contagens reais da casa, baixar o backup
+  JSON é passo obrigatório (vale 60 minutos), a confirmação forte é
+  nome da casa + senha conferidos no servidor (erro genérico, rate
+  limit) e só quem criou a casa apaga. Depois de apagar, a casa some
+  do app e fica 30 dias restaurável na tela de entrada (snapshot em
+  `casas_apagadas` + `households.deleted_at`); expirada a graça, o
+  purge oportunista elimina de vez (LGPD). As exclusões do dia a dia
+  (lançamento, transferência, conta fixa, meta, aporte, conta,
+  divisão, orçamento, regra, divisão de gasto) gravam retrato em
+  `exclusoes_restauraveis` e ganham "Apagado · Desfazer" — zero
+  `confirm()`/`prompt()` no produto (o diálogo de parcela em A pagar
+  tem as três saídas explícitas e Guardar em Metas virou modal).
+  Migration `0030`. Prova descartável: `scripts/prova-3a-repo.ts`
+  (gates + repo real, 48 verificações).
 
 **Pronto agora (Fase 1):**
 - Login individual para você e sua esposa.

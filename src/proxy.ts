@@ -58,6 +58,8 @@ export const config = {
     "/api/cartoes/:path*",
     "/api/estornos/:path*",
     "/api/reparo/:path*",
+    // 2.2.0 Fatia 3a: Desfazer das exclusoes do dia a dia.
+    "/api/exclusoes/:path*",
     "/reparar/:path*",
   ],
 };

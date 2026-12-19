@@ -117,8 +117,9 @@ export default function RegrasPage() {
 
   async function remover(id: string) {
     try {
-      await deleteJson(`/api/regras?id=${id}`);
+      const r = await deleteJson<{ exclusaoId?: string }>(`/api/regras?id=${id}`);
       await load();
+      return r.exclusaoId;
     } catch (err) {
       setErro(mensagemDeErro(err));
     }

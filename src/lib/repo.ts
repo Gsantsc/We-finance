@@ -13,7 +13,19 @@
 // na borda deste modulo, entao as telas nao precisam saber de centavos.
 
 import { randomBytes, createHash } from "node:crypto";
+import bcrypt from "bcryptjs";
 import { sql, newId, nowIso } from "./db";
+import {
+  MENSAGEM_CONFIRMACAO_INVALIDA,
+  backupValido,
+  dentroDaGraca,
+  expiraEmGraca,
+} from "./apagarDados";
+import {
+  rateLimitExcedido,
+  rateLimitLimpar,
+  rateLimitRegistrarFalha,
+} from "./ratelimit";
 import type postgres from "postgres";
 import type { InstallmentMode } from "./rules";
 import {
@@ -208,29 +220,34 @@ export async function setUserPassword(userId: string, passwordHash: string): Pro
 //
 // Escopo e' a CASA, nao a pessoa: as duas compartilham o mesmo ledger e separar
 // "meus" lancamentos dos "dela" nao faria sentido num app feito para casal.
-export async function exportarDadosDaCasa(householdId: string): Promise<Row> {
+export async function exportarDadosDaCasa(
+  householdId: string,
+  // Dentro de uma transacao, quem chama passa o tx (o snapshot do
+  // apagar casa nasce na mesma transacao que marca deleted_at).
+  client: postgres.Sql | postgres.TransactionSql = sql
+): Promise<Row> {
   const [casa, membros, entidades, contas, transacoes, metas, aportes, contasAPagar, orcamentos, regras, lotes, divisoes, programadas, pagamentosFatura, reparos, reparosRecusados] =
     await Promise.all([
-      sql`SELECT id, name, created_at, pix_key FROM households WHERE id = ${householdId}`,
-      sql`SELECT u.id, u.name, u.email, u.created_at, hm.role, hm.joined_at
+      client`SELECT id, name, created_at, pix_key FROM households WHERE id = ${householdId}`,
+      client`SELECT u.id, u.name, u.email, u.created_at, hm.role, hm.joined_at
           FROM users u JOIN household_members hm ON hm.user_id = u.id
           WHERE hm.household_id = ${householdId}`,
-      sql`SELECT * FROM entities WHERE household_id = ${householdId}`,
-      sql`SELECT * FROM accounts WHERE household_id = ${householdId}`,
-      sql`SELECT t.* FROM transactions t
+      client`SELECT * FROM entities WHERE household_id = ${householdId}`,
+      client`SELECT * FROM accounts WHERE household_id = ${householdId}`,
+      client`SELECT t.* FROM transactions t
           JOIN accounts a ON a.id = t.account_id
           WHERE a.household_id = ${householdId} ORDER BY t.date`,
-      sql`SELECT * FROM goals WHERE household_id = ${householdId}`,
-      sql`SELECT * FROM goal_contributions WHERE household_id = ${householdId} ORDER BY date`,
-      sql`SELECT * FROM bills WHERE household_id = ${householdId}`,
-      sql`SELECT * FROM budgets WHERE household_id = ${householdId}`,
-      sql`SELECT * FROM categorization_rules WHERE household_id = ${householdId}`,
-      sql`SELECT * FROM import_batches WHERE household_id = ${householdId}`,
-      sql`SELECT * FROM transaction_splits WHERE household_id = ${householdId} ORDER BY month, person_name`,
-      sql`SELECT * FROM scheduled_transfers WHERE household_id = ${householdId} ORDER BY scheduled_date`,
-      sql`SELECT * FROM card_payments WHERE household_id = ${householdId} ORDER BY date`,
-      sql`SELECT * FROM reparo_conversoes WHERE household_id = ${householdId} ORDER BY created_at`,
-      sql`SELECT * FROM reparo_recusados WHERE household_id = ${householdId} ORDER BY created_at`,
+      client`SELECT * FROM goals WHERE household_id = ${householdId}`,
+      client`SELECT * FROM goal_contributions WHERE household_id = ${householdId} ORDER BY date`,
+      client`SELECT * FROM bills WHERE household_id = ${householdId}`,
+      client`SELECT * FROM budgets WHERE household_id = ${householdId}`,
+      client`SELECT * FROM categorization_rules WHERE household_id = ${householdId}`,
+      client`SELECT * FROM import_batches WHERE household_id = ${householdId}`,
+      client`SELECT * FROM transaction_splits WHERE household_id = ${householdId} ORDER BY month, person_name`,
+      client`SELECT * FROM scheduled_transfers WHERE household_id = ${householdId} ORDER BY scheduled_date`,
+      client`SELECT * FROM card_payments WHERE household_id = ${householdId} ORDER BY date`,
+      client`SELECT * FROM reparo_conversoes WHERE household_id = ${householdId} ORDER BY created_at`,
+      client`SELECT * FROM reparo_recusados WHERE household_id = ${householdId} ORDER BY created_at`,
     ]);
 
   return {
@@ -304,6 +321,370 @@ export async function excluirCasaEDados(householdId: string): Promise<Row> {
 
     return contagem;
   });
+}
+
+// ---------- Trava do "apagar dados" (2.2.0 Fatia 3a) ----------
+//
+// Apagar a casa deixou de ser DELETE fisico em 3 toques. O fluxo novo:
+// preview com contagens reais -> backup baixado (registrado, vale 60
+// min) -> nome da casa + senha conferidos no servidor -> snapshot em
+// casas_apagadas + households.deleted_at + sessoes revogadas. Durante
+// 30 dias a casa some do app mas os dados continuam no banco:
+// restaurar e limpar deleted_at (o snapshot e a rede de seguranca e a
+// prova do que existia, nao a fonte da restauracao). Expirada a graca,
+// purgarCasasExpiradas executa o excluirCasaEDados acima - a
+// eliminacao definitiva (LGPD art. 18, VI) acontece, 30 dias depois.
+
+const JANELA_RATE_LIMIT_MS = 15 * 60 * 1000;
+const MAX_FALHAS_CONFIRMACAO = 5;
+
+// Contagens reais da casa, com as MESMAS tabelas que o apagar alcanca:
+// o numero mostrado no modal e o numero que some (conferido em teste
+// contra o banco). Somente leitura.
+export async function previewExclusaoCasa(
+  householdId: string,
+  userId: string,
+  agoraMs: number = Date.now()
+): Promise<Row> {
+  const [casa] = await sql`
+    SELECT name, backup_baixado_em FROM households WHERE id = ${householdId}
+  `;
+  if (!casa) throw new ApiError("Casa não encontrada", 404);
+  const [vinculo] = await sql`
+    SELECT role FROM household_members
+    WHERE household_id = ${householdId} AND user_id = ${userId}
+  `;
+  const [c] = await sql`
+    SELECT
+      (SELECT count(*)::int FROM transactions t JOIN accounts a ON a.id = t.account_id
+        WHERE a.household_id = ${householdId}) AS lancamentos,
+      (SELECT count(*)::int FROM accounts WHERE household_id = ${householdId}) AS contas,
+      (SELECT count(*)::int FROM accounts WHERE household_id = ${householdId} AND type = 'CARTAO') AS cartoes,
+      (SELECT count(*)::int FROM entities WHERE household_id = ${householdId}) AS divisoes,
+      (SELECT count(*)::int FROM goals WHERE household_id = ${householdId}) AS metas,
+      (SELECT count(*)::int FROM goal_contributions WHERE household_id = ${householdId}) AS aportes,
+      (SELECT count(*)::int FROM bills WHERE household_id = ${householdId}) AS contas_fixas,
+      (SELECT count(*)::int FROM household_members WHERE household_id = ${householdId}) AS membros,
+      (SELECT count(*)::int FROM import_batches WHERE household_id = ${householdId}) AS lotes,
+      (SELECT count(*)::int FROM transaction_splits WHERE household_id = ${householdId}) AS acertos,
+      (SELECT count(*)::int FROM budgets WHERE household_id = ${householdId}) AS orcamentos,
+      (SELECT count(*)::int FROM categorization_rules WHERE household_id = ${householdId}) AS regras,
+      (SELECT count(*)::int FROM scheduled_transfers WHERE household_id = ${householdId}) AS programadas,
+      (SELECT count(*)::int FROM card_payments WHERE household_id = ${householdId}) AS pagamentos_fatura
+  `;
+  return {
+    casa: { nome: casa.name },
+    contagens: {
+      lancamentos: Number(c.lancamentos),
+      contasECartoes: Number(c.contas),
+      cartoes: Number(c.cartoes),
+      divisoes: Number(c.divisoes),
+      metas: Number(c.metas),
+      aportes: Number(c.aportes),
+      contasFixas: Number(c.contas_fixas),
+      membros: Number(c.membros),
+      lotes: Number(c.lotes),
+      acertos: Number(c.acertos),
+      orcamentos: Number(c.orcamentos),
+      regras: Number(c.regras),
+      programadas: Number(c.programadas),
+      pagamentosFatura: Number(c.pagamentos_fatura),
+    },
+    backupBaixadoEm: casa.backup_baixado_em ?? null,
+    backupValido: backupValido(casa.backup_baixado_em, agoraMs),
+    podeApagar: vinculo?.role === "owner",
+  };
+}
+
+// O GET /api/casa/dados (download do backup) registra aqui: e este
+// carimbo que destrava o passo final do modal e o DELETE.
+export async function registrarBackupBaixado(householdId: string): Promise<void> {
+  await sql`
+    UPDATE households SET backup_baixado_em = ${nowIso()} WHERE id = ${householdId}
+  `;
+}
+
+export async function casaEstaApagada(householdId: string): Promise<boolean> {
+  const [row] = await sql`
+    SELECT deleted_at FROM households WHERE id = ${householdId}
+  `;
+  return Boolean(row?.deleted_at);
+}
+
+// O apagar novo. Nenhuma falha parcial apaga nada: ou todas as travas
+// passam e a casa entra na graca, ou a resposta e o erro e o banco
+// fica como estava.
+export async function apagarCasaComTrava(
+  householdId: string,
+  userId: string,
+  confirmacao: { nomeCasa: string; senha: string },
+  agoraMs: number = Date.now()
+): Promise<Row> {
+  const [casa] = await sql`
+    SELECT name, deleted_at, backup_baixado_em FROM households WHERE id = ${householdId}
+  `;
+  const [vinculo] = await sql`
+    SELECT role FROM household_members
+    WHERE household_id = ${householdId} AND user_id = ${userId}
+  `;
+  // Sem vinculo (ou casa ja apagada): 404, sem confirmar existencia.
+  if (!casa || !vinculo || casa.deleted_at) {
+    throw new ApiError("Casa não encontrada", 404);
+  }
+  // D-F3-4: so quem criou a casa apaga a casa. Membro comum tem
+  // "Sair da casa".
+  if (vinculo.role !== "owner") {
+    throw new ApiError("Só quem criou a casa pode apagar a casa.", 403);
+  }
+  // D-F3-3: sem backup recente nao apaga - nem pela tela, nem pela API.
+  if (!backupValido(casa.backup_baixado_em, agoraMs)) {
+    throw new ApiError(
+      "Baixe o backup da casa antes de apagar. Ele é a sua cópia dos dados.",
+      400,
+      "VALIDACAO"
+    );
+  }
+
+  const chaveLimite = `apagar-casa:${userId}`;
+  if (await rateLimitExcedido(chaveLimite, MAX_FALHAS_CONFIRMACAO)) {
+    throw new ApiError("Muitas tentativas. Aguarde 15 minutos e tente de novo.", 429);
+  }
+
+  const usuario = await getUserById(userId);
+  // A senha e conferida SEMPRE (mesmo com o nome errado) e a resposta
+  // e a mesma nos dois casos: nada vaza sobre qual errou.
+  const senhaOk = usuario
+    ? await bcrypt.compare(confirmacao.senha, usuario.passwordHash)
+    : false;
+  const nomeOk = confirmacao.nomeCasa.trim() === String(casa.name).trim();
+  if (!nomeOk || !senhaOk) {
+    await rateLimitRegistrarFalha(chaveLimite, MAX_FALHAS_CONFIRMACAO, JANELA_RATE_LIMIT_MS);
+    throw new ApiError(MENSAGEM_CONFIRMACAO_INVALIDA, 400, "VALIDACAO");
+  }
+  await rateLimitLimpar(chaveLimite);
+
+  const apagadoEm = new Date(agoraMs).toISOString();
+  const expiraEm = expiraEmGraca(agoraMs);
+  const preview = await previewExclusaoCasa(householdId, userId, agoraMs);
+
+  await inTransaction(async (tx) => {
+    // Snapshot completo gerado no servidor, na mesma transacao que
+    // marca a casa apagada: nao existe casa apagada sem snapshot.
+    const snapshot = await exportarDadosDaCasa(householdId, tx);
+    await tx`
+      INSERT INTO casas_apagadas (id, household_id, snapshot, apagado_por, apagado_em, expira_em)
+      VALUES (${newId()}, ${householdId}, ${tx.json(snapshot as any)}, ${userId}, ${apagadoEm}, ${expiraEm})
+    `;
+    await tx`
+      UPDATE households SET deleted_at = ${apagadoEm} WHERE id = ${householdId}
+    `;
+    // Sessoes de todos os membros caem na hora (session_version sobe,
+    // o callback do NextAuth recusa o token antigo).
+    await tx`
+      UPDATE users SET session_version = session_version + 1
+      WHERE id IN (SELECT user_id FROM household_members WHERE household_id = ${householdId})
+    `;
+  });
+
+  return { ok: true, apagadoEm, expiraEm, contagens: preview.contagens };
+}
+
+// Estado da casa apagada para a tela de entrada. Nao usa
+// requireHousehold (a casa apagada nao entra no app): resolve pelo
+// vinculo do usuario logado.
+export async function estadoCasaApagada(
+  userId: string,
+  agoraMs: number = Date.now()
+): Promise<Row> {
+  const [linha] = await sql`
+    SELECT h.id AS household_id, h.name, h.deleted_at,
+           ca.apagado_por, ca.apagado_em, ca.expira_em
+    FROM household_members hm
+    JOIN households h ON h.id = hm.household_id
+    LEFT JOIN casas_apagadas ca
+      ON ca.household_id = h.id AND ca.restaurado_em IS NULL
+    WHERE hm.user_id = ${userId} AND h.deleted_at IS NOT NULL
+    ORDER BY ca.apagado_em DESC
+    LIMIT 1
+  `;
+  if (!linha) return { apagada: false };
+  // Graca expirada: a casa nao volta mais. O purge oportunista
+  // elimina de vez; aqui a tela so nao oferece restaurar.
+  if (!dentroDaGraca(linha.expira_em, agoraMs)) return { apagada: false };
+  return {
+    apagada: true,
+    nomeCasa: linha.name,
+    apagadoEm: linha.apagado_em,
+    expiraEm: linha.expira_em,
+    podeRestaurar: linha.apagado_por === userId,
+  };
+}
+
+// Restaurar dentro da graca: os dados nunca sairam do banco, entao
+// restaurar e limpar deleted_at - casa, membros, saldos e lancamentos
+// voltam identicos por construcao. O snapshot fica registrado como
+// restaurado (historico), nao e reimportado.
+export async function restaurarCasa(
+  userId: string,
+  senha: string,
+  agoraMs: number = Date.now()
+): Promise<Row> {
+  const [linha] = await sql`
+    SELECT h.id AS household_id, ca.id AS registro_id, ca.apagado_por, ca.expira_em
+    FROM household_members hm
+    JOIN households h ON h.id = hm.household_id
+    JOIN casas_apagadas ca
+      ON ca.household_id = h.id AND ca.restaurado_em IS NULL
+    WHERE hm.user_id = ${userId} AND h.deleted_at IS NOT NULL
+    ORDER BY ca.apagado_em DESC
+    LIMIT 1
+  `;
+  // Fora da graca, sem registro ou nao foi quem apagou: 404 generico.
+  if (!linha || linha.apagado_por !== userId || !dentroDaGraca(linha.expira_em, agoraMs)) {
+    throw new ApiError("Casa não encontrada", 404);
+  }
+
+  const chaveLimite = `restaurar-casa:${userId}`;
+  if (await rateLimitExcedido(chaveLimite, MAX_FALHAS_CONFIRMACAO)) {
+    throw new ApiError("Muitas tentativas. Aguarde 15 minutos e tente de novo.", 429);
+  }
+  const usuario = await getUserById(userId);
+  const senhaOk = usuario ? await bcrypt.compare(senha, usuario.passwordHash) : false;
+  if (!senhaOk) {
+    await rateLimitRegistrarFalha(chaveLimite, MAX_FALHAS_CONFIRMACAO, JANELA_RATE_LIMIT_MS);
+    throw new ApiError(MENSAGEM_CONFIRMACAO_INVALIDA, 400, "VALIDACAO");
+  }
+  await rateLimitLimpar(chaveLimite);
+
+  const agora = new Date(agoraMs).toISOString();
+  await inTransaction(async (tx) => {
+    await tx`
+      UPDATE households SET deleted_at = NULL WHERE id = ${linha.household_id}
+    `;
+    await tx`
+      UPDATE casas_apagadas SET restaurado_em = ${agora} WHERE id = ${linha.registro_id}
+    `;
+  });
+  return { ok: true, restauradoEm: agora };
+}
+
+// Purge pos-graca: executa a exclusao fisica das casas cuja graca
+// venceu (o snapshot sai pelo cascade) e remove retratos de exclusoes
+// vencidos. Gatilho: purgeOportunista (throttle de 1h) a partir do
+// getHouseholdIdForUser, que roda a cada leitura de sessao - sem cron
+// externo novo; o mesmo caminho roda na prova descartavel e pode ser
+// chamado por script de manutencao.
+export async function purgarCasasExpiradas(
+  agoraMs: number = Date.now()
+): Promise<{ casas: number; retratos: number }> {
+  const agora = new Date(agoraMs).toISOString();
+  const vencidas = await sql`
+    SELECT household_id FROM casas_apagadas
+    WHERE restaurado_em IS NULL AND expira_em <= ${agora}
+  `;
+  let casas = 0;
+  for (const v of vencidas) {
+    await excluirCasaEDados(v.household_id);
+    casas++;
+  }
+  const retratos = await sql`
+    DELETE FROM exclusoes_restauraveis
+    WHERE restaurado_em IS NULL AND expira_em <= ${agora}
+    RETURNING id
+  `;
+  return { casas, retratos: retratos.length };
+}
+
+// ---------- Exclusoes do dia a dia restauraveis (Desfazer) ----------
+//
+// Toda exclusao comum grava um retrato ANTES do DELETE, na mesma
+// transacao: as linhas exatas (com os ids originais) e os deltas de
+// saldo que a exclusao reverteu. Restaurar reinsere as linhas e
+// reaplica os deltas - o mesmo padrao do snapshotPerna do reparo
+// (0029). Janela de 30 dias; o purge remove retratos vencidos.
+//
+// Fora do Desfazer, documentado: estorno (apagar estorno reverte
+// ajustes de acerto em varias linhas - o caminho continua existindo,
+// sem retrato nesta fatia) e as transferencias programadas canceladas
+// ao apagar uma conta (a conta volta; as programadas nao).
+
+export type RetratoExclusao = {
+  tabelas: Record<string, Row[]>;
+  saldos: { accountId: string; deltaCents: number }[];
+  metaId?: string;
+};
+
+async function gravarRetrato(
+  tx: postgres.TransactionSql,
+  householdId: string,
+  userId: string | null | undefined,
+  tipo: string,
+  retrato: RetratoExclusao
+): Promise<string> {
+  const id = newId();
+  const agora = Date.now();
+  await tx`
+    INSERT INTO exclusoes_restauraveis
+      (id, household_id, tipo, retrato, apagado_por, apagado_em, expira_em)
+    VALUES (${id}, ${householdId}, ${tipo}, ${tx.json(retrato as any)},
+            ${userId ?? null}, ${new Date(agora).toISOString()}, ${expiraEmGraca(agora)})
+  `;
+  return id;
+}
+
+// Ordem de reinsercao que respeita as FKs (pai antes do filho).
+const ORDEM_RESTAURACAO = [
+  "entities",
+  "accounts",
+  "goals",
+  "bills",
+  "budgets",
+  "categorization_rules",
+  "transactions",
+  "goal_contributions",
+  "transaction_splits",
+  "card_payments",
+] as const;
+
+export async function restaurarExclusao(
+  householdId: string,
+  exclusaoId: string,
+  agoraMs: number = Date.now()
+): Promise<Row> {
+  const [registro] = await sql`
+    SELECT * FROM exclusoes_restauraveis
+    WHERE id = ${exclusaoId} AND household_id = ${householdId}
+      AND restaurado_em IS NULL
+  `;
+  // Outra casa, ja restaurado ou fora da janela: 404 sem distinguir.
+  if (!registro || !dentroDaGraca(registro.expira_em, agoraMs)) {
+    throw new ApiError("Exclusão não encontrada", 404);
+  }
+  const retrato = registro.retrato as RetratoExclusao;
+  try {
+    await inTransaction(async (tx) => {
+      for (const tabela of ORDEM_RESTAURACAO) {
+        for (const linha of retrato.tabelas?.[tabela] ?? []) {
+          await tx`INSERT INTO ${tx(tabela)} ${tx(linha as any)}`;
+        }
+      }
+      for (const s of retrato.saldos ?? []) {
+        await applyBalanceDelta(tx, s.accountId, s.deltaCents);
+      }
+      if (retrato.metaId) await ressincronizarMeta(tx, retrato.metaId);
+      await tx`
+        UPDATE exclusoes_restauraveis
+        SET restaurado_em = ${new Date(agoraMs).toISOString()}
+        WHERE id = ${exclusaoId}
+      `;
+    });
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    // Conflito de id/FK: algo voltou por outro caminho. Nada foi
+    // gravado (transacao), o retrato continua disponivel.
+    throw new ApiError("Não consegui restaurar: o item já voltou ou depende de algo apagado.", 409);
+  }
+  return { ok: true, tipo: registro.tipo };
 }
 
 // ---------- Recuperacao de senha ----------
@@ -484,8 +865,47 @@ export async function getHouseholdIdForUser(
   userId: string,
   client: postgres.Sql | postgres.TransactionSql = sql
 ): Promise<string | null> {
-  const [row] = await client`SELECT household_id FROM household_members WHERE user_id = ${userId} LIMIT 1`;
+  // Casa apagada (2.2.0 Fatia 3a) nao resolve como casa da sessao: o
+  // callback JWT grava householdId null + casaApagada, e o
+  // requireHousehold responde 404. O vinculo continua existindo -
+  // e ele que permite restaurar.
+  const [row] = await client`
+    SELECT hm.household_id
+    FROM household_members hm
+    JOIN households h ON h.id = hm.household_id
+    WHERE hm.user_id = ${userId} AND h.deleted_at IS NULL
+    LIMIT 1
+  `;
+  purgeOportunista();
   return row?.household_id ?? null;
+}
+
+// O usuario e membro de uma casa apagada (na graca ou nao)? Usado pelo
+// callback JWT para distinguir "casa apagada" (404 + restaurar) de
+// "sem casa" (403).
+export async function usuarioTemCasaApagada(userId: string): Promise<boolean> {
+  const [row] = await sql`
+    SELECT 1 AS ok
+    FROM household_members hm
+    JOIN households h ON h.id = hm.household_id
+    WHERE hm.user_id = ${userId} AND h.deleted_at IS NOT NULL
+    LIMIT 1
+  `;
+  return Boolean(row);
+}
+
+// Purge pos-graca oportunista: getHouseholdIdForUser roda a cada
+// leitura de sessao, entao a primeira leitura de cada hora dispara a
+// eliminacao definitiva das casas cuja graca venceu - sem cron
+// externo novo. Fire-and-forget: falha aqui nao derruba a sessao.
+let ultimoPurgeMs = 0;
+function purgeOportunista() {
+  const agora = Date.now();
+  if (agora - ultimoPurgeMs < 60 * 60 * 1000) return;
+  ultimoPurgeMs = agora;
+  void purgarCasasExpiradas(agora).catch((err) =>
+    console.error("[purge] falhou:", err)
+  );
 }
 
 export async function getHousehold(id: string): Promise<Row | undefined> {
@@ -649,9 +1069,13 @@ export async function createEntity(householdId: string, e: {
 
 // Divisao so se apaga vazia: com conta dentro, as contas ficariam orfas e o
 // painel perderia a coluna da pessoa sem avisar.
-export async function deleteEntity(householdId: string, id: string): Promise<void> {
+export async function deleteEntity(
+  householdId: string,
+  id: string,
+  userId?: string | null
+): Promise<{ exclusaoId: string }> {
   const [ent] = await sql`
-    SELECT id FROM entities WHERE id = ${id} AND household_id = ${householdId}
+    SELECT * FROM entities WHERE id = ${id} AND household_id = ${householdId}
   `;
   if (!ent) throw new ApiError("Divisão não encontrada", 404);
 
@@ -672,7 +1096,15 @@ export async function deleteEntity(householdId: string, id: string): Promise<voi
   if (!veredicto.podeApagar) {
     throw new ApiError(`${veredicto.motivo} ${veredicto.saida}`, 409);
   }
-  await sql`DELETE FROM entities WHERE id = ${id}`;
+  let exclusaoId = "";
+  await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "divisao", {
+      tabelas: { entities: [ent] },
+      saldos: [],
+    });
+    await tx`DELETE FROM entities WHERE id = ${id}`;
+  });
+  return { exclusaoId };
 }
 
 export async function updateEntity(householdId: string, id: string, patch: Row): Promise<Row> {
@@ -760,9 +1192,13 @@ export async function createAccount(householdId: string, a: {
 
 // Apagar conta so quando nada aponta para ela. Com lancamento, a saida certa e'
 // ARQUIVAR: tira da frente e preserva o extrato. Ver src/lib/exclusao.ts.
-export async function deleteAccount(householdId: string, id: string): Promise<void> {
+export async function deleteAccount(
+  householdId: string,
+  id: string,
+  userId?: string | null
+): Promise<{ exclusaoId: string }> {
   const [conta] = await sql`
-    SELECT id FROM accounts WHERE id = ${id} AND household_id = ${householdId}
+    SELECT * FROM accounts WHERE id = ${id} AND household_id = ${householdId}
   `;
   if (!conta) throw new ApiError("Conta não encontrada", 404);
 
@@ -781,14 +1217,23 @@ export async function deleteAccount(householdId: string, id: string): Promise<vo
   if (!veredicto.podeApagar) {
     throw new ApiError(`${veredicto.motivo} ${veredicto.saida}`, 409);
   }
-  // Programadas pendentes envolvendo a conta somem com ela (cascade), mas
-  // cancelar explicitamente deixa o historico coerente.
-  await sql`
-    UPDATE scheduled_transfers SET status = 'cancelada'
-    WHERE household_id = ${householdId} AND status = 'pendente'
-      AND (from_account_id = ${id} OR to_account_id = ${id})
-  `;
-  await sql`DELETE FROM accounts WHERE id = ${id}`;
+  let exclusaoId = "";
+  await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "conta", {
+      tabelas: { accounts: [conta] },
+      saldos: [],
+    });
+    // Programadas pendentes envolvendo a conta somem com ela (cascade), mas
+    // cancelar explicitamente deixa o historico coerente. O Desfazer
+    // devolve a conta; as programadas canceladas nao voltam (documentado).
+    await tx`
+      UPDATE scheduled_transfers SET status = 'cancelada'
+      WHERE household_id = ${householdId} AND status = 'pendente'
+        AND (from_account_id = ${id} OR to_account_id = ${id})
+    `;
+    await tx`DELETE FROM accounts WHERE id = ${id}`;
+  });
+  return { exclusaoId };
 }
 
 export async function updateAccount(householdId: string, id: string, patch: Row): Promise<Row> {
@@ -1553,8 +1998,24 @@ export async function updateRule(householdId: string, id: string, patch: Row): P
   return shapeRule(row);
 }
 
-export async function deleteRule(householdId: string, id: string): Promise<void> {
-  await sql`DELETE FROM categorization_rules WHERE id = ${id} AND household_id = ${householdId}`;
+export async function deleteRule(
+  householdId: string,
+  id: string,
+  userId?: string | null
+): Promise<{ exclusaoId: string | null }> {
+  const [linha] = await sql`
+    SELECT * FROM categorization_rules WHERE id = ${id} AND household_id = ${householdId}
+  `;
+  if (!linha) return { exclusaoId: null };
+  let exclusaoId: string | null = null;
+  await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "regra", {
+      tabelas: { categorization_rules: [linha] },
+      saldos: [],
+    });
+    await tx`DELETE FROM categorization_rules WHERE id = ${id} AND household_id = ${householdId}`;
+  });
+  return { exclusaoId };
 }
 
 // Primeira regra (maior prioridade) que casa com a descricao -> categoryId.
@@ -2147,8 +2608,24 @@ export async function upsertBudget(householdId: string, b: {
   return { ...row, amount: toReais(row.amount) };
 }
 
-export async function deleteBudget(householdId: string, id: string): Promise<void> {
-  await sql`DELETE FROM budgets WHERE id = ${id} AND household_id = ${householdId}`;
+export async function deleteBudget(
+  householdId: string,
+  id: string,
+  userId?: string | null
+): Promise<{ exclusaoId: string | null }> {
+  const [linha] = await sql`
+    SELECT * FROM budgets WHERE id = ${id} AND household_id = ${householdId}
+  `;
+  if (!linha) return { exclusaoId: null };
+  let exclusaoId: string | null = null;
+  await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "orcamento", {
+      tabelas: { budgets: [linha] },
+      saldos: [],
+    });
+    await tx`DELETE FROM budgets WHERE id = ${id} AND household_id = ${householdId}`;
+  });
+  return { exclusaoId };
 }
 
 // Limpa dados financeiros de uma casa preservando usuarios, entidades e
@@ -2250,8 +2727,28 @@ export async function updateGoal(householdId: string, id: string, patch: Row): P
   return shapeGoal(row);
 }
 
-export async function deleteGoal(householdId: string, id: string): Promise<void> {
-  await sql`DELETE FROM goals WHERE id = ${id} AND household_id = ${householdId}`;
+export async function deleteGoal(
+  householdId: string,
+  id: string,
+  userId?: string | null
+): Promise<{ exclusaoId: string | null }> {
+  const [linha] = await sql`
+    SELECT * FROM goals WHERE id = ${id} AND household_id = ${householdId}
+  `;
+  if (!linha) return { exclusaoId: null };
+  const aportes = await sql`
+    SELECT * FROM goal_contributions WHERE goal_id = ${id} AND household_id = ${householdId}
+  `;
+  let exclusaoId: string | null = null;
+  await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "meta", {
+      tabelas: { goals: [linha], goal_contributions: aportes },
+      saldos: [],
+      metaId: id,
+    });
+    await tx`DELETE FROM goals WHERE id = ${id} AND household_id = ${householdId}`;
+  });
+  return { exclusaoId };
 }
 
 // ---------- Aportes de meta (goal_contributions) ----------
@@ -2743,8 +3240,9 @@ export async function editarLancamento(
 export async function excluirLancamento(
   householdId: string,
   id: string,
-  escopo?: "so_esta" | "esta_e_futuras"
-): Promise<{ removidos: number }> {
+  escopo?: "so_esta" | "esta_e_futuras",
+  userId?: string | null
+): Promise<{ removidos: number; exclusaoId: string | null }> {
   const [atual] = await sql`
     SELECT t.*, a.type AS conta_tipo
     FROM transactions t JOIN accounts a ON a.id = t.account_id
@@ -2756,8 +3254,10 @@ export async function excluirLancamento(
   // do acerto que reduziu, senao a pessoa continua devendo menos para
   // sempre sem o estorno existir.
   if (atual.type === "estorno") {
+    // Estorno fica fora do Desfazer nesta fatia (documentado no bloco
+    // das exclusoes restauraveis): apagar continua possivel.
     await deleteEstorno(householdId, id);
-    return { removidos: 1 };
+    return { removidos: 1, exclusaoId: null };
   }
   // Compra com estorno nao some por baixo dele: primeiro o estorno.
   const [estornoFilho] = await sql`SELECT id FROM transactions WHERE estorno_of_id = ${id} LIMIT 1`;
@@ -2772,7 +3272,22 @@ export async function excluirLancamento(
       SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
       WHERE t.transfer_group_id = ${atual.transfer_group_id} AND a.household_id = ${householdId}
     `;
+    const pagamentos = await sql`
+      SELECT * FROM card_payments
+      WHERE household_id = ${householdId} AND transfer_group_id = ${atual.transfer_group_id}
+    `;
+    let exclusaoId: string | null = null;
     await inTransaction(async (tx) => {
+      exclusaoId = await gravarRetrato(tx, householdId, userId, "transferencia", {
+        tabelas: { transactions: lados, card_payments: pagamentos },
+        saldos: lados.map((lado) => ({
+          accountId: lado.account_id,
+          deltaCents:
+            lado.transfer_direction === "saida"
+              ? -Number(lado.amount_cents)
+              : Number(lado.amount_cents),
+        })),
+      });
       // Se a transferencia era pagamento de fatura, o registro do
       // pagamento sai junto (a fatura volta a ficar em aberto).
       await tx`DELETE FROM card_payments
@@ -2785,7 +3300,7 @@ export async function excluirLancamento(
         await tx`DELETE FROM transactions WHERE id = ${lado.id}`;
       }
     });
-    return { removidos: lados.length };
+    return { removidos: lados.length, exclusaoId };
   }
 
   const futuras = escopo === "esta_e_futuras" && Boolean(atual.installment_group_id);
@@ -2796,7 +3311,36 @@ export async function excluirLancamento(
                   AND t.date >= ${atual.date}`
     : [atual];
 
+  // Retrato antes do DELETE: as linhas exatas (sem a coluna do JOIN),
+  // as divisoes delas e os deltas que a restauracao reaplica.
+  const idsAlvo = alvo.map((l) => l.id as string);
+  const linhasPuras = await sql`
+    SELECT * FROM transactions WHERE id = ANY(${idsAlvo})
+  `;
+  const divisoes = await sql`
+    SELECT * FROM transaction_splits
+    WHERE household_id = ${householdId} AND transaction_id = ANY(${idsAlvo})
+  `;
+  const saldosRestauracao = alvo
+    .filter((linha) =>
+      lancamentoMoveuSaldo({
+        type: linha.type,
+        paidAt: linha.paid_at,
+        installmentGroupId: linha.installment_group_id,
+        contaTipo: linha.conta_tipo,
+      })
+    )
+    .map((linha) => ({
+      accountId: linha.account_id,
+      deltaCents: sinalDoLancamento(linha.type, Number(linha.amount_cents)),
+    }));
+
+  let exclusaoId: string | null = null;
   await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "lancamento", {
+      tabelas: { transactions: linhasPuras, transaction_splits: divisoes },
+      saldos: saldosRestauracao,
+    });
     for (const linha of alvo) {
       // Devolve ao saldo so o que o lancamento de fato moveu: pendente
       // (boleto/recorrente/parcela nao paga) nunca debitou, e creditar
@@ -2817,7 +3361,7 @@ export async function excluirLancamento(
     }
   });
 
-  return { removidos: alvo.length };
+  return { removidos: alvo.length, exclusaoId };
 }
 
 // Projecao dos proximos meses: quando as parcelas acabam e quanto pesa ate la.
@@ -3265,16 +3809,27 @@ export async function dashboardMonth(householdId: string, month: string): Promis
   };
 }
 
-export async function deleteGoalContribution(householdId: string, id: string): Promise<void> {
+export async function deleteGoalContribution(
+  householdId: string,
+  id: string,
+  userId?: string | null
+): Promise<{ exclusaoId: string }> {
   const [row] = await sql`
-    SELECT goal_id, amount_cents FROM goal_contributions
+    SELECT * FROM goal_contributions
     WHERE id = ${id} AND household_id = ${householdId}
   `;
   if (!row) throw new ApiError("Aporte não encontrado", 404);
+  let exclusaoId = "";
   await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "aporte", {
+      tabelas: { goal_contributions: [row] },
+      saldos: [],
+      metaId: row.goal_id,
+    });
     await tx`DELETE FROM goal_contributions WHERE id = ${id}`;
     await ressincronizarMeta(tx, row.goal_id);
   });
+  return { exclusaoId };
 }
 
 // ---------- Bills (contas a pagar / lembretes) ----------
@@ -3339,8 +3894,24 @@ export async function updateBill(householdId: string, id: string, patch: Row): P
   return shapeBill(row);
 }
 
-export async function deleteBill(householdId: string, id: string): Promise<void> {
-  await sql`DELETE FROM bills WHERE id = ${id} AND household_id = ${householdId}`;
+export async function deleteBill(
+  householdId: string,
+  id: string,
+  userId?: string | null
+): Promise<{ exclusaoId: string | null }> {
+  const [linha] = await sql`
+    SELECT * FROM bills WHERE id = ${id} AND household_id = ${householdId}
+  `;
+  if (!linha) return { exclusaoId: null };
+  let exclusaoId: string | null = null;
+  await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "conta_fixa", {
+      tabelas: { bills: [linha] },
+      saldos: [],
+    });
+    await tx`DELETE FROM bills WHERE id = ${id} AND household_id = ${householdId}`;
+  });
+  return { exclusaoId };
 }
 
 // ---------- Relatorios ----------
@@ -3512,13 +4083,25 @@ export async function marcarAcertado(
 
 // Remove uma divisao (a pessoa saiu do rateio). O lancamento continua
 // inteiro - divisao nunca mexeu no total.
-export async function removerSplit(householdId: string, id: string): Promise<void> {
-  const rows = await sql`
-    DELETE FROM transaction_splits
+export async function removerSplit(
+  householdId: string,
+  id: string,
+  userId?: string | null
+): Promise<{ exclusaoId: string }> {
+  const [linha] = await sql`
+    SELECT * FROM transaction_splits
     WHERE household_id = ${householdId} AND id = ${id}
-    RETURNING id
   `;
-  if (rows.length === 0) throw new ApiError("Divisão não encontrada", 404);
+  if (!linha) throw new ApiError("Divisão não encontrada", 404);
+  let exclusaoId = "";
+  await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "divisao_gasto", {
+      tabelas: { transaction_splits: [linha] },
+      saldos: [],
+    });
+    await tx`DELETE FROM transaction_splits WHERE household_id = ${householdId} AND id = ${id}`;
+  });
+  return { exclusaoId };
 }
 
 // ---------- Cartoes: fatura, estorno e pagamento (1.2.0) ----------
@@ -4070,9 +4653,25 @@ export async function updateTransfer(householdId: string, groupId: string, patch
   return atualizada;
 }
 
-export async function deleteTransfer(householdId: string, groupId: string): Promise<void> {
+export async function deleteTransfer(
+  householdId: string,
+  groupId: string,
+  userId?: string | null
+): Promise<{ exclusaoId: string }> {
   const { saida, entrada } = await ladosDaTransferencia(householdId, groupId);
+  const pagamentos = await sql`
+    SELECT * FROM card_payments
+    WHERE household_id = ${householdId} AND transfer_group_id = ${groupId}
+  `;
+  let exclusaoId = "";
   await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "transferencia", {
+      tabelas: { transactions: [saida, entrada], card_payments: pagamentos },
+      saldos: [
+        { accountId: saida.account_id, deltaCents: -Number(saida.amount_cents) },
+        { accountId: entrada.account_id, deltaCents: Number(entrada.amount_cents) },
+      ],
+    });
     // Se a transferencia era pagamento de fatura, o registro do
     // pagamento sai junto: sem isso a fatura continuava "paga" com o
     // dinheiro ja devolvido, e repagar era recusado.
@@ -4082,6 +4681,7 @@ export async function deleteTransfer(householdId: string, groupId: string): Prom
     await applyBalanceDelta(tx, entrada.account_id, -Number(entrada.amount_cents));
     await tx`DELETE FROM transactions WHERE transfer_group_id = ${groupId}`;
   });
+  return { exclusaoId };
 }
 
 // ---------- Transferencias programadas ----------

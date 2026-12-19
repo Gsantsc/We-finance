@@ -98,8 +98,9 @@ export default function OrcamentosPage() {
     try {
       // fetch cru nao levanta em 4xx/5xx: a tela recarregava como se tivesse
       // apagado, e o orcamento continuava la.
-      await deleteJson(`/api/orcamentos?id=${id}`);
+      const r = await deleteJson<{ exclusaoId?: string }>(`/api/orcamentos?id=${id}`);
       await load();
+      return r.exclusaoId;
     } catch (err) {
       setErro(mensagemDeErro(err));
     }

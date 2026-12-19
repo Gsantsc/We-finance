@@ -109,9 +109,10 @@ export default function ContasPage() {
   async function apagar(a: Account) {
     setOcupado(a.id);
     try {
-      await deleteJson(`/api/contas?id=${a.id}`);
+      const r = await deleteJson<{ exclusaoId?: string }>(`/api/contas?id=${a.id}`);
       await load();
       setErro("");
+      return r.exclusaoId;
     } catch (err) {
       // Se houver lançamento, o servidor recusa e já explica a saída (arquivar).
       setErro(mensagemDeErro(err));
@@ -144,9 +145,10 @@ export default function ContasPage() {
   async function apagarTransferencia(t: Transferencia) {
     setOcupado(t.groupId);
     try {
-      await deleteJson(`/api/transferencias?groupId=${t.groupId}`);
+      const r = await deleteJson<{ exclusaoId?: string }>(`/api/transferencias?groupId=${t.groupId}`);
       await load();
       setErro("");
+      return r.exclusaoId;
     } catch (err) {
       setErro(mensagemDeErro(err));
     } finally {

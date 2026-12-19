@@ -175,15 +175,17 @@ function TransacoesLista() {
     try {
       // Transferencia apaga os dois lados juntos (a API cuida dos saldos).
       // Estorno apaga pelo caminho proprio (devolve o acerto ao original).
+      let exclusaoId: string | undefined;
       if (t.type === "transfer" && t.transferGroupId) {
-        await deleteJson(`/api/transferencias?groupId=${t.transferGroupId}`);
+        exclusaoId = (await deleteJson<{ exclusaoId?: string }>(`/api/transferencias?groupId=${t.transferGroupId}`)).exclusaoId;
       } else if (t.type === "estorno") {
         await deleteJson(`/api/estornos?id=${t.id}`);
       } else {
-        await deleteJson(`/api/contas-a-pagar/lancamento?id=${t.id}&escopo=so_esta`);
+        exclusaoId = (await deleteJson<{ exclusaoId?: string | null }>(`/api/contas-a-pagar/lancamento?id=${t.id}&escopo=so_esta`)).exclusaoId ?? undefined;
       }
       await load();
       setErro("");
+      return exclusaoId;
     } catch (e) {
       setErro(mensagemDeErro(e));
     } finally {

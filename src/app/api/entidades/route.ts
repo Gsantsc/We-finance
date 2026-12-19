@@ -35,10 +35,10 @@ export async function POST(req: NextRequest) {
 // teste - e a mensagem de recusa diz o que fazer, nao so que deu errado.
 export async function DELETE(req: NextRequest) {
   return handle(async () => {
-    const { householdId } = await requireHousehold();
+    const { session, householdId } = await requireHousehold();
     const id = new URL(req.url).searchParams.get("id");
     if (!id) throw new ApiError("Informe o que apagar.");
-    await deleteEntity(householdId, id);
-    return { ok: true };
+    const { exclusaoId } = await deleteEntity(householdId, id, session.user.id);
+    return { ok: true, exclusaoId };
   });
 }
