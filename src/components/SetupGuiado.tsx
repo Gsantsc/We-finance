@@ -2,7 +2,7 @@
 
 // Primeiros passos (1.4.0): o assistente de uma casa nova.
 //
-// Cinco passos curtos, cada um com um botao que leva direto para a
+// Seis passos curtos, cada um com um botao que leva direto para a
 // tela certa. O progresso vem dos dados (conta criada? lancamento
 // feito?), nao de cliques: quem fez por fora ve o passo marcado.
 // "Pular" avanca sem obrigar; "Nao mostrar de novo" dispensa para
@@ -16,6 +16,7 @@ export type SetupDados = {
   mostrar: boolean;
   concluido: boolean;
   dispensado: boolean;
+  divisoes?: { casa: boolean; pessoal: boolean };
   passos: { id: string; feito: boolean }[];
 };
 
@@ -26,9 +27,20 @@ type Passo = {
   href: string;
   botao: string;
   opcional?: boolean;
+  // Passo com acao direta (sem sair da tela): o botao executa e o
+  // passo se marca feito na hora.
+  acao?: "criar-divisoes-padrao";
 };
 
 const PASSOS: Passo[] = [
+  {
+    id: "divisoes",
+    titulo: "Suas divisões",
+    texto: "O dinheiro da casa se organiza em divisões: Casa (o que é dos dois) e Pessoal (o que é só seu). Um toque cria as duas — dá para renomear ou apagar depois, em Casa e pessoas.",
+    href: "/entidades",
+    botao: "Criar Casa e Pessoal",
+    acao: "criar-divisoes-padrao",
+  },
   {
     id: "conta",
     titulo: "Crie sua primeira conta",
@@ -73,13 +85,44 @@ export default function SetupGuiado({ dados }: { dados?: SetupDados }) {
   const [passoAtual, setPassoAtual] = useState(0);
   const [fechado, setFechado] = useState(false);
   const [salvando, setSalvando] = useState(false);
+  // Divisoes criadas nesta visita: marca o passo feito sem esperar
+  // a proxima carga do painel.
+  const [divisoesCriadas, setDivisoesCriadas] = useState<string[] | null>(null);
+  const [erroDivisoes, setErroDivisoes] = useState("");
 
   if (!dados?.mostrar || fechado) return null;
 
   const feitoPorId = new Map(dados.passos.map((p) => [p.id, p.feito]));
+  if (divisoesCriadas) feitoPorId.set("divisoes", true);
   const totalFeitos = PASSOS.filter((p) => feitoPorId.get(p.id)).length;
   const passo = PASSOS[Math.min(passoAtual, PASSOS.length - 1)];
   const ultimo = passoAtual >= PASSOS.length - 1;
+  const passoFeito = feitoPorId.get(passo.id) ?? false;
+
+  async function criarDivisoes() {
+    if (salvando) return;
+    setSalvando(true);
+    setErroDivisoes("");
+    try {
+      const res = await postJson<{ criadas: { name: string }[] }>("/api/casa", {
+        acao: "criar-divisoes-padrao",
+      });
+      setDivisoesCriadas(res.criadas.map((c) => c.name));
+    } catch {
+      setErroDivisoes("Não consegui criar agora. Tente de novo — nada foi duplicado.");
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  const rotuloDivisoes = (() => {
+    const d = dados.divisoes;
+    if (!d) return "Criar Casa e Pessoal";
+    if (!d.casa && !d.pessoal) return "Criar Casa e Pessoal";
+    if (!d.casa) return "Criar a divisão Casa";
+    if (!d.pessoal) return "Criar minha divisão Pessoal";
+    return "Ver divisões";
+  })();
 
   async function encerrar(acao: "setup-concluir" | "setup-dispensar") {
     if (salvando) return;
@@ -103,7 +146,7 @@ export default function SetupGuiado({ dados }: { dados?: SetupDados }) {
           <p className="eyebrow text-honey-deep">Primeiros passos</p>
           <h2 className="mt-1 font-serif text-2xl text-ink">Vamos deixar sua casa pronta?</h2>
           <p className="mt-1 text-sm text-ink/75">
-            Cinco passos curtos, no seu ritmo. Pode pular qualquer um — nada aqui é obrigatório.
+            Seis passos curtos, no seu ritmo. Pode pular qualquer um — nada aqui é obrigatório.
           </p>
         </div>
         <button
@@ -133,8 +176,7 @@ export default function SetupGuiado({ dados }: { dados?: SetupDados }) {
                 }`}
               >
                 {feito ? "✓ " : `${i + 1}. `}
-                {p.titulo.replace(/^Crie |^Cadastre |^Lance |^Convide |^Defina /, "")}
-              </button>
+                {p.titulo.replace(/^Crie |^Cadastre |^Lance |^Convide |^Defina /, "")}              </button>
             </li>
           );
         })}
@@ -147,10 +189,30 @@ export default function SetupGuiado({ dados }: { dados?: SetupDados }) {
           {passo.opcional && <span className="ml-2 text-xs font-normal text-sage">(opcional)</span>}
         </p>
         <p className="mt-1 text-sm text-ink/75">{passo.texto}</p>
+        {passo.id === "divisoes" && divisoesCriadas && (
+          <p className="mt-2 rounded-lg bg-pine/10 px-3 py-2 text-sm text-pine-700">
+            {divisoesCriadas.length > 0
+              ? `Pronto: ${divisoesCriadas.join(" e ")} criada${divisoesCriadas.length > 1 ? "s" : ""}. ✓`
+              : "Suas divisões já estavam criadas. ✓"}
+          </p>
+        )}
+        {passo.id === "divisoes" && erroDivisoes && (
+          <p className="mt-2 rounded-lg bg-clay/10 px-3 py-2 text-sm text-clay">{erroDivisoes}</p>
+        )}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Link href={passo.href} className="btn-primary text-sm">
-            {passo.botao}
-          </Link>
+          {passo.acao === "criar-divisoes-padrao" && !passoFeito ? (
+            <button
+              onClick={criarDivisoes}
+              disabled={salvando}
+              className="btn-primary text-sm disabled:opacity-50"
+            >
+              {salvando ? "Criando..." : rotuloDivisoes}
+            </button>
+          ) : (
+            <Link href={passo.href} className="btn-primary text-sm">
+              {passo.id === "divisoes" ? "Ver divisões" : passo.botao}
+            </Link>
+          )}
           {!ultimo ? (
             <button onClick={() => setPassoAtual((n) => n + 1)} className="btn-ghost text-sm">
               Pular este passo
