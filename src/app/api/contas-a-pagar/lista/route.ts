@@ -32,6 +32,6 @@ export async function POST(req: NextRequest) {
   return handle(async () => {
     const { householdId } = await requireHousehold();
     const body = validate(pagamentoSchema, await readJson(req));
-    return marcarPagamento(householdId, body.id, body.pago, body.data ?? null);
+    return marcarPagamento(householdId, body.id, body.pago, body.data ?? null, body.divisao ?? null);
   });
 }

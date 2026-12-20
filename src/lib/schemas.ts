@@ -348,12 +348,15 @@ export const pagamentoSchema = z.object({
   pago: z.boolean(),
   // Data do pagamento; ausente = hoje. Só faz sentido quando pago = true.
   data: data.nullish(),
+  // Divisao aplicada NO ATO de marcar recebida (receita recorrente,
+  // D-F4c): o acerto nao nasce de dinheiro que ainda nao entrou.
+  divisao: divisaoSchema.nullish(),
 });
 
 // Editar/apagar uma parcela: a pessoa precisa dizer se a mudança vale só para
 // aquele mês ou para o resto do parcelamento. Sem escolher, corrigir o valor de
 // um empréstimo exigiria repetir a edição 47 vezes.
-export const escopoParcelaSchema = z.enum(["so_esta", "esta_e_futuras"]);
+export const escopoParcelaSchema = z.enum(["so_esta", "esta_e_futuras", "todas"]);
 
 export const editarLancamentoSchema = z.object({
   id,
@@ -366,6 +369,11 @@ export const editarLancamentoSchema = z.object({
 
 // ---------- Contas a pagar (bills) ----------
 
+const mesChave = z
+  .string()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "mês inválido (use AAAA-MM)");
+
+
 const dia = z.number().int().min(1, "dia de 1 a 31").max(31, "dia de 1 a 31");
 
 export const billCreateSchema = z.object({
@@ -374,6 +382,15 @@ export const billCreateSchema = z.object({
   amount: valorPositivo,
   dueDay: dia,
   recurring: z.boolean().optional(),
+  // Fatia 4: molde unico com tipo (D-F4a). A origem e obrigatoria no
+  // formulario novo (D-F4b); no schema ela e opcional para nao quebrar
+  // clientes antigos - molde sem origem cai no fallback com aviso.
+  tipo: z.enum(["despesa", "receita"]).optional(),
+  accountId: id.nullish(),
+  categoryId: id.nullish(),
+  inicio: mesChave.nullish(),
+  fim: mesChave.nullish(),
+  ativa: z.boolean().optional(),
 });
 
 export const billUpdateSchema = z.object({
@@ -382,15 +399,18 @@ export const billUpdateSchema = z.object({
   amount: valorPositivo.optional(),
   dueDay: dia.optional(),
   recurring: z.boolean().optional(),
+  tipo: z.enum(["despesa", "receita"]).optional(),
+  accountId: id.nullish(),
+  categoryId: id.nullish(),
+  inicio: mesChave.nullish(),
+  fim: mesChave.nullish(),
+  // ativa=false pausa; voltar a true retoma com guard anti-retroativo.
+  ativa: z.boolean().optional(),
   // pagar=true marca como pago agora; pagar=false desmarca.
   pagar: z.boolean().optional(),
 });
 
 // ---------- Divisao, acerto e transferencias (1.1.0) ----------
-
-const mesChave = z
-  .string()
-  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "mês inválido (use AAAA-MM)");
 
 export const acertoMarcarSchema = z
   .object({

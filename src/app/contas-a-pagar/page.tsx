@@ -45,11 +45,25 @@ type Item = {
   fatura?: { accountId: string; mesFatura: string; total: number; pago: number; restante: number } | null;
 };
 
+type Receita = {
+  id: string;
+  descricao: string;
+  valor: number;
+  vencimento: string;
+  recebidoEm: string | null;
+  status: "recebida" | "a_receber" | "atrasada";
+  conta: string | null;
+  categoria: string | null;
+  billId: string | null;
+};
+
 type Dados = {
   month: string;
   itens: Item[];
+  receitas: Receita[];
+  resumoReceitas: { total: number; recebido: number; aReceber: number };
   resumo: { total: number; pago: number; emAberto: number; atrasado: number; quantidade: number };
-  projecao: { month: string; fixas: number; parcelas: number; total: number }[];
+  projecao: { month: string; fixas: number; parcelas: number; total: number; receitasFixas: number; liquido: number }[];
 };
 
 const ROTULO_STATUS: Record<Status, string> = {
@@ -89,6 +103,10 @@ function ContasAPagar() {
   const [semConta, setSemConta] = useState<string[]>([]);
   // Item aguardando a escolha do modal de apagar (2.2.0 Fatia 3a).
   const [apagandoItem, setApagandoItem] = useState<Item | null>(null);
+  const [recebendo, setRecebendo] = useState<Receita | null>(null);
+  const [dividirCom, setDividirCom] = useState("");
+  const [editandoItem, setEditandoItem] = useState<Item | null>(null);
+  const [edicao, setEdicao] = useState({ description: "", amount: "", escopo: "so_esta" as "so_esta" | "esta_e_futuras" | "todas" });
 
   const carregar = useCallback(async (chave: string) => {
     setCarregando(true);
@@ -114,6 +132,57 @@ function ContasAPagar() {
   useEffect(() => {
     carregar(mes);
   }, [mes, carregar]);
+
+  async function alternarRecebida(r: Receita, comDivisao = false) {
+    setOcupado(r.id);
+    try {
+      await postJson("/api/contas-a-pagar/lista", {
+        id: r.id,
+        pago: r.status !== "recebida",
+        data: r.status !== "recebida" ? dataDeHojeSP() : null,
+        divisao:
+          comDivisao && dividirCom.trim()
+            ? { participantes: [{ nome: dividirCom.trim() }] }
+            : null,
+      });
+      setRecebendo(null);
+      setDividirCom("");
+      await carregar(mes);
+    } catch (e) {
+      setErro(mensagemDeErro(e));
+    } finally {
+      setOcupado(null);
+    }
+  }
+
+  function abrirEdicaoItem(item: Item) {
+    setEditandoItem(item);
+    setEdicao({
+      description: item.descricao,
+      amount: String(item.valor).replace(".", ","),
+      escopo: "so_esta",
+    });
+  }
+
+  async function salvarEdicaoItem() {
+    const item = editandoItem;
+    if (!item) return;
+    setOcupado(item.id);
+    try {
+      await postJson("/api/contas-a-pagar/lancamento", {
+        id: item.id,
+        escopo: edicao.escopo,
+        description: edicao.description,
+        amount: parseFloat(edicao.amount.replace(",", ".")),
+      });
+      setEditandoItem(null);
+      await carregar(mes);
+    } catch (e) {
+      setErro(mensagemDeErro(e));
+    } finally {
+      setOcupado(null);
+    }
+  }
 
   async function alternarPago(item: Item) {
     setOcupado(item.id);
@@ -316,6 +385,15 @@ function ContasAPagar() {
                         >
                           {i.status === "pago" ? "Desmarcar" : "Marcar pago"}
                         </button>
+                        {(i.billId || i.groupId) && (
+                          <button
+                            onClick={() => abrirEdicaoItem(i)}
+                            disabled={ocupado === i.id}
+                            className="ml-3 link-honey disabled:opacity-50"
+                          >
+                            editar
+                          </button>
+                        )}
                         <button
                           onClick={() => excluir(i)}
                           disabled={ocupado === i.id}
@@ -342,7 +420,136 @@ function ContasAPagar() {
           </table>
         </div>
 
+        {(dados?.receitas ?? []).length > 0 && (
+          <section className="space-y-3">
+            <div>
+              <h2 className="eyebrow">A receber neste mês</h2>
+              <p className="mt-1 text-sm text-sage">
+                Receitas fixas nascem pendentes e só creditam a conta ao marcar recebida.
+                A divisão, se houver, nasce nesse ato — acerto não nasce de dinheiro que
+                ainda não entrou.
+              </p>
+            </div>
+            <div className="card overflow-x-auto">
+              <table className="w-full min-w-[640px] text-sm">
+                <thead className="bg-pine/[0.04] text-left text-sage">
+                  <tr>
+                    <th className="px-4 py-2 font-medium">Data</th>
+                    <th className="px-4 py-2 font-medium">Descrição</th>
+                    <th className="px-4 py-2 font-medium">Status</th>
+                    <th className="px-4 py-2 text-right font-medium">Valor</th>
+                    <th className="px-4 py-2 text-right font-medium">Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(dados?.receitas ?? []).map((r) => (
+                    <tr key={r.id} className={`border-t border-pine/8 ${r.status === "recebida" ? "opacity-60" : ""}`}>
+                      <td className="px-4 py-2 whitespace-nowrap">{formatDateBR(r.vencimento)}</td>
+                      <td className="px-4 py-2">
+                        {r.descricao}
+                        <span className="ml-2 chip bg-pine/8 text-xs text-pine/70">Receita fixa</span>
+                        {r.conta && <span className="block text-xs text-sage">{r.conta}</span>}
+                      </td>
+                      <td className="px-4 py-2">
+                        <span className={`chip text-xs ${r.status === "recebida" ? "bg-pine/10 text-pine" : r.status === "atrasada" ? "bg-clay/15 text-clay" : "bg-honey/15 text-honey-deep"}`}>
+                          {r.status === "recebida" ? "Recebida" : r.status === "atrasada" ? "Atrasada" : "A receber"}
+                        </span>
+                        {r.recebidoEm && <span className="block text-xs text-sage">em {formatDateBR(r.recebidoEm)}</span>}
+                      </td>
+                      <td className="px-4 py-2 text-right"><Money valor={r.valor} fluxo="entrada" /></td>
+                      <td className="px-4 py-2 text-right whitespace-nowrap">
+                        {r.status === "recebida" ? (
+                          <button onClick={() => alternarRecebida(r)} disabled={ocupado === r.id} className="link-honey disabled:opacity-50">
+                            Desmarcar
+                          </button>
+                        ) : (
+                          <button onClick={() => setRecebendo(r)} disabled={ocupado === r.id} className="link-honey disabled:opacity-50">
+                            Marcar recebida
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
         <Recorrencias aoMudar={() => carregar(mes)} />
+
+        <Modal
+          aberto={editandoItem !== null}
+          titulo={`Editar "${editandoItem?.descricao ?? ""}"`}
+          aoFechar={() => !ocupado && setEditandoItem(null)}
+        >
+          <div className="space-y-3">
+            <input
+              value={edicao.description}
+              onChange={(e) => setEdicao({ ...edicao, description: e.target.value })}
+              className="input w-full"
+              aria-label="Descrição"
+            />
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={edicao.amount}
+              onChange={(e) => setEdicao({ ...edicao, amount: e.target.value })}
+              className="input w-full"
+              aria-label="Valor"
+            />
+            <fieldset className="space-y-2 text-sm text-ink/80">
+              <legend className="text-xs text-sage">Vale para</legend>
+              <label className="flex items-center gap-2">
+                <input type="radio" name="escopo" checked={edicao.escopo === "so_esta"} onChange={() => setEdicao({ ...edicao, escopo: "so_esta" })} />
+                Só este mês
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="radio" name="escopo" checked={edicao.escopo === "esta_e_futuras"} onChange={() => setEdicao({ ...edicao, escopo: "esta_e_futuras" })} />
+                Este e os próximos meses
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="radio" name="escopo" checked={edicao.escopo === "todas"} onChange={() => setEdicao({ ...edicao, escopo: "todas" })} />
+                Todos os meses não pagos{editandoItem?.billId ? " e a conta fixa" : ""}
+              </label>
+              <p className="text-xs text-sage">Mês já pago é fato e não muda.</p>
+            </fieldset>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button onClick={() => setEditandoItem(null)} disabled={ocupado !== null} className="btn-ghost text-sm disabled:opacity-60">
+                Cancelar
+              </button>
+              <button onClick={salvarEdicaoItem} disabled={ocupado !== null} className="btn-primary text-sm disabled:opacity-60">
+                {ocupado ? "Salvando..." : "Salvar"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+
+        <Modal
+          aberto={recebendo !== null}
+          titulo={`Marcar "${recebendo?.descricao ?? ""}" como recebida?`}
+          aoFechar={() => !ocupado && setRecebendo(null)}
+        >
+          <p className="text-sm text-ink/80">
+            O valor entra na conta hoje. Se parte é de outra pessoa, informe o nome:
+            a divisão nasce agora, metade para cada um, e o acerto aparece em Dividir gastos.
+          </p>
+          <input
+            value={dividirCom}
+            onChange={(e) => setDividirCom(e.target.value)}
+            placeholder="Dividir com (opcional)"
+            className="input mt-4 w-full"
+          />
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <button onClick={() => setRecebendo(null)} disabled={ocupado !== null} className="btn-ghost text-sm disabled:opacity-60">
+              Ainda não
+            </button>
+            <button onClick={() => recebendo && alternarRecebida(recebendo, true)} disabled={ocupado !== null} className="btn-primary text-sm disabled:opacity-60">
+              {ocupado ? "Salvando..." : "Marcar recebida"}
+            </button>
+          </div>
+        </Modal>
 
         <Modal
           aberto={apagandoItem !== null}
@@ -412,8 +619,8 @@ function ContasAPagar() {
           <div>
             <h2 className="eyebrow">Próximos 12 meses</h2>
             <p className="mt-1 text-sm text-sage">
-              Só o que já é compromisso: contas fixas e parcelas lançadas. É aqui que dá para ver
-              quando as parcelas acabam.
+              Compromissos conhecidos (contas fixas e parcelas) e a receita fixa cadastrada,
+              em linha própria: a projeção soma o molde conhecido, sem chutar receita nova.
             </p>
           </div>
           <div className="card overflow-x-auto">
@@ -421,22 +628,26 @@ function ContasAPagar() {
               <thead className="bg-pine/[0.04] text-left text-sage">
                 <tr>
                   <th className="px-4 py-2 font-medium">Mês</th>
+                  <th className="px-4 py-2 text-right font-medium">Receita fixa</th>
                   <th className="px-4 py-2 text-right font-medium">Contas fixas</th>
                   <th className="px-4 py-2 text-right font-medium">Parcelas</th>
                   <th className="px-4 py-2 text-right font-medium">Total</th>
+                  <th className="px-4 py-2 text-right font-medium">Líquido</th>
                 </tr>
               </thead>
               <tbody>
                 {(dados?.projecao ?? []).map((p) => (
                   <tr key={p.month} className="border-t border-pine/8">
                     <td className="px-4 py-2">{rotuloMesCurto(p.month)}</td>
+                    <td className="px-4 py-2 text-right"><Money valor={p.receitasFixas ?? 0} fluxo="entrada" semCor /></td>
                     <td className="px-4 py-2 text-right"><Money valor={p.fixas} fluxo="saida" semCor /></td>
                     <td className="px-4 py-2 text-right"><Money valor={p.parcelas} fluxo="saida" semCor /></td>
                     <td className="px-4 py-2 text-right font-medium"><Money valor={p.total} fluxo="saida" /></td>
+                    <td className="px-4 py-2 text-right"><Money valor={p.liquido ?? 0} fluxo="neutro" /></td>
                   </tr>
                 ))}
                 {(dados?.projecao ?? []).length === 0 && !carregando && (
-                  <tr><td colSpan={4} className="px-4 py-8 text-center text-sage">Nada previsto.</td></tr>
+                  <tr><td colSpan={6} className="px-4 py-8 text-center text-sage">Nada previsto.</td></tr>
                 )}
               </tbody>
             </table>
@@ -451,24 +662,68 @@ function ContasAPagar() {
 // cima. Editar aqui muda os meses que ainda nao foram gerados; o que ja virou
 // lancamento se edita na propria lista.
 function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
-  type Bill = { id: string; name: string; amount: number; dueDay: number; entityId: string };
+  type ContaRef = { id: string; name: string; type: string };
+  type Bill = {
+    id: string;
+    name: string;
+    amount: number;
+    dueDay: number;
+    entityId: string;
+    tipo: "despesa" | "receita";
+    accountId: string | null;
+    conta: ContaRef | null;
+    semOrigem: boolean;
+    contaFallback: ContaRef | null;
+    categoryId: string | null;
+    categoria: { id: string; name: string } | null;
+    inicio: string | null;
+    fim: string | null;
+    ativa: boolean;
+    estado: "ativa" | "pausada" | "encerrada";
+    parcelasGeradas: number;
+    parcelasTotal: number | null;
+    parcelasFaltam: number | null;
+  };
   type Entity = { id: string; name: string };
+  type Conta = { id: string; name: string; type: string; entityId?: string | null };
+  type Categoria = { id: string; name: string };
 
   const [bills, setBills] = useState<Bill[]>([]);
   const [entidades, setEntidades] = useState<Entity[]>([]);
+  const [contas, setContas] = useState<Conta[]>([]);
+  const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [aberto, setAberto] = useState(false);
   const [erro, setErro] = useState("");
   const [salvando, setSalvando] = useState(false);
-  const [form, setForm] = useState({ entityId: "", name: "", amount: "", dueDay: "10" });
+  const formVazio = {
+    tipo: "despesa" as "despesa" | "receita",
+    entityId: "",
+    accountId: "",
+    categoryId: "",
+    name: "",
+    amount: "",
+    dueDay: "10",
+    inicio: "",
+    fim: "",
+  };
+  const [form, setForm] = useState(formVazio);
+  const [editando, setEditando] = useState<Bill | null>(null);
+  const [parandoBill, setParandoBill] = useState<Bill | null>(null);
+  const [encerrando, setEncerrando] = useState<Bill | null>(null);
+  const [fimMes, setFimMes] = useState("");
 
   const carregar = useCallback(async () => {
     try {
-      const [b, e] = await Promise.all([
+      const [b, e, c, cat] = await Promise.all([
         getJson<Bill[]>("/api/contas-a-pagar"),
         getJson<Entity[]>("/api/entidades"),
+        getJson<Conta[]>("/api/contas"),
+        getJson<Categoria[]>("/api/categorias"),
       ]);
       setBills(b);
       setEntidades(e);
+      setContas(c);
+      setCategorias(cat);
     } catch (err) {
       setErro(mensagemDeErro(err));
     }
@@ -478,19 +733,47 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
     if (aberto) carregar();
   }, [aberto, carregar]);
 
+  // Origem obrigatoria no formulario novo (D-F4b): pre-seleciona a
+  // primeira conta da divisao escolhida, visivel e trocavel.
+  const contasDaDivisao = contas.filter(
+    (c) => !form.entityId || c.entityId === form.entityId || !c.entityId
+  );
+  const contasElegiveis =
+    form.tipo === "receita" ? contasDaDivisao.filter((c) => c.type !== "CARTAO") : contasDaDivisao;
+
+  function trocarDivisao(entityId: string) {
+    const primeira = contas.find(
+      (c) => c.entityId === entityId && (form.tipo === "despesa" || c.type !== "CARTAO")
+    );
+    setForm({ ...form, entityId, accountId: primeira?.id ?? "" });
+  }
+
+  function corpoDoForm(f: typeof formVazio) {
+    return {
+      tipo: f.tipo,
+      entityId: f.entityId,
+      accountId: f.accountId || null,
+      categoryId: f.categoryId || null,
+      name: f.name,
+      amount: parseFloat(f.amount.replace(",", ".")),
+      dueDay: parseInt(f.dueDay, 10),
+      inicio: f.inicio || null,
+      fim: f.fim || null,
+      recurring: true,
+    };
+  }
+
   async function criar(e: React.FormEvent) {
     e.preventDefault();
     if (salvando) return;
+    if (!form.accountId) {
+      setErro("Escolha em qual conta ou cartão ela cai.");
+      return;
+    }
     setSalvando(true);
     try {
-      await postJson("/api/contas-a-pagar", {
-        entityId: form.entityId,
-        name: form.name,
-        amount: parseFloat(form.amount.replace(",", ".")),
-        dueDay: parseInt(form.dueDay, 10),
-        recurring: true,
-      });
-      setForm({ entityId: "", name: "", amount: "", dueDay: "10" });
+      await postJson("/api/contas-a-pagar", corpoDoForm(form));
+      setForm(formVazio);
       await carregar();
       aoMudar();
       setErro("");
@@ -501,7 +784,50 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
     }
   }
 
-  const [parandoBill, setParandoBill] = useState<Bill | null>(null);
+  async function salvarEdicao(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editando || salvando) return;
+    setSalvando(true);
+    try {
+      await postJson("/api/contas-a-pagar", { id: editando.id, ...corpoDoForm(form) });
+      setEditando(null);
+      setForm(formVazio);
+      await carregar();
+      aoMudar();
+      setErro("");
+    } catch (err) {
+      setErro(mensagemDeErro(err));
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  function abrirEdicao(b: Bill) {
+    setEditando(b);
+    setForm({
+      tipo: b.tipo,
+      entityId: b.entityId,
+      accountId: b.accountId ?? b.contaFallback?.id ?? "",
+      categoryId: b.categoryId ?? "",
+      name: b.name,
+      amount: String(b.amount).replace(".", ","),
+      dueDay: String(b.dueDay),
+      inicio: b.inicio ?? "",
+      fim: b.fim ?? "",
+    });
+  }
+
+  async function acaoMolde(b: Bill, patch: Record<string, unknown>) {
+    try {
+      await postJson("/api/contas-a-pagar", { id: b.id, ...patch });
+      setEncerrando(null);
+      await carregar();
+      aoMudar();
+      setErro("");
+    } catch (err) {
+      setErro(mensagemDeErro(err));
+    }
+  }
 
   async function confirmarParar() {
     const b = parandoBill;
@@ -517,68 +843,182 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
     }
   }
 
+  const campos = (
+    <>
+      <select
+        value={form.tipo}
+        onChange={(e) => setForm({ ...form, tipo: e.target.value as "despesa" | "receita", accountId: "" })}
+        className="input"
+        aria-label="Tipo da fixa"
+      >
+        <option value="despesa">Despesa fixa</option>
+        <option value="receita">Receita fixa</option>
+      </select>
+      <input required placeholder={form.tipo === "receita" ? "Nome (ex: Salário)" : "Nome (ex: Aluguel)"} value={form.name}
+        onChange={(e) => setForm({ ...form, name: e.target.value })} className="input sm:col-span-2" />
+      <select required value={form.entityId} onChange={(e) => trocarDivisao(e.target.value)} className="input">
+        <option value="" disabled>De quem é</option>
+        {entidades.map((en) => <option key={en.id} value={en.id}>{en.name}</option>)}
+      </select>
+      <select required value={form.accountId} onChange={(e) => setForm({ ...form, accountId: e.target.value })} className="input" aria-label="Cai em">
+        <option value="" disabled>{form.tipo === "receita" ? "Cai em (conta)" : "Cai em (conta ou cartão)"}</option>
+        {contasElegiveis.map((c) => (
+          <option key={c.id} value={c.id}>{c.type === "CARTAO" ? `Cartão ${c.name}` : c.name}</option>
+        ))}
+      </select>
+      <select value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })} className="input" aria-label="Categoria">
+        <option value="">Sem categoria</option>
+        {categorias.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+      </select>
+      <input required type="number" step="0.01" min="0" placeholder="Valor" value={form.amount}
+        onChange={(e) => setForm({ ...form, amount: e.target.value })} className="input" />
+      <input required type="number" min="1" max="31" placeholder="Dia" value={form.dueDay}
+        onChange={(e) => setForm({ ...form, dueDay: e.target.value })} className="input" />
+      <label className="text-xs text-sage">
+        Começa em
+        <input type="month" value={form.inicio} onChange={(e) => setForm({ ...form, inicio: e.target.value })} className="input mt-1 w-full" />
+      </label>
+      <label className="text-xs text-sage">
+        Termina em (opcional)
+        <input type="month" value={form.fim} onChange={(e) => setForm({ ...form, fim: e.target.value })} className="input mt-1 w-full" />
+      </label>
+    </>
+  );
+
   return (
     <section className="space-y-3">
       <button onClick={() => setAberto((v) => !v)} aria-expanded={aberto} className="eyebrow flex items-center gap-1.5">
-        Contas fixas que se repetem {aberto ? "▲" : "▼"}
+        Contas fixas e receitas que se repetem {aberto ? "▲" : "▼"}
       </button>
 
       {aberto && (
         <div className="card space-y-4 p-5">
           <p className="text-sm text-sage">
-            Cada uma vira um lançamento por mês na lista acima. Apagar aqui só para de gerar nos
-            próximos meses — o que já foi lançado continua.
+            Cada uma vira um lançamento por mês na lista acima. A despesa em cartão entra
+            na fatura pelo fechamento; a receita nasce pendente e credita ao marcar recebida.
+            Trocar a origem vale dos próximos meses em diante — o passado não muda.
           </p>
 
           <ErroBanner mensagem={erro} />
 
           <form onSubmit={criar} className="grid gap-3 sm:grid-cols-5">
-            <input required placeholder="Nome (ex: Aluguel)" value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })} className="input sm:col-span-2" />
-            <select required value={form.entityId} onChange={(e) => setForm({ ...form, entityId: e.target.value })} className="input">
-              <option value="" disabled>De quem é o gasto</option>
-              {entidades.map((en) => <option key={en.id} value={en.id}>{en.name}</option>)}
-            </select>
-            <input required type="number" step="0.01" min="0" placeholder="Valor" value={form.amount}
-              onChange={(e) => setForm({ ...form, amount: e.target.value })} className="input" />
-            <input required type="number" min="1" max="31" placeholder="Dia" value={form.dueDay}
-              onChange={(e) => setForm({ ...form, dueDay: e.target.value })} className="input" />
+            {campos}
             <button type="submit" disabled={salvando} className="btn-primary sm:col-span-5 disabled:opacity-60">
-              {salvando ? "Salvando..." : "Adicionar conta fixa"}
+              {salvando ? "Salvando..." : form.tipo === "receita" ? "Adicionar receita fixa" : "Adicionar conta fixa"}
             </button>
           </form>
 
           <ul className="divide-y divide-pine/8">
             {bills.map((b) => (
-              <li key={b.id} className="flex items-center justify-between gap-3 py-2 text-sm">
-                <span className="min-w-0 flex-1 truncate">
+              <li key={b.id} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
+                <span className="min-w-0 flex-1">
                   {b.name}
-                  <span className="ml-2 text-xs text-sage">todo dia {b.dueDay}</span>
+                  <span className={`ml-2 chip text-xs ${b.tipo === "receita" ? "bg-pine/10 text-pine" : "bg-pine/8 text-pine/70"}`}>
+                    {b.tipo === "receita" ? "Receita fixa" : "Despesa fixa"}
+                  </span>
+                  {b.estado !== "ativa" && (
+                    <span className="ml-2 chip bg-honey/15 text-xs text-honey-deep">
+                      {b.estado === "pausada" ? "Pausada" : "Encerrada"}
+                    </span>
+                  )}
+                  <span className="block text-xs text-sage">
+                    todo dia {b.dueDay}
+                    {b.conta
+                      ? ` · cai em ${b.conta.type === "CARTAO" ? `cartão ${b.conta.name}` : b.conta.name}`
+                      : b.contaFallback
+                      ? ` · sem origem escolhida: cai em ${b.contaFallback.name} (mesma divisão)`
+                      : " · sem conta para cair"}
+                    {b.categoria ? ` · ${b.categoria.name}` : ""}
+                    {b.parcelasTotal !== null
+                      ? ` · ${b.parcelasGeradas} de ${b.parcelasTotal} meses (faltam ${b.parcelasFaltam})`
+                      : ` · ${b.parcelasGeradas} ${b.parcelasGeradas === 1 ? "mês gerado" : "meses gerados"}`}
+                    {b.fim ? ` · até ${b.fim}` : ""}
+                  </span>
                 </span>
-                <Money valor={b.amount} fluxo="saida" />
-                <button onClick={() => setParandoBill(b)} className="text-sage hover:text-clay">apagar</button>
+                <Money valor={b.amount} fluxo={b.tipo === "receita" ? "entrada" : "saida"} />
+                <span className="flex flex-wrap gap-2 text-xs">
+                  <button onClick={() => abrirEdicao(b)} className="link-honey">editar</button>
+                  {b.estado === "ativa" && (
+                    <button onClick={() => acaoMolde(b, { ativa: false })} className="link-honey">pausar</button>
+                  )}
+                  {b.estado === "pausada" && (
+                    <button onClick={() => acaoMolde(b, { ativa: true })} className="link-honey">retomar</button>
+                  )}
+                  {b.estado !== "encerrada" && (
+                    <button onClick={() => { setEncerrando(b); setFimMes(b.fim ?? ""); }} className="link-honey">encerrar</button>
+                  )}
+                  <button onClick={() => setParandoBill(b)} className="text-sage hover:text-clay">apagar</button>
+                </span>
               </li>
             ))}
-            {bills.length === 0 && <li className="py-3 text-sm text-sage">Nenhuma conta fixa cadastrada.</li>}
+            {bills.length === 0 && <li className="py-3 text-sm text-sage">Nenhuma fixa cadastrada.</li>}
           </ul>
         </div>
       )}
 
       <Modal
+        aberto={editando !== null}
+        titulo={`Editar "${editando?.name ?? ""}"`}
+        aoFechar={() => !salvando && setEditando(null)}
+      >
+        <p className="text-sm text-ink/80">
+          Mudar valor, origem ou categoria vale para os meses ainda não gerados.
+          Lançamento já gerado se edita na lista, com escopo (só esta / esta e
+          futuras / todas).
+        </p>
+        <form onSubmit={salvarEdicao} className="mt-4 grid gap-3 sm:grid-cols-2">
+          {campos}
+          <div className="flex flex-wrap justify-end gap-2 sm:col-span-2">
+            <button type="button" onClick={() => setEditando(null)} disabled={salvando} className="btn-ghost text-sm disabled:opacity-60">
+              Cancelar
+            </button>
+            <button type="submit" disabled={salvando} className="btn-primary text-sm disabled:opacity-60">
+              {salvando ? "Salvando..." : "Salvar"}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        aberto={encerrando !== null}
+        titulo={`Encerrar "${encerrando?.name ?? ""}"?`}
+        aoFechar={() => setEncerrando(null)}
+      >
+        <p className="text-sm text-ink/80">
+          Ela gera até o mês escolhido e para depois. Os lançamentos já criados
+          continuam, e dá para retomar editando o fim.
+        </p>
+        <label className="mt-4 block text-xs text-sage">
+          Último mês
+          <input type="month" value={fimMes} onChange={(e) => setFimMes(e.target.value)} className="input mt-1 w-full" />
+        </label>
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <button onClick={() => setEncerrando(null)} className="btn-ghost text-sm">Cancelar</button>
+          <button
+            onClick={() => encerrando && fimMes && acaoMolde(encerrando, { fim: fimMes })}
+            disabled={!fimMes}
+            className="btn-primary text-sm disabled:opacity-60"
+          >
+            Encerrar
+          </button>
+        </div>
+      </Modal>
+
+      <Modal
         aberto={parandoBill !== null}
-        titulo={`Parar de gerar "${parandoBill?.name ?? ""}" todo mês?`}
+        titulo={`Apagar "${parandoBill?.name ?? ""}"?`}
         aoFechar={() => setParandoBill(null)}
       >
         <p className="text-sm text-ink/80">
           Os lançamentos já criados continuam. Se apagar sem querer, dá para
-          desfazer logo em seguida.
+          desfazer logo em seguida. Para só parar por um tempo, use Pausar.
         </p>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <button onClick={() => setParandoBill(null)} className="btn-ghost text-sm">
             Não apagar
           </button>
           <button onClick={confirmarParar} className="btn-primary text-sm">
-            Parar de gerar
+            Apagar
           </button>
         </div>
       </Modal>

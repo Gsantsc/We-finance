@@ -110,20 +110,24 @@ export type MesProjetado = {
   month: string;
   /** Contas fixas + parcelas ja lancadas daquele mes. */
   comprometidoCents: number;
-  /** Sobra de hoje menos os compromissos acumulados ate este mes. */
+  /** Receita recorrente cadastrada e ativa naquele mes (conhecida). */
+  receitaConhecidaCents: number;
+  /** Sobra de hoje mais receitas conhecidas menos compromissos acumulados. */
   saldoProjetadoCents: number;
 };
 
 export function projetarSaldo(
   disponivelHojeCents: number,
-  meses: { month: string; comprometidoCents: number }[]
+  meses: { month: string; comprometidoCents: number; receitaConhecidaCents?: number }[]
 ): MesProjetado[] {
   let acumulado = 0;
   return meses.map((m) => {
-    acumulado += m.comprometidoCents;
+    const receita = m.receitaConhecidaCents ?? 0;
+    acumulado += m.comprometidoCents - receita;
     return {
       month: m.month,
       comprometidoCents: m.comprometidoCents,
+      receitaConhecidaCents: receita,
       saldoProjetadoCents: disponivelHojeCents - acumulado,
     };
   });

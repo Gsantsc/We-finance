@@ -14,7 +14,7 @@ const {
   createHousehold, createEntity, createAccount, createTransaction,
   createBill, gerarContasFixasDoMes, contasAPagarDoMes, dashboardMonth,
   saldoComprometidoDaCasa, patrimonioDaCasa, listCartoes, acertoDoMes,
-  ajustarSaldo, listAccounts,
+  ajustarSaldo, listAccounts, marcarPagamento, projecaoContasAPagar, updateBill,
 } = repo as any;
 const { sql } = await import("../src/lib/db.ts");
 
@@ -113,6 +113,85 @@ const contas3 = await listAccounts(casaId);
 const cc3 = (contas3 as any[]).find((a) => a.id === contaId);
 item("futuraNascePendente", 0, (futura as any).paidAt ? 1 : 0);
 item("futuraNaoDebita", antes, cents(cc3.balance));
+
+
+// ---------- Fatia 4: sondas 20–25 (mês 2027-01+, sem tocar dezembro) ----------
+const fixaCartao = await createBill(casaId, {
+  entityId: entCasa.id as string,
+  tipo: "despesa",
+  accountId: cartaoId,
+  name: "Assinatura cartão",
+  amount: 90,
+  dueDay: 20,
+  inicio: "2027-01",
+});
+const saldosAntes = await listAccounts(casaId);
+const cartaoAntes = cents((saldosAntes as any[]).find((a) => a.id === cartaoId).balance);
+const ccAntes = cents((saldosAntes as any[]).find((a) => a.id === contaId).balance);
+
+const geracao = await gerarContasFixasDoMes(casaId, "2027-01");
+const cartoesF4 = await listCartoes(casaId);
+const cxF4 = (cartoesF4 as any[]).find((c) => c.id === cartaoId);
+const faturaFev = (cxF4.faturas as any[]).find((f) => f.mesFatura === "2027-03");
+// Sonda 20: dia 20 com fechamento 15 fecha em fev e vence na fatura 2027-03 (R$ 90,00).
+item("fixaCartaoNaFaturaCerta", 9000, faturaFev ? cents(faturaFev.total) : -1, "(dia 20, fechamento 15)");
+// Sonda 21: geração debita o cartão e a composição fecha (sem a divergência de 119,90).
+const contasF4 = await listAccounts(casaId);
+const cartaoF4 = (contasF4 as any[]).find((a) => a.id === cartaoId);
+item("fixaCartaoDebitaEComposicaoFecha", cartaoAntes - 9000, cents(cartaoF4.balance));
+const compC = cartaoF4.composicao;
+const fechaC = cents(compC.inicial) + cents(compC.entrou) - cents(compC.saiu) + cents(compC.ajustes);
+item("fixaCartaoComposicaoFecha", cents(compC.atual), fechaC);
+
+const receitaFixa = await createBill(casaId, {
+  entityId: entCasa.id as string,
+  tipo: "receita",
+  accountId: contaId,
+  name: "Salário régua",
+  amount: 1000,
+  dueDay: 5,
+  inicio: "2027-01",
+  fim: "2027-02",
+});
+await gerarContasFixasDoMes(casaId, "2027-01");
+// Sonda 22: receita pendente não credita.
+const contasF4b = await listAccounts(casaId);
+item("receitaRecorrentePendenteNaoCredita", ccAntes, cents((contasF4b as any[]).find((a) => a.id === contaId).balance));
+const apJan = await contasAPagarDoMes(casaId, "2027-01");
+const salarioJan = (apJan.receitas as any[]).find((r) => r.descricao === "Salário régua");
+await marcarPagamento(casaId, salarioJan.id, true, "2027-01-05", { participantes: [{ nome: "Ana" }] });
+// Sonda 23: recebida credita o total; acerto 50/50 = 500,00.
+const contasF4c = await listAccounts(casaId);
+item("receitaRecebidaCredita", ccAntes + 100000, cents((contasF4c as any[]).find((a) => a.id === contaId).balance));
+const acertoJan = await acertoDoMes(casaId, "2027-01");
+const anaJan = (acertoJan.pessoas as any[]).find((x) => x.pessoa === "Ana");
+item("receitaDivididaAcerto", 50000, anaJan ? cents(anaJan.aPagar) : -1);
+
+// Sonda 24: projeção com receita conhecida e fim.
+const proj = await projecaoContasAPagar(casaId, "2027-01", 4);
+const fevProj = (proj as any[]).find((x) => x.month === "2027-02");
+const marProj = (proj as any[]).find((x) => x.month === "2027-03");
+item("projecaoReceitaConhecida", 100000, cents(fevProj.receitasFixas));
+item("projecaoReceitaZeroAposFim", 0, cents(marProj.receitasFixas));
+
+// Sonda 25: pausa não gera; retomar não retroage; troca de origem vale daqui em diante.
+await updateBill(casaId, fixaCartao.id as string, { ativa: false });
+await gerarContasFixasDoMes(casaId, "2027-02");
+const apFev = await contasAPagarDoMes(casaId, "2027-02");
+const fevAssinatura = (apFev.itens as any[]).some((i) => i.descricao === "Assinatura cartão");
+item("pausaNaoGera", 0, fevAssinatura ? 1 : 0);
+await updateBill(casaId, fixaCartao.id as string, { ativa: true, accountId: contaId });
+// Retomar grava gerar_a_partir_de = mes atual (guard anti-retroativo). O
+// relogio real da regua e dez/2026; simula-se a retomada em mar/2027
+// gravando o guard como o updateBill gravaria naquela data.
+await sql`UPDATE bills SET gerar_a_partir_de = '2027-03' WHERE id = ${fixaCartao.id as string}`;
+await gerarContasFixasDoMes(casaId, "2027-02");
+const apFev2 = await contasAPagarDoMes(casaId, "2027-02");
+item("retomadaNaoRetroage", 0, (apFev2.itens as any[]).some((i) => i.descricao === "Assinatura cartão") ? 1 : 0);
+await gerarContasFixasDoMes(casaId, "2027-03");
+const apMar = await contasAPagarDoMes(casaId, "2027-03");
+const marAssinatura = (apMar.itens as any[]).find((i) => i.descricao === "Assinatura cartão");
+item("trocaOrigemValeEmDiante", 1, marAssinatura && marAssinatura.conta === "Conta Corrente" ? 1 : 0);
 
 console.log(falhas === 0 ? "\nRÉGUA FAMÍLIA EXEMPLO: TUDO BATE" : `\nRÉGUA FAMÍLIA EXEMPLO: ${falhas} DIVERGÊNCIA(S)`);
 process.exit(falhas === 0 ? 0 : 1);
