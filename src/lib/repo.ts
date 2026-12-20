@@ -1135,6 +1135,26 @@ async function shapeAccount(row: Row, knownEntity?: Row | null): Promise<Row> {
       entity = null;
     }
   }
+  // Composicao do saldo (Fase B): inicial + entrou - saiu + ajustes
+  // = atual, por construcao (mesma semantica do backfill da 0031).
+  const [comp] = await sql`
+    SELECT
+      coalesce(sum(case
+        when t.type = 'income' and t.paid_at is not null then t.amount_cents
+        when t.type = 'estorno' then t.amount_cents
+        when t.type = 'transfer' and t.transfer_direction = 'entrada' then t.amount_cents
+        else 0 end), 0)::bigint AS entrou,
+      coalesce(sum(case
+        when t.type = 'expense' and (t.paid_at is not null or ${row.type} = 'CARTAO') then t.amount_cents
+        when t.type = 'transfer' and t.transfer_direction = 'saida' then t.amount_cents
+        else 0 end), 0)::bigint AS saiu,
+      coalesce(sum(case
+        when t.type = 'ajuste' and t.transfer_direction = 'entrada' then t.amount_cents
+        when t.type = 'ajuste' and t.transfer_direction = 'saida' then -t.amount_cents
+        else 0 end), 0)::bigint AS ajustes
+    FROM transactions t WHERE t.account_id = ${row.id}
+  `;
+  const inicialCents = Number(row.initial_balance_cents ?? 0);
   return {
     id: row.id,
     entityId: row.entity_id,
@@ -1142,6 +1162,13 @@ async function shapeAccount(row: Row, knownEntity?: Row | null): Promise<Row> {
     type: row.type,
     institution: row.institution,
     balance: toReais(row.balance),
+    composicao: {
+      inicial: toReais(inicialCents),
+      entrou: toReais(Number(comp?.entrou ?? 0)),
+      saiu: toReais(Number(comp?.saiu ?? 0)),
+      ajustes: toReais(Number(comp?.ajustes ?? 0)),
+      atual: toReais(row.balance),
+    },
     currency: row.currency,
     pluggyItemId: row.pluggy_item_id,
     pluggyAccountId: row.pluggy_account_id,
@@ -1181,12 +1208,40 @@ export async function createAccount(householdId: string, a: {
   // Fechamento/vencimento/limite so existem para cartao; nas outras
   // contas ficam NULL mesmo se vierem no corpo.
   const ehCartao = a.type === "CARTAO";
-  await sql`INSERT INTO accounts (id, household_id, entity_id, name, type, institution, balance, currency, is_manual, archived, created_at, updated_at, card_limit_cents, closing_day, due_day)
-    VALUES (${id}, ${householdId}, ${a.entityId ?? null}, ${a.name}, ${a.type}, ${a.institution ?? null}, ${toCents(a.balance ?? 0)}, 'BRL', true, false, ${ts}, ${ts},
+  await sql`INSERT INTO accounts (id, household_id, entity_id, name, type, institution, balance, initial_balance_cents, currency, is_manual, archived, created_at, updated_at, card_limit_cents, closing_day, due_day)
+    VALUES (${id}, ${householdId}, ${a.entityId ?? null}, ${a.name}, ${a.type}, ${a.institution ?? null}, ${toCents(a.balance ?? 0)}, ${toCents(a.balance ?? 0)}, 'BRL', true, false, ${ts}, ${ts},
             ${ehCartao && a.cardLimit != null ? toCents(Math.abs(a.cardLimit)) : null},
             ${ehCartao ? (a.closingDay ?? null) : null},
             ${ehCartao ? (a.dueDay ?? null) : null})`;
   const [row] = await sql`SELECT * FROM accounts WHERE id = ${id}`;
+  return shapeAccount(row);
+}
+
+// Ajustar saldo (Fase B): a diferenca vira lancamento 'ajuste'
+// identificado - move o saldo sem ser receita/despesa e sem reescrever
+// o passado. Nada muda sem lancamento visivel (regua 1.1-10).
+export async function ajustarSaldo(
+  householdId: string,
+  accountId: string,
+  novoSaldo: number,
+  userId?: string | null
+): Promise<Row> {
+  const [conta] = await sql`
+    SELECT * FROM accounts WHERE id = ${accountId} AND household_id = ${householdId} AND archived = false
+  `;
+  if (!conta) throw new ApiError("Conta não encontrada", 404);
+  if (!conta.is_manual) throw new ApiError("Conta conectada ao banco: o saldo vem do banco", 400);
+  const alvoCents = toCents(novoSaldo);
+  const delta = alvoCents - Number(conta.balance);
+  if (delta === 0) return shapeAccount(conta);
+  const id = newId();
+  const hoje = dataDeHojeSP();
+  await inTransaction(async (tx) => {
+    await tx`INSERT INTO transactions (id, account_id, category_id, description, type, amount_cents, date, due_date, paid_at, source, is_manual, notes, created_by_id, created_at, transfer_direction)
+      VALUES (${id}, ${accountId}, null, 'Ajuste de saldo', 'ajuste', ${Math.abs(delta)}, ${hoje}, null, ${hoje}, 'manual', true, null, ${userId ?? null}, ${nowIso()}, ${delta > 0 ? "entrada" : "saida"})`;
+    await applyBalanceDelta(tx, accountId, delta);
+  });
+  const [row] = await sql`SELECT * FROM accounts WHERE id = ${accountId}`;
   return shapeAccount(row);
 }
 
@@ -1749,7 +1804,10 @@ export async function createTransaction(householdId: string, t: {
   const data = toDateOnly(t.date);
   // Cartao: a compra debita o saldo do cartao na criacao, mas paid_at
   // fica vazio - quem "paga" a compra e o pagamento da fatura.
-  const pago = !ehCartao && (t.pago ?? true);
+  // Regua 1.1-7: nada nasce pago no futuro - avulsa com data futura
+  // nasce pendente e nao debita o saldo.
+  const dataFutura = data > dataDeHojeSP();
+  const pago = !ehCartao && !dataFutura && (t.pago ?? true);
   await inTransaction(async (tx) => {
     await tx`INSERT INTO transactions (id, account_id, category_id, description, type, amount_cents, date, due_date, paid_at, source, is_manual, notes, created_by_id, created_at)
       VALUES (${id}, ${t.accountId}, ${categoryId}, ${t.description}, ${type}, ${cents}, ${data}, ${t.dueDate ? toDateOnly(t.dueDate) : null}, ${pago ? data : null}, 'manual', true, ${t.notes ?? null}, ${t.createdById ?? null}, ${nowIso()})`;
@@ -2991,7 +3049,19 @@ export async function contasAPagarDoMes(
   // as compras soltas dobraria o "a pagar" do mes. Cartao sem
   // fechamento/vencimento cadastrados continua no comportamento antigo.
   const faturasDoMes = await faturasAPagarDoMes(householdId, month);
-  const contasComFatura = new Set(faturasDoMes.map((f) => f.accountId as string));
+  // Regua 1.3-8: compra de cartao CONFIGURADO nunca aparece solta no
+  // A pagar, em nenhum mes - quem vence e' a fatura, uma vez so, no
+  // mes do vencimento. (Antes so excluia cartoes com fatura vencendo
+  // no mes consultado; a compra vazava como "atrasado" nos outros.)
+  const cartoesConfigurados = await sql`
+    SELECT id FROM accounts
+    WHERE household_id = ${householdId} AND type = 'CARTAO'
+      AND closing_day IS NOT NULL AND due_day IS NOT NULL
+  `;
+  const contasComFatura = new Set([
+    ...faturasDoMes.map((f) => f.accountId as string),
+    ...cartoesConfigurados.map((c) => c.id as string),
+  ]);
   const linhasSemCartao = linhas.filter((l) => !contasComFatura.has(l.account_id));
 
   const itensBase = linhasSemCartao
@@ -4820,8 +4890,11 @@ export async function saldoComprometidoDaCasa(householdId: string): Promise<Row>
   const limite7 = somarDias(hoje, 7);
 
   const [saldos, pendentesRows, estornosRows, cartoes, projecao] = await Promise.all([
+    // Regua 1.1-5: cofrinho (INVESTIMENTO) e' dinheiro guardado -
+    // fora do saldo disponivel, dentro do patrimonio.
     sql`
-      SELECT coalesce(sum(balance), 0)::bigint AS cents
+      SELECT coalesce(sum(balance), 0)::bigint AS cents,
+             coalesce(sum(balance) filter (where type = 'INVESTIMENTO'), 0)::bigint AS cofrinho_cents
       FROM accounts
       WHERE household_id = ${householdId} AND archived = false AND type <> 'CARTAO'
     `,
@@ -4912,8 +4985,9 @@ export async function saldoComprometidoDaCasa(householdId: string): Promise<Row>
   }
   vencendo.sort((a, b) => a.vencimento.localeCompare(b.vencimento));
 
+  const cofrinhoCents = Number(saldos[0]?.cofrinho_cents ?? 0);
   const saldo = calcularSaldoComprometido({
-    saldoContasCents: Number(saldos[0]?.cents ?? 0),
+    saldoContasCents: Number(saldos[0]?.cents ?? 0) - cofrinhoCents,
     pendentesCents,
     faturasFechadasCents,
     faturaAbertaCents,
@@ -4931,6 +5005,7 @@ export async function saldoComprometidoDaCasa(householdId: string): Promise<Row>
     faturasFechadas: toReais(saldo.faturasFechadasCents),
     faturaAberta: toReais(saldo.faturaAbertaCents),
     disponivel: toReais(saldo.disponivelCents),
+    cofrinho: toReais(cofrinhoCents),
     podeGastarPorDia: toReais(saldo.podeGastarPorDiaCents),
     diasRestantes: saldo.diasRestantes,
     comprometidoPct: saldo.comprometidoPct,

@@ -21,7 +21,8 @@
     "test": "vitest run",
     "test:cov": "vitest run --coverage",
     "testar:backup": "node scripts/testar-backup.mjs",
-    "medir:consultas": "node scripts/medir-consultas.mjs"
+    "medir:consultas": "node scripts/medir-consultas.mjs",
+    "testar:regua": "tsx scripts/regua-familia-exemplo.mts"
   },
   "dependencies": {
     "@zxing/browser": "^0.1.5",

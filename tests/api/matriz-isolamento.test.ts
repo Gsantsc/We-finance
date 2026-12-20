@@ -118,6 +118,7 @@ vi.mock("@/lib/repo", () => ({
   aplicarReparo: vi.fn(),
   recusarCandidatoReparo: vi.fn(),
   desfazerReparo: vi.fn(),
+  ajustarSaldo: vi.fn(),
 }));
 
 import { getServerSession } from "next-auth";
@@ -148,6 +149,7 @@ import {
   POST as POST_CONTAS,
   DELETE as DELETE_CONTAS,
 } from "@/app/api/contas/route";
+import { POST as POST_AJUSTAR_SALDO } from "@/app/api/contas/ajustar-saldo/route";
 import { GET as GET_DASHBOARD } from "@/app/api/dashboard/route";
 import {
   GET as GET_DIVIDIR,
@@ -232,6 +234,7 @@ const MATRIZ: Record<string, string[]> = {
   "contas-a-pagar/lancamento": ["editar", "apagar"],
   "contas-a-pagar/lista": ["ler", "editar (marcar pago)"],
   contas: ["ler", "criar", "editar", "apagar"],
+  "contas/ajustar-saldo": ["criar (ajuste de saldo da propria casa)"],
   dashboard: ["ler"],
   dividir: ["ler", "editar (acerto)", "apagar"],
   entidades: ["ler", "criar", "editar", "apagar"],
@@ -428,6 +431,11 @@ describe("@security matriz cross-household: recurso da outra casa -> 404", () =>
       "POST /api/contas (editar conta da casa B)",
       () => POST_CONTAS(req("POST", "contas", { id: RECURSO_B, name: "Invadida" })),
       () => vi.mocked(repo.updateAccount).mockRejectedValue(naoEncontrado()),
+    ],
+    [
+      "POST /api/contas/ajustar-saldo (ajustar conta da casa B)",
+      () => POST_AJUSTAR_SALDO(req("POST", "contas/ajustar-saldo", { accountId: RECURSO_B, novoSaldo: 1 })),
+      () => vi.mocked(repo.ajustarSaldo).mockRejectedValue(naoEncontrado()),
     ],
     [
       "POST /api/entidades (editar divisao da casa B)",

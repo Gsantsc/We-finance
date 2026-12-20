@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
+import Modal from "@/components/Modal";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
 import TransferirForm, { type TransferenciaEditavel } from "@/components/TransferirForm";
 import CartaoVisual, { type CartaoResumo } from "@/components/CartaoVisual";
@@ -38,6 +39,7 @@ type Account = {
   name: string;
   type: string;
   balance: number;
+  composicao?: { inicial: number; entrou: number; saiu: number; ajustes: number; atual: number };
   institution?: string | null;
   isManual: boolean;
   entityId?: string | null;
@@ -84,6 +86,8 @@ export default function ContasPage() {
   const [transferencias, setTransferencias] = useState<Transferencia[]>([]);
   const [programadas, setProgramadas] = useState<Programada[]>([]);
   const [editandoTransf, setEditandoTransf] = useState<TransferenciaEditavel | null>(null);
+  const [ajustando, setAjustando] = useState<Account | null>(null);
+  const [novoSaldoTexto, setNovoSaldoTexto] = useState("");
 
   function editar(a: Account) {
     setEditandoId(a.id);
@@ -104,6 +108,24 @@ export default function ContasPage() {
     setEditandoId(null);
     setForm({ name: "", type: "CORRENTE", entityId: "", balance: "", cardLimit: "", closingDay: "", dueDay: "" });
     setShowForm(false);
+  }
+
+  function ajustarSaldoConta(a: Account) {
+    setAjustando(a);
+    setNovoSaldoTexto(String(a.balance));
+  }
+
+  async function confirmarAjuste() {
+    if (!ajustando) return;
+    const valor = lerValorBR(novoSaldoTexto);
+    if (valor == null) { setErro("Valor inválido"); return; }
+    setOcupado(ajustando.id);
+    try {
+      const res = await fetch("/api/contas/ajustar-saldo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ accountId: ajustando.id, novoSaldo: valor }) });
+      if (!res.ok) throw new Error((await res.json()).message ?? "Falha ao ajustar");
+      setAjustando(null);
+      await load();
+    } catch (e) { setErro(e instanceof Error ? e.message : "Falha ao ajustar"); } finally { setOcupado(null); }
   }
 
   async function apagar(a: Account) {
@@ -398,9 +420,22 @@ export default function ContasPage() {
                   <td className="px-4 py-2 text-sage">{accountTypeLabel[a.type] ?? a.type}</td>
                   <td className="px-4 py-2 text-sage">{a.entity?.name || "-"}</td>
                   <td className="px-4 py-2 text-sage">{a.isManual ? "Manual" : "Pluggy"}</td>
-                  <td className="px-4 py-2 text-right font-medium"><Money valor={a.balance} fluxo="auto" /></td>
+                  <td className="px-4 py-2 text-right font-medium">
+                    <Money valor={a.balance} fluxo="auto" />
+                    {a.composicao && (
+                      <span className="block text-xs font-normal text-sage">
+                        inicial {a.composicao.inicial.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })} · entrou {a.composicao.entrou.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })} · saiu {a.composicao.saiu.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}
+                        {a.composicao.ajustes !== 0 && <> · ajustes {a.composicao.ajustes.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</>}
+                      </span>
+                    )}
+                  </td>
                   <td className="px-4 py-2 text-right">
                     <div className="flex items-center justify-end gap-2">
+                      {a.isManual && (
+                        <button onClick={() => ajustarSaldoConta(a)} className="btn-ghost text-xs">
+                          Ajustar saldo
+                        </button>
+                      )}
                       <button
                         onClick={() => {
                           setTransferindoDe(a.id);

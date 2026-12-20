@@ -134,6 +134,11 @@ export const accountCreateSchema = z.object({
   dueDay: diaDoMes.nullish(),
 });
 
+export const ajustarSaldoSchema = z.object({
+  accountId: z.string().min(1),
+  novoSaldo: z.number(),
+});
+
 export const accountUpdateSchema = z.object({
   id,
   name: nome.optional(),

@@ -18,6 +18,7 @@ export type SaldoDados = {
   faturasFechadas: number;
   faturaAberta: number;
   disponivel: number;
+  cofrinho?: number;
   podeGastarPorDia: number;
   diasRestantes: number;
   comprometidoPct: number;
@@ -59,14 +60,19 @@ export default function SaldoComprometido({ dados }: { dados?: SaldoDados }) {
     <section className="card p-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <p className="eyebrow">Sobra de verdade</p>
+          <p className="eyebrow">Saldo disponível</p>
           <p className={`mt-2 font-serif text-4xl ${negativo ? "text-clay" : ""}`}>
             <Money valor={dados.disponivel} fluxo="auto" />
           </p>
+          {(dados.cofrinho ?? 0) > 0 && (
+            <p className="mt-1 text-sm text-sage">
+              Cofrinho de <Money valor={dados.cofrinho ?? 0} fluxo="neutro" semCor /> guardado — fora do saldo disponível, dentro do patrimônio.
+            </p>
+          )}
           <p className="mt-1 text-sm text-sage">
             {negativo
               ? "Falta dinheiro para os compromissos deste mês — o que já tem destino passou do saldo."
-              : "É o que sobra depois de reservar tudo que já tem destino neste mês."}
+              : "Contas sem cofrinho − pendentes do mês − faturas. É o que dá para gastar sem faltar para os compromissos."}
           </p>
         </div>
         <div className="text-right">
@@ -137,7 +143,7 @@ export default function SaldoComprometido({ dados }: { dados?: SaldoDados }) {
           />
           <li className="flex items-baseline justify-between gap-3 border-t border-pine/15 pt-2 font-semibold">
             <span>
-              <span className="mr-1.5 text-sage">=</span>Sobra de verdade
+              <span className="mr-1.5 text-sage">=</span>Saldo disponível
             </span>
             <Money valor={dados.disponivel} fluxo="auto" />
           </li>

@@ -456,14 +456,14 @@ export default function DashboardPage() {
                 <MetricCard label="Entrou" value={casal?.entrou ?? 0} detail="Tudo que chegou no mês" fluxo="entrada" />
                 <MetricCard label="Saiu" value={casal?.saiu ?? 0} detail="Contas fixas, parcelas e gastos" fluxo="saida" />
                 <MetricCard
-                  label="Sobra"
+                  label="Resultado do mês"
                   value={casal?.sobra ?? 0}
-                  detail="Entrou − saiu − guardado"
+                  detail="Entrou − saiu − guardado (só a sua parte; pendente não entra)"
                   fluxo="auto"
                 />
               </section>
 
-              {/* Sobra de verdade (1.4.0): foto de hoje, entao so no mes
+              {/* Saldo disponível (1.4.0, renomeado na Fase B): foto de hoje, entao so no mes
                   corrente - em mes passado ela responderia outra pergunta. */}
               {mes === mesAtual() && <SaldoComprometido dados={dados?.saldo} />}
 

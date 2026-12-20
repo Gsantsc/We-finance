@@ -576,7 +576,19 @@ E as regras de sempre:
   `confirm()`/`prompt()` no produto (o diálogo de parcela em A pagar
   tem as três saídas explícitas e Guardar em Metas virou modal).
   Migration `0030`. Prova descartável: `scripts/prova-3a-repo.ts`
-  (gates + repo real, 48 verificações).
+  (gates + repo real, 48 verificações). **Fatia 3b (saldo com
+  composição + régua):** cada conta separa saldo inicial de atual e
+  mostra a composição (inicial + entrou − saiu + ajustes = atual);
+  "Ajustar saldo" vira lançamento `ajuste` identificado, fora de
+  todo total. Correções da régua Família Exemplo: resultado do mês
+  só com a minha parte (splits abatidos) e sem pendentes; cofrinho
+  (INVESTIMENTO) fora do saldo disponível e dentro do patrimônio;
+  compra de cartão configurado nunca aparece solta no A pagar (só a
+  fatura, no mês do vencimento); lançamento manual com data futura
+  nasce pendente; "Sobra" virou "Resultado do mês" e "Sobra de
+  verdade" virou "Saldo disponível", cada um com a conta explicada.
+  A régua é gate permanente: `npm run testar:regua`
+  (`scripts/regua-familia-exemplo.mts`). Migration `0031`.
 
 **Pronto agora (Fase 1):**
 - Login individual para você e sua esposa.
