@@ -12,6 +12,7 @@ import {
   type TipoCaptura,
 } from "@/lib/frase";
 import { formatDateBR } from "@/lib/formato";
+import { divisaoPadraoFixa, type DivisaoResumo } from "@/lib/divisoes";
 import Money from "./Money";
 
 type Account = {
@@ -59,10 +60,12 @@ const ROTULO_TIPO: Record<TipoCaptura, string> = {
 export default function CapturaRapida({
   contas,
   categorias,
+  divisoes: divisoesIniciais,
   aoSalvar,
 }: {
   contas: Account[];
   categorias: Category[];
+  divisoes?: DivisaoResumo[];
   aoSalvar: (mensagem: string) => void;
 }) {
   const [frase, setFrase] = useState("");
@@ -90,11 +93,39 @@ export default function CapturaRapida({
   const [dividir, setDividir] = useState(false);
   const [participantes, setParticipantes] = useState<ParticipanteForm[]>([]);
 
-  const entidades = useMemo(() => {
-    const mapa = new Map<string, string>();
-    for (const c of contas) if (c.entity) mapa.set(c.entity.id, c.entity.name);
-    return [...mapa.entries()].map(([id, name]) => ({ id, name }));
-  }, [contas]);
+  // Divisoes da casa (Fatia 6): vem da pagina; as derivadas das contas
+  // entram como reserva para a fixa nunca ficar sem opcao. A lista
+  // local permite criar Casa + Pessoal na hora numa casa antiga sem
+  // nenhuma divisao, sem sair do cartao "Entendi".
+  const [divisoesCriadas, setDivisoesCriadas] = useState<DivisaoResumo[] | null>(null);
+  const [criandoDivisoes, setCriandoDivisoes] = useState(false);
+  const entidades = useMemo<DivisaoResumo[]>(() => {
+    if (divisoesCriadas) return divisoesCriadas;
+    if (divisoesIniciais && divisoesIniciais.length > 0) return divisoesIniciais;
+    const mapa = new Map<string, DivisaoResumo>();
+    for (const c of contas) {
+      if (c.entity) mapa.set(c.entity.id, { id: c.entity.id, name: c.entity.name, type: "", ownerId: null });
+    }
+    return [...mapa.values()];
+  }, [divisoesCriadas, divisoesIniciais, contas]);
+
+  async function criarDivisoesNaHora() {
+    if (criandoDivisoes) return;
+    setCriandoDivisoes(true);
+    setErro("");
+    try {
+      const res = await postJson<{ divisoes: DivisaoResumo[] }>("/api/casa", {
+        acao: "criar-divisoes-padrao",
+      });
+      setDivisoesCriadas(res.divisoes);
+      const padrao = divisaoPadraoFixa(res.divisoes);
+      if (padrao) setForm((f) => ({ ...f, entityId: padrao.id }));
+    } catch (e) {
+      setErro(mensagemDeErro(e));
+    } finally {
+      setCriandoDivisoes(false);
+    }
+  }
 
   function interpretar(texto: string) {
     setErro("");
@@ -119,7 +150,9 @@ export default function CapturaRapida({
       parcelas: f.parcelas,
       modoParcelas: f.modoParcelas,
       diaVencimento: f.diaVencimento != null ? String(f.diaVencimento) : "",
-      entityId: entidades[0]?.id ?? "",
+      // Fixa pela frase cai na Casa por padrao (D-F6d), visivel no
+      // cartao para trocar antes de salvar.
+      entityId: divisaoPadraoFixa(entidades)?.id ?? "",
     });
     setDividir(f.participantes.length > 0);
     setParticipantes(
@@ -176,12 +209,16 @@ export default function CapturaRapida({
       const destino = contas.find((c) => c.id === form.toAccountId);
       if (destino) partes.push(`para ${destino.name}`);
     }
+    if (form.tipo === "conta_fixa") {
+      const divisao = entidades.find((e) => e.id === form.entityId);
+      if (divisao) partes.push(`na divisão ${divisao.name}`);
+    }
     if (form.parcelas > 1) partes.push(`em ${form.parcelas}x`);
     if (dividir && participantes.some((p) => p.nome.trim())) {
       partes.push(`dividido com ${participantes.filter((p) => p.nome.trim()).map((p) => p.nome.trim()).join(", ")}`);
     }
     return partes.join(" · ");
-  }, [previa, form, totalCents, contas, dividir, participantes]);
+  }, [previa, form, totalCents, contas, entidades, dividir, participantes]);
 
   async function confirmar() {
     if (salvando) return;
@@ -400,7 +437,24 @@ export default function CapturaRapida({
                 </select>
               </div>
             )}
-            {form.tipo === "conta_fixa" && (
+            {form.tipo === "conta_fixa" && entidades.length === 0 && (
+              <div className="space-y-2 rounded-lg bg-cream px-3 py-3 sm:col-span-2">
+                <p className="text-sm text-ink">
+                  Sua casa ainda não tem divisões. Crie <strong>Casa</strong> e{" "}
+                  <strong>Pessoal</strong> agora e a conta fixa entra na Casa — dá para
+                  trocar depois.
+                </p>
+                <button
+                  type="button"
+                  onClick={criarDivisoesNaHora}
+                  disabled={criandoDivisoes}
+                  className="btn-primary text-sm disabled:opacity-50"
+                >
+                  {criandoDivisoes ? "Criando..." : "Criar Casa e Pessoal"}
+                </button>
+              </div>
+            )}
+            {form.tipo === "conta_fixa" && entidades.length > 0 && (
               <>
                 <div className="space-y-1.5">
                   <label htmlFor="cap-entidade" className="eyebrow">De quem é</label>
