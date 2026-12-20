@@ -92,8 +92,8 @@ jobs:
 
       - name: Cadeia de migrations do zero + seed de staging (2x) + numeros
         run: node scripts/verificar-migrations.mjs
-    - name: Régua Família Exemplo
-      run: npm run testar:regua
+          - name: Régua Família Exemplo
+        run: npm run testar:regua
 
       - name: Build do app
         run: npm run build
