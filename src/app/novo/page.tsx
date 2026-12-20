@@ -36,6 +36,7 @@ function Lancar() {
   );
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [divisoes, setDivisoes] = useState<{ id: string; name: string; type: string; ownerId: string | null }[]>([]);
   const [erro, setErro] = useState("");
   const [salvo, setSalvo] = useState("");
   const [salvando, setSalvando] = useState(false);
@@ -46,12 +47,14 @@ function Lancar() {
   useEffect(() => {
     (async () => {
       try {
-        const [accRes, catRes] = await Promise.all([
+        const [accRes, catRes, divRes] = await Promise.all([
           getJson<Account[]>("/api/contas"),
           getJson<Category[]>("/api/categorias"),
+          getJson<{ id: string; name: string; type: string; ownerId: string | null }[]>("/api/entidades"),
         ]);
         setAccounts(accRes);
         setCategories(catRes);
+        setDivisoes(divRes);
       } catch (e) {
         setErro(mensagemDeErro(e));
       }
@@ -122,6 +125,7 @@ function Lancar() {
         <CapturaRapida
           contas={accounts}
           categorias={categories}
+          divisoes={divisoes}
           aoSalvar={(mensagem) => {
             setSalvo(mensagem);
             setTimeout(() => setSalvo(""), 2500);
