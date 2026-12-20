@@ -8,6 +8,8 @@ import {
   countHouseholdMembers,
   updateHouseholdPixKey,
   marcarSetup,
+  criarDivisoesPadrao,
+  estadoSetup,
 } from "@/lib/repo";
 
 const MAX_MEMBROS = 2;
@@ -38,7 +40,7 @@ export async function GET() {
 // foi parar no grupo errado.
 export async function POST(req: NextRequest) {
   return handle(async () => {
-    const { householdId } = await requireHousehold();
+    const { session, householdId } = await requireHousehold();
     const raw = (await readJson(req)) as { acao?: string };
     // Chave Pix da casa: entra na mensagem de acerto quando a pessoa
     // marca "incluir Pix". Nao e' credencial de acesso, so dado de
@@ -51,10 +53,16 @@ export async function POST(req: NextRequest) {
     // Primeiros passos (1.4.0): concluir ou dispensar o assistente.
     // Qualquer uma das duas faz ele nao aparecer mais nesta casa.
     if (raw?.acao === "setup-concluir") {
-      return marcarSetup(householdId, "concluir");
+      return marcarSetup(householdId, "concluir", session.user.id);
     }
     if (raw?.acao === "setup-dispensar") {
-      return marcarSetup(householdId, "dispensar");
+      return marcarSetup(householdId, "dispensar", session.user.id);
+    }
+    // Divisoes padrao (Fatia 6): o botao "Suas divisoes" do setup cria
+    // Casa + a Pessoal de quem tocou, so o que falta, sem duplicar.
+    if (raw?.acao === "criar-divisoes-padrao") {
+      const { criadas, divisoes } = await criarDivisoesPadrao(householdId, session.user.id);
+      return { criadas, divisoes, setup: await estadoSetup(householdId, session.user.id) };
     }
     if (raw?.acao !== "regenerar") {
       throw new ApiError("Ação desconhecida.", 400);
