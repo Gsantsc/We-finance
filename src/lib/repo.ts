@@ -43,6 +43,11 @@ import {
 import { calculatePatrimony, type PatrimonyBreakdown } from "./patrimonio";
 import { podeApagarConta, podeApagarDivisao } from "./exclusao";
 import {
+  oQueFaltaDivisoesPadrao,
+  pessoalPresente,
+  type DivisaoResumo,
+} from "./divisoes";
+import {
   deltaAoMarcarPagamento,
   lancamentoMoveuSaldo,
   recorrenciaValeNoMes,
@@ -954,17 +959,100 @@ export async function listHouseholdMembers(householdId: string): Promise<Row[]> 
   }));
 }
 
+// Divisoes padrao (2.2.0 Fatia 6): Casa (compartilhada, sem dono) e a
+// Pessoal de cada pessoa. Casa nova nasce com as duas na mesma
+// transacao do primeiro membro (D-F6a); quem entra depois ganha so a
+// sua Pessoal (D-F6b) - a Casa de uma casa antiga so nasce pelo botao
+// do setup (D-F6c, criarDivisoesPadrao), nunca em silencio.
+type SqlTx = postgres.TransactionSql;
+
+async function divisoesDaCasa(
+  tx: SqlTx | typeof sql,
+  householdId: string
+): Promise<DivisaoResumo[]> {
+  const rows = await tx`
+    SELECT id, name, type, owner_id FROM entities
+    WHERE household_id = ${householdId} AND archived = false
+    ORDER BY created_at ASC
+  `;
+  return rows.map((r) => ({
+    id: r.id as string,
+    name: r.name as string,
+    type: r.type as string,
+    ownerId: (r.owner_id as string | null) ?? null,
+  }));
+}
+
+async function inserirDivisaoPadrao(
+  tx: SqlTx | typeof sql,
+  householdId: string,
+  nome: "Casa" | "Pessoal",
+  tipo: "CASA" | "PESSOAL",
+  ownerId: string | null
+): Promise<DivisaoResumo> {
+  const id = newId();
+  await tx`INSERT INTO entities (id, household_id, name, type, owner_id, color, archived, created_at)
+    VALUES (${id}, ${householdId}, ${nome}, ${tipo}, ${ownerId}, ${"#6366f1"}, false, ${nowIso()})`;
+  return { id, name: nome, type: tipo, ownerId };
+}
+
+// Cria so o que falta (idempotente): Casa se nao houver uma, Pessoal
+// da pessoa se ela nao tiver a dela. Devolve o que foi criado e a
+// lista final, para a tela mostrar o resultado sem outra chamada.
+export async function criarDivisoesPadrao(
+  householdId: string,
+  userId: string
+): Promise<{ criadas: DivisaoResumo[]; divisoes: DivisaoResumo[] }> {
+  return inTransaction(async (tx) => {
+    const antes = await divisoesDaCasa(tx, householdId);
+    const falta = oQueFaltaDivisoesPadrao(antes, userId);
+    const criadas: DivisaoResumo[] = [];
+    if (falta.casa) {
+      criadas.push(await inserirDivisaoPadrao(tx, householdId, "Casa", "CASA", null));
+    }
+    if (falta.pessoal) {
+      criadas.push(await inserirDivisaoPadrao(tx, householdId, "Pessoal", "PESSOAL", userId));
+    }
+    return { criadas, divisoes: [...antes, ...criadas] };
+  });
+}
+
+async function garantirPessoalDoMembro(
+  tx: SqlTx,
+  householdId: string,
+  userId: string
+): Promise<void> {
+  const divisoes = await divisoesDaCasa(tx, householdId);
+  if (!pessoalPresente(divisoes, userId)) {
+    await inserirDivisaoPadrao(tx, householdId, "Pessoal", "PESSOAL", userId);
+  }
+}
+
 export async function addHouseholdMember(householdId: string, userId: string): Promise<void> {
   // A primeira pessoa da casa e a dona (role owner): e ela quem pode
   // remover a outra pessoa. Sem isto, casas criadas depois da 0004
   // nasciam sem owner e a remocao de membro nunca era permitida.
-  await sql`
-    INSERT INTO household_members (household_id, user_id, joined_at, role)
-    SELECT ${householdId}, ${userId}, ${nowIso()},
-      CASE WHEN EXISTS (SELECT 1 FROM household_members WHERE household_id = ${householdId})
-        THEN 'member' ELSE 'owner' END
-    ON CONFLICT DO NOTHING
-  `;
+  // Na mesma transacao nascem as divisoes padrao: primeiro membro
+  // ganha Casa + a sua Pessoal; quem entra depois, so a sua Pessoal.
+  await inTransaction(async (tx) => {
+    const [contagem] = await tx`
+      SELECT count(*)::int AS n FROM household_members WHERE household_id = ${householdId}
+    `;
+    const primeiro = Number(contagem?.n ?? 0) === 0;
+    const inserido = await tx`
+      INSERT INTO household_members (household_id, user_id, joined_at, role)
+      VALUES (${householdId}, ${userId}, ${nowIso()}, ${primeiro ? "owner" : "member"})
+      ON CONFLICT DO NOTHING
+    `;
+    if (inserido.count === 0) return; // ja era membro: nada muda
+    if (primeiro) {
+      const falta = oQueFaltaDivisoesPadrao(await divisoesDaCasa(tx, householdId), userId);
+      if (falta.casa) await inserirDivisaoPadrao(tx, householdId, "Casa", "CASA", null);
+      if (falta.pessoal) await inserirDivisaoPadrao(tx, householdId, "Pessoal", "PESSOAL", userId);
+    } else {
+      await garantirPessoalDoMembro(tx, householdId, userId);
+    }
+  });
 }
 
 // Remove uma pessoa da casa (ou a pessoa sai, removendo a si mesma).
@@ -3766,7 +3854,7 @@ export async function monthlyEvolution(householdId: string, month: string, meses
 }
 
 // Payload unico do dashboard de um mes. Uma chamada, tudo ja agregado no banco.
-export async function dashboardMonth(householdId: string, month: string): Promise<Row> {
+export async function dashboardMonth(householdId: string, month: string, userId?: string): Promise<Row> {
   const [overviewRows, categorias, metasRows, billRows, aporteRows, contas, evolucao, projecao, meses, ultimos, patrimonio, compromissos, fixasRows] =
     await Promise.all([
       sql`
@@ -4005,7 +4093,7 @@ export async function dashboardMonth(householdId: string, month: string): Promis
     // Saldo comprometido e primeiros passos (1.4.0). O saldo e' uma
     // foto de HOJE - a tela so mostra no mes corrente.
     saldo: await saldoComprometidoDaCasa(householdId),
-    setup: await estadoSetup(householdId),
+    setup: await estadoSetup(householdId, userId),
   };
 }
 
@@ -5467,11 +5555,12 @@ export async function extratoParaExportacao(
   };
 }
 
-// Primeiros passos da casa (setup guiado). O assistente so aparece
-// para casa nova (sem conta ou sem lancamento) que ainda nao concluiu
-// nem dispensou - casa com dados nunca e' interrompida.
-export async function estadoSetup(householdId: string): Promise<Row> {
-  const [casa, contas, cartoes, lancamentos, membros, limites] = await Promise.all([
+// Primeiros passos da casa (setup guiado). O assistente aparece para
+// casa nova (sem conta ou sem lancamento) e para casa antiga sem as
+// divisoes padrao (Fatia 6: o passo "Suas divisoes" cria Casa +
+// Pessoal em um toque) - sempre so ate concluir ou dispensar.
+export async function estadoSetup(householdId: string, userId?: string): Promise<Row> {
+  const [casa, contas, cartoes, lancamentos, membros, limites, divisoes] = await Promise.all([
     sql`SELECT setup_completed_at, setup_dismissed_at FROM households WHERE id = ${householdId}`,
     sql`SELECT count(*)::int AS n FROM accounts WHERE household_id = ${householdId} AND archived = false`,
     sql`SELECT count(*)::int AS n FROM accounts WHERE household_id = ${householdId} AND archived = false AND type = 'CARTAO'`,
@@ -5482,6 +5571,7 @@ export async function estadoSetup(householdId: string): Promise<Row> {
     `,
     sql`SELECT count(*)::int AS n FROM household_members WHERE household_id = ${householdId}`,
     sql`SELECT count(*)::int AS n FROM budgets WHERE household_id = ${householdId}`,
+    divisoesDaCasa(sql, householdId),
   ]);
 
   const concluido = casa[0]?.setup_completed_at != null;
@@ -5489,12 +5579,22 @@ export async function estadoSetup(householdId: string): Promise<Row> {
   const nContas = Number(contas[0]?.n ?? 0);
   const nLancamentos = Number(lancamentos[0]?.n ?? 0);
   const casaNova = nContas === 0 || nLancamentos === 0;
+  // Sem userId (chamadas internas), a Pessoal de qualquer membro conta.
+  const falta = userId
+    ? oQueFaltaDivisoesPadrao(divisoes, userId)
+    : {
+        casa: oQueFaltaDivisoesPadrao(divisoes, "").casa,
+        pessoal: !divisoes.some((d) => d.type === "PESSOAL"),
+      };
+  const divisoesFaltando = falta.casa || falta.pessoal;
 
   return {
-    mostrar: casaNova && !concluido && !dispensado,
+    mostrar: (casaNova || divisoesFaltando) && !concluido && !dispensado,
     concluido,
     dispensado,
+    divisoes: { casa: !falta.casa, pessoal: !falta.pessoal },
     passos: [
+      { id: "divisoes", feito: !divisoesFaltando },
       { id: "conta", feito: nContas > 0 },
       { id: "cartao", feito: Number(cartoes[0]?.n ?? 0) > 0 },
       { id: "lancamento", feito: nLancamentos > 0 },
@@ -5506,11 +5606,12 @@ export async function estadoSetup(householdId: string): Promise<Row> {
 
 export async function marcarSetup(
   householdId: string,
-  acao: "concluir" | "dispensar"
+  acao: "concluir" | "dispensar",
+  userId?: string
 ): Promise<Row> {
   const coluna = acao === "concluir" ? "setup_completed_at" : "setup_dismissed_at";
   await sql`UPDATE households SET ${sql(coluna)} = ${nowIso()} WHERE id = ${householdId}`;
-  return estadoSetup(householdId);
+  return estadoSetup(householdId, userId);
 }
 
 // ---------- Reparo assistido de pares importados (2.2.0 Fatia 2) ----------

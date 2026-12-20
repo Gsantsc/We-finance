@@ -97,6 +97,8 @@ vi.mock("@/lib/repo", () => ({
   countHouseholdMembers: vi.fn(),
   updateHouseholdPixKey: vi.fn(),
   marcarSetup: vi.fn(),
+  criarDivisoesPadrao: vi.fn().mockResolvedValue({ criadas: [], divisoes: [] }),
+  estadoSetup: vi.fn().mockResolvedValue({ mostrar: false, passos: [] }),
   exportarDadosDaCasa: vi.fn(),
   excluirCasaEDados: vi.fn(),
   previewExclusaoCasa: vi.fn(),
@@ -640,7 +642,7 @@ describe("@security matriz cross-household: escopo sempre e' a casa da sessao", 
 
   it("GET /api/dashboard, /api/relatorios e /api/membros usam a casa da sessao", async () => {
     expect((await GET_DASHBOARD(req("GET", "dashboard?mes=2026-12"))).status).toBe(200);
-    expect(repo.dashboardMonth).toHaveBeenCalledWith(CASA_A, "2026-12");
+    expect(repo.dashboardMonth).toHaveBeenCalledWith(CASA_A, "2026-12", "user-a");
     expect((await GET_RELATORIOS(req("GET", `relatorios?entityId=${RECURSO_B}`))).status).toBe(200);
     expect(repo.monthlySummary).toHaveBeenCalledWith(CASA_A, expect.anything(), RECURSO_B);
     expect((await GET_MEMBROS()).status).toBe(200);
@@ -652,7 +654,10 @@ describe("@security matriz cross-household: escopo sempre e' a casa da sessao", 
     expect(repo.getHousehold).toHaveBeenCalledWith(CASA_A);
     const res = await POST_CASA(req("POST", "casa", { acao: "setup-concluir" }));
     expect(res.status).toBe(200);
-    expect(repo.marcarSetup).toHaveBeenCalledWith(CASA_A, "concluir");
+    expect(repo.marcarSetup).toHaveBeenCalledWith(CASA_A, "concluir", "user-a");
+    const resDiv = await POST_CASA(req("POST", "casa", { acao: "criar-divisoes-padrao" }));
+    expect(resDiv.status).toBe(200);
+    expect(repo.criarDivisoesPadrao).toHaveBeenCalledWith(CASA_A, "user-a");
   });
 
   it("GET /api/casa/dados exporta so a casa da sessao e registra o backup; DELETE idem", async () => {
