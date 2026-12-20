@@ -193,5 +193,46 @@ const apMar = await contasAPagarDoMes(casaId, "2027-03");
 const marAssinatura = (apMar.itens as any[]).find((i) => i.descricao === "Assinatura cartão");
 item("trocaOrigemValeEmDiante", 1, marAssinatura && marAssinatura.conta === "Conta Corrente" ? 1 : 0);
 
+// ---------- Sondas F6: divisoes padrao (D-F6) ----------
+// Casa nova de verdade (createHousehold + addHouseholdMember) nasce
+// com Casa + Pessoal; o convidado ganha a dele; o botao da casa
+// antiga cria sem duplicar. Numeros em centavos so para reusar item().
+const { addHouseholdMember, criarDivisoesPadrao, listEntities, estadoSetup } = repo as any;
+await sql`INSERT INTO users (id, name, email, password_hash, email_verified_at, must_change_password, created_at)
+  VALUES ('user-regua-f6', 'Regua F6', 'regua-f6@exemplo.com', 'x', now(), false, now())
+  ON CONFLICT (id) DO NOTHING`;
+const casaF6 = await createHousehold("Casa Regua F6");
+await addHouseholdMember(casaF6.id, "user-regua-f6");
+const divsF6 = await listEntities(casaF6.id);
+item("casaNovaNasceComCasaEPessoal", 2, divsF6.length);
+item(
+  "casaNovaCasaCompartilhadaEPessoalDoCriador",
+  1,
+  divsF6.some((d: any) => d.name === "Casa" && d.type === "CASA" && !d.ownerId) &&
+    divsF6.some((d: any) => d.name === "Pessoal" && d.ownerId === "user-regua-f6")
+    ? 1
+    : 0
+);
+await sql`INSERT INTO users (id, name, email, password_hash, email_verified_at, must_change_password, created_at)
+  VALUES ('user-regua-f6b', 'Regua F6 Parceira', 'regua-f6b@exemplo.com', 'x', now(), false, now())
+  ON CONFLICT (id) DO NOTHING`;
+await addHouseholdMember(casaF6.id, "user-regua-f6b");
+const divsF6b = await listEntities(casaF6.id);
+item("convidadoGanhaPessoalSemDuplicarCasa", 3, divsF6b.length);
+const setupF6 = await estadoSetup(casaF6.id, "user-regua-f6");
+item(
+  "setupDivisoesFeitoNaCasaNova",
+  1,
+  setupF6.passos.find((p: any) => p.id === "divisoes")?.feito ? 1 : 0
+);
+// Casa antiga (membro direto no banco, sem divisoes): o botao cria
+// Casa + Pessoal uma vez so.
+const casaF6Antiga = await createHousehold("Casa Regua F6 Antiga");
+await sql`INSERT INTO household_members (household_id, user_id, role, joined_at) VALUES (${casaF6Antiga.id}, 'user-regua-f6', 'owner', now())`;
+const criacaoF6 = await criarDivisoesPadrao(casaF6Antiga.id, "user-regua-f6");
+item("botaoSetupCriaCasaEPessoal", 2, criacaoF6.criadas.length);
+const criacaoF6b = await criarDivisoesPadrao(casaF6Antiga.id, "user-regua-f6");
+item("botaoSetupNaoDuplica", 0, criacaoF6b.criadas.length);
+
 console.log(falhas === 0 ? "\nRÉGUA FAMÍLIA EXEMPLO: TUDO BATE" : `\nRÉGUA FAMÍLIA EXEMPLO: ${falhas} DIVERGÊNCIA(S)`);
 process.exit(falhas === 0 ? 0 : 1);
