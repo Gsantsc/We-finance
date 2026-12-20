@@ -20,6 +20,7 @@ import Modal from "@/components/Modal";
 import { avisarApagado } from "@/components/AvisoDesfazer";
 import { formatDateBR, nomesMeses, rotuloMesCurto } from "@/lib/formato";
 import { addMonthKey, dataDeHojeSP, mesDeHojeSP } from "@/lib/rules";
+import { divisaoPadraoFixa } from "@/lib/divisoes";
 
 type Status = "pago" | "atrasado" | "em_aberto";
 type Origem = "recorrente" | "emprestimo" | "parcela" | "avulsa" | "fatura";
@@ -684,7 +685,7 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
     parcelasTotal: number | null;
     parcelasFaltam: number | null;
   };
-  type Entity = { id: string; name: string };
+  type Entity = { id: string; name: string; type?: string; ownerId?: string | null };
   type Conta = { id: string; name: string; type: string; entityId?: string | null };
   type Categoria = { id: string; name: string };
 
@@ -732,6 +733,17 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
   useEffect(() => {
     if (aberto) carregar();
   }, [aberto, carregar]);
+
+  // Formulario novo ja abre na divisao Casa (Fatia 6), com a primeira
+  // conta dela pre-selecionada - visivel e trocavel, nunca trava.
+  useEffect(() => {
+    if (!aberto || editando || form.entityId || entidades.length === 0) return;
+    const padrao = divisaoPadraoFixa(
+      entidades.map((e) => ({ id: e.id, name: e.name, type: e.type ?? "", ownerId: e.ownerId ?? null }))
+    );
+    if (padrao) trocarDivisao(padrao.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aberto, entidades]);
 
   // Origem obrigatoria no formulario novo (D-F4b): pre-seleciona a
   // primeira conta da divisao escolhida, visivel e trocavel.
