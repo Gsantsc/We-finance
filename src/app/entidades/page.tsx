@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
+import { SkeletonDivisoes } from "@/components/Skeleton";
+import { estadoLista } from "@/lib/carregamento";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
 
@@ -30,6 +32,10 @@ export default function EntidadesPage() {
   const [form, setForm] = useState(formVazio);
   const [editandoId, setEditandoId] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState<string | null>(null);
+  // F5a: esqueleto na primeira carga; "Nenhuma divisao ainda" so depois
+  // que a resposta chega (casa recem-nascida com Casa + Pessoal nao pode
+  // piscar vazio).
+  const [carregandoInicial, setCarregandoInicial] = useState(true);
 
   async function load() {
     try {
@@ -42,6 +48,8 @@ export default function EntidadesPage() {
       setErro("");
     } catch (e) {
       setErro(mensagemDeErro(e));
+    } finally {
+      setCarregandoInicial(false);
     }
   }
 
@@ -177,6 +185,9 @@ export default function EntidadesPage() {
           </form>
         )}
 
+        {estadoLista(carregandoInicial, entities.length) === "esqueleto" ? (
+          <SkeletonDivisoes />
+        ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {entities.map((e) => (
             <div key={e.id} className="card p-5">
@@ -212,12 +223,13 @@ export default function EntidadesPage() {
               </div>
             </div>
           ))}
-          {entities.length === 0 && (
+          {estadoLista(carregandoInicial, entities.length) === "vazio" && (
             <p className="text-sm text-sage">
               Nenhuma divisão ainda. Crie uma em &ldquo;Nova divisão&rdquo;.
             </p>
           )}
         </div>
+        )}
       </main>
     </div>
   );

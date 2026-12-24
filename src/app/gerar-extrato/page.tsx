@@ -11,6 +11,7 @@ import { useSearchParams } from "next/navigation";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import Money from "@/components/Money";
+import { SkeletonFormulario, SkeletonTabela } from "@/components/Skeleton";
 import { getJson, mensagemDeErro } from "@/lib/http";
 import { formatDateBR, rotuloMesCurto } from "@/lib/formato";
 import { dataDeHojeSP } from "@/lib/rules";
@@ -102,6 +103,10 @@ function GerarExtrato() {
   const [entidades, setEntidades] = useState<Entidade[]>([]);
   const [previa, setPrevia] = useState<Previa | null>(null);
   const [carregando, setCarregando] = useState(false);
+  // F5a: enquanto contas/cartoes/categorias/divisoes nao chegam, o
+  // formulario e a previa sao esqueletos - nenhum select vazio utilizavel
+  // e nenhum "Nenhuma previa ainda" antes da resposta.
+  const [carregandoBase, setCarregandoBase] = useState(true);
   const [erro, setErro] = useState("");
 
   useEffect(() => {
@@ -119,7 +124,8 @@ function GerarExtrato() {
         setCategorias(cat);
         setEntidades(ent);
       })
-      .catch((e) => setErro(mensagemDeErro(e)));
+      .catch((e) => setErro(mensagemDeErro(e)))
+      .finally(() => setCarregandoBase(false));
   }, []);
 
   const cartoesConfigurados = cartoes.filter((c) => c.configurado);
@@ -217,6 +223,13 @@ function GerarExtrato() {
           ))}
         </section>
 
+        {carregandoBase ? (
+          <>
+            <SkeletonFormulario nome="gerar-extrato" campos={5} />
+            <SkeletonTabela linhas={4} />
+          </>
+        ) : (
+        <>
         {(escopo === "conta" || escopo === "cartao" || escopo === "fatura") && (
           <section className="card grid gap-3 p-4 sm:grid-cols-2">
             <label className="text-sm">
@@ -413,6 +426,12 @@ function GerarExtrato() {
             </div>
           </div>
 
+          {carregando && !previa && !faltaEscolha && (
+            <div data-esqueleto="gerar-extrato-previa" role="status" aria-label="Carregando a prévia" className="space-y-3">
+              <SkeletonTabela linhas={3} />
+            </div>
+          )}
+
           {previa?.fatura && (
             <div className="grid gap-3 rounded-lg bg-pine/[0.04] px-4 py-3 text-sm sm:grid-cols-4">
               <p>
@@ -511,6 +530,8 @@ function GerarExtrato() {
             </>
           )}
         </section>
+        </>
+        )}
       </main>
     </div>
   );

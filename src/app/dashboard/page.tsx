@@ -322,6 +322,9 @@ export default function DashboardPage() {
   // Acerto do mes (1.1.0): card so aparece quando ha divisao pendente -
   // quem nao divide gasto nao precisa ver um card zerado todo dia.
   const [acerto, setAcerto] = useState<{ receber: number; pagar: number; pessoas: number } | null>(null);
+  // F5a: erro do acerto vira banner visivel (nunca some em silencio).
+  const [erroAcerto, setErroAcerto] = useState("");
+  const [tentativaAcerto, setTentativaAcerto] = useState(0);
   useEffect(() => {
     let cancelado = false;
     getJson<{ pessoas: { aReceber: number; aPagar: number }[] }>(`/api/dividir?mes=${mes}`)
@@ -331,14 +334,19 @@ export default function DashboardPage() {
         const receber = lista.reduce((s, p) => s + p.aReceber, 0);
         const pagar = lista.reduce((s, p) => s + p.aPagar, 0);
         setAcerto(receber + pagar > 0 ? { receber, pagar, pessoas: lista.length } : null);
+        setErroAcerto("");
       })
       .catch(() => {
-        if (!cancelado) setAcerto(null);
+        if (cancelado) return;
+        setAcerto(null);
+        setErroAcerto(
+          "Não deu para carregar o acerto do mês agora. Os números do mês estão certos; tente de novo para ver quem deve quem."
+        );
       });
     return () => {
       cancelado = true;
     };
-  }, [mes]);
+  }, [mes, tentativaAcerto]);
   // Primeira carga = esqueleto. Troca de mes = mantem o mes anterior esmaecido.
   const primeiraCarga = carregando && !dados;
   const meses = dados?.mesesDisponiveis?.length ? dados.mesesDisponiveis : [mes];
@@ -468,6 +476,26 @@ export default function DashboardPage() {
               {mes === mesAtual() && <SaldoComprometido dados={dados?.saldo} />}
 
               <CompromissosDoMes dados={dados?.compromissos} />
+
+              {erroAcerto && (
+                <div
+                  role="alert"
+                  data-banner="erro-acerto"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-clay/25 bg-clay/8 px-4 py-3 text-sm text-clay"
+                >
+                  <span className="flex items-start gap-2">
+                    <span aria-hidden className="mt-0.5 select-none">⚠</span>
+                    <span>{erroAcerto}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTentativaAcerto((n) => n + 1)}
+                    className="btn-ghost shrink-0 text-sm"
+                  >
+                    Tentar de novo
+                  </button>
+                </div>
+              )}
 
               {acerto && (
                 <Link

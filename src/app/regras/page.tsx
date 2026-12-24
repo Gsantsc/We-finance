@@ -5,6 +5,8 @@ import Link from "next/link";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
+import { SkeletonRegras } from "@/components/Skeleton";
+import { estadoLista } from "@/lib/carregamento";
 import { getJson, postJson, patchJson, deleteJson, mensagemDeErro } from "@/lib/http";
 
 type Category = {
@@ -45,6 +47,8 @@ export default function RegrasPage() {
   const [editandoId, setEditandoId] = useState<string | null>(null);
   const [catForm, setCatForm] = useState({ name: "", icon: "💸", isIncome: false, painelFatia: "" });
   const [editandoCatId, setEditandoCatId] = useState<string | null>(null);
+  // F5a: esqueleto na primeira carga; "Nenhuma regra ainda" so pos-resposta.
+  const [carregandoInicial, setCarregandoInicial] = useState(true);
 
   // Edita no MESMO formulario de cima, que ja esta na tela - abrir um segundo
   // lugar para editar seria pedir para a pessoa reaprender o layout.
@@ -77,6 +81,8 @@ export default function RegrasPage() {
       setErro("");
     } catch (e) {
       setErro(mensagemDeErro(e));
+    } finally {
+      setCarregandoInicial(false);
     }
   }
 
@@ -208,6 +214,9 @@ export default function RegrasPage() {
           )}
         </form>
 
+        {estadoLista(carregandoInicial, rules.length) === "esqueleto" ? (
+          <SkeletonRegras />
+        ) : (
         <div className="card divide-y divide-pine/8">
           {rules.map((r) => {
             const cat = catById.get(r.categoryId);
@@ -234,12 +243,13 @@ export default function RegrasPage() {
               </div>
             );
           })}
-          {rules.length === 0 && (
+          {estadoLista(carregandoInicial, rules.length) === "vazio" && (
             <p className="px-5 py-10 text-center text-sm text-sage">
               Nenhuma regra ainda. Crie uma acima — ex: descrição contém &ldquo;ifood&rdquo; → Alimentação.
             </p>
           )}
         </div>
+        )}
 
         <section className="space-y-3">
           <div>
@@ -302,6 +312,9 @@ export default function RegrasPage() {
             )}
           </form>
 
+          {carregandoInicial ? (
+            <SkeletonRegras />
+          ) : (
           <div className="card divide-y divide-pine/8">
             {categories.map((c) => (
               <div key={c.id} className="flex flex-wrap items-center gap-3 px-5 py-3">
@@ -323,6 +336,7 @@ export default function RegrasPage() {
               </div>
             ))}
           </div>
+          )}
         </section>
 
         <p className="text-sm text-sage">

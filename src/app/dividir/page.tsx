@@ -6,6 +6,8 @@ import { useSearchParams } from "next/navigation";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import Money from "@/components/Money";
+import { Recarregando, SkeletonAcerto } from "@/components/Skeleton";
+import { ehPrimeiraCarga } from "@/lib/carregamento";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
 import Modal from "@/components/Modal";
 import { avisarApagado } from "@/components/AvisoDesfazer";
@@ -91,6 +93,9 @@ function DividirConteudo() {
   const [pixKey, setPixKey] = useState<string | null>(null);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
+  // F5a: esqueleto com forma so na primeira carga; trocar de mes mantem
+  // o acerto anterior esmaecido (Recarregando), sem texto solto.
+  const [jaCarregou, setJaCarregou] = useState(false);
   const [ocupado, setOcupado] = useState<string | null>(null);
   const [mensagem, setMensagem] = useState<{ pessoa: string; texto: string } | null>(null);
   const [fonteMensagem, setFonteMensagem] = useState<
@@ -111,6 +116,7 @@ function DividirConteudo() {
       setErro(mensagemDeErro(e));
     } finally {
       setCarregando(false);
+      setJaCarregou(true);
     }
   }
 
@@ -241,7 +247,11 @@ function DividirConteudo() {
           )}
         </section>
 
-        {!carregando && pessoas.length > 0 && (
+        {ehPrimeiraCarga(carregando, jaCarregou) ? (
+          <SkeletonAcerto />
+        ) : (
+        <Recarregando ativo={carregando}>
+        {pessoas.length > 0 && (
           <section className="grid gap-3 sm:grid-cols-3">
             <div className="card p-4">
               <p className="eyebrow">A receber</p>
@@ -257,8 +267,6 @@ function DividirConteudo() {
             </div>
           </section>
         )}
-
-        {carregando && <p className="text-sm text-sage">Carregando o acerto...</p>}
 
         {!carregando && pessoas.length === 0 && (
           <section className="card p-6 text-center">
@@ -418,6 +426,8 @@ function DividirConteudo() {
               </button>
             </div>
           </section>
+        )}
+        </Recarregando>
         )}
 
         <Modal

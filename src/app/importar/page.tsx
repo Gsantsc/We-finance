@@ -9,6 +9,8 @@ import { parseCSV, parseAmount, parseDateBR } from "@/lib/csv";
 import { parseOfx, pareceOfx, type LinhaOfx } from "@/lib/ofx";
 import Money from "@/components/Money";
 import ImportarModelo from "./ImportarModelo";
+import { SkeletonSelect } from "@/components/Skeleton";
+import { estadoLista } from "@/lib/carregamento";
 
 type Account = { id: string; name: string; entity?: { name: string } | null };
 
@@ -17,6 +19,9 @@ const NADA = "-1"; // "sem coluna" nos selects de mapeamento
 
 export default function ImportarPage() {
   const [accounts, setAccounts] = useState<Account[]>([]);
+  // F5a: o aviso "voce ainda nao tem contas" so aparece se a resposta
+  // confirmar zero contas - antes disso o seletor e um esqueleto.
+  const [carregandoContas, setCarregandoContas] = useState(true);
   const [accountId, setAccountId] = useState("");
   const [erro, setErro] = useState("");
 
@@ -36,7 +41,10 @@ export default function ImportarPage() {
   const [resultado, setResultado] = useState<{ created: number; skipped: number } | null>(null);
 
   useEffect(() => {
-    getJson<Account[]>("/api/contas").then(setAccounts).catch((e) => setErro(mensagemDeErro(e)));
+    getJson<Account[]>("/api/contas")
+      .then(setAccounts)
+      .catch((e) => setErro(mensagemDeErro(e)))
+      .finally(() => setCarregandoContas(false));
   }, []);
 
   function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -252,6 +260,9 @@ export default function ImportarPage() {
             <section className="card space-y-4 p-6">
               <div className="space-y-1.5">
                 <label htmlFor="conta" className="eyebrow">Importar para a conta</label>
+                {carregandoContas ? (
+                  <SkeletonSelect nome="importar-conta" />
+                ) : (
                 <select id="conta" value={accountId} onChange={(e) => setAccountId(e.target.value)} className="input">
                   <option value="" disabled>Escolher conta</option>
                   {accounts.map((a) => (
@@ -260,7 +271,8 @@ export default function ImportarPage() {
                     </option>
                   ))}
                 </select>
-                {accounts.length === 0 && (
+                )}
+                {estadoLista(carregandoContas, accounts.length) === "vazio" && (
                   <p className="text-xs text-sage">
                     Você ainda não tem contas. Crie uma em{" "}
                     <Link href="/contas" className="link-honey">Contas</Link> primeiro.

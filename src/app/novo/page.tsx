@@ -13,6 +13,7 @@ import { getJson, postJson, mensagemDeErro } from "@/lib/http";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
 import { faturaDoLancamento } from "@/lib/cartao";
 import { formatDateBR, nomesMeses } from "@/lib/formato";
+import { SkeletonFormulario } from "@/components/Skeleton";
 
 type Category = { id: string; name: string; icon: string; isIncome?: boolean };
 type Account = {
@@ -43,6 +44,9 @@ function Lancar() {
   const [form, setForm] = useState({ accountId: "", categoryId: "", description: "", amount: "" });
   const [dividir, setDividir] = useState(false);
   const [participantes, setParticipantes] = useState<ParticipanteForm[]>([]);
+  // F5a: formulario em esqueleto ate contas/categorias/divisoes chegarem
+  // (nada de selects vazios utilizaveis no primeiro instante).
+  const [carregandoBase, setCarregandoBase] = useState(true);
 
   useEffect(() => {
     (async () => {
@@ -57,6 +61,8 @@ function Lancar() {
         setDivisoes(divRes);
       } catch (e) {
         setErro(mensagemDeErro(e));
+      } finally {
+        setCarregandoBase(false);
       }
     })();
   }, []);
@@ -122,6 +128,10 @@ function Lancar() {
           </p>
         </div>
 
+        {carregandoBase ? (
+          <SkeletonFormulario nome="lancar" campos={5} />
+        ) : (
+        <>
         <CapturaRapida
           contas={accounts}
           categorias={categories}
@@ -273,6 +283,8 @@ function Lancar() {
               {salvando ? "Salvando..." : modo === "gasto" ? "Lançar gasto" : "Lançar receita"}
             </button>
           </form>
+        )}
+        </>
         )}
       </main>
     </div>

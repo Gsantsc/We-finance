@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import Money from "@/components/Money";
+import { SkeletonCandidatos } from "@/components/Skeleton";
 import { getJson, postJson, mensagemDeErro } from "@/lib/http";
 
 // Reparo assistido (2.2.0 Fatia 2): importacoes antigas gravaram
@@ -176,7 +177,7 @@ export default function RepararPage() {
           <p className="rounded-lg border border-pine/30 bg-pine/[0.06] px-4 py-3 text-sm text-ink">{aviso}</p>
         )}
 
-        {!dados && !erro && <p className="text-sm text-sage">Procurando pares para reparar…</p>}
+        {!dados && !erro && <SkeletonCandidatos />}
 
         {dados && dados.candidatos.length === 0 && (
           <p className="rounded-lg border border-pine/20 bg-pine/[0.04] px-4 py-3 text-sm text-ink">

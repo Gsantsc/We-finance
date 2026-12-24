@@ -9,6 +9,8 @@ import { budgetBarColor, lerValorBR } from "@/lib/rules";
 import Money from "@/components/Money";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
 import { formatarDinheiro } from "@/lib/dinheiro";
+import { SkeletonLimites } from "@/components/Skeleton";
+import { estadoLista } from "@/lib/carregamento";
 
 type Entity = { id: string; name: string };
 type Category = { id: string; name: string; icon: string; isIncome?: boolean };
@@ -36,6 +38,9 @@ export default function OrcamentosPage() {
   const [erro, setErro] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ entityId: "", categoryId: "", amount: "" });
+  // F5a: esqueleto so na primeira carga; trocar de mes mantem os limites
+  // do mes anterior na tela ate a resposta chegar (sem piscar vazio).
+  const [carregandoInicial, setCarregandoInicial] = useState(true);
 
   async function load() {
     try {
@@ -50,6 +55,8 @@ export default function OrcamentosPage() {
       setErro("");
     } catch (e) {
       setErro(mensagemDeErro(e));
+    } finally {
+      setCarregandoInicial(false);
     }
   }
 
@@ -221,6 +228,9 @@ export default function OrcamentosPage() {
           </form>
         )}
 
+        {estadoLista(carregandoInicial, budgets.length) === "esqueleto" ? (
+          <SkeletonLimites />
+        ) : (
         <div className="grid gap-4 sm:grid-cols-2">
           {budgets.map((b) => (
             <div key={b.id} className="card p-5">
@@ -254,12 +264,13 @@ export default function OrcamentosPage() {
               </p>
             </div>
           ))}
-          {budgets.length === 0 && (
+          {estadoLista(carregandoInicial, budgets.length) === "vazio" && (
             <p className="text-sm text-sage">
-              Nenhum orcamento neste mes. Crie um em "Novo orçamento".
+              Nenhum orçamento neste mês. Crie um em &ldquo;Novo orçamento&rdquo;.
             </p>
           )}
         </div>
+        )}
       </main>
     </div>
   );

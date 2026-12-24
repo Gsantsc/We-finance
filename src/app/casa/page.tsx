@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
-import { SkeletonLinha } from "@/components/Skeleton";
+import { SkeletonMinhaCasa } from "@/components/Skeleton";
 import { signOut, useSession } from "next-auth/react";
 import { getJson, postJson, deleteJson, deleteJsonComCorpo, mensagemDeErro } from "@/lib/http";
 import Modal from "@/components/Modal";
@@ -197,13 +197,7 @@ export default function CasaPage() {
         <h1 className="font-serif text-3xl text-ink">Minha casa</h1>
         <ErroBanner mensagem={erro} />
 
-        {carregando && (
-          <div className="card space-y-3 p-5">
-            <SkeletonLinha className="h-4 w-40" />
-            <SkeletonLinha className="h-10 w-full" />
-            <SkeletonLinha className="h-4 w-32" />
-          </div>
-        )}
+        {carregando && <SkeletonMinhaCasa />}
 
         {casa && (
           <>

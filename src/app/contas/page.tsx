@@ -11,6 +11,8 @@ import CartaoVisual, { type CartaoResumo } from "@/components/CartaoVisual";
 import { lerValorBR } from "@/lib/rules";
 import { formatDateBR } from "@/lib/formato";
 import Money from "@/components/Money";
+import { SkeletonContas } from "@/components/Skeleton";
+import { estadoLista } from "@/lib/carregamento";
 
 type Transferencia = {
   groupId: string;
@@ -88,6 +90,8 @@ export default function ContasPage() {
   const [editandoTransf, setEditandoTransf] = useState<TransferenciaEditavel | null>(null);
   const [ajustando, setAjustando] = useState<Account | null>(null);
   const [novoSaldoTexto, setNovoSaldoTexto] = useState("");
+  // F5a: esqueleto na primeira carga; vazios so depois da resposta.
+  const [carregandoInicial, setCarregandoInicial] = useState(true);
 
   function editar(a: Account) {
     setEditandoId(a.id);
@@ -161,6 +165,8 @@ export default function ContasPage() {
       setErro("");
     } catch (e) {
       setErro(mensagemDeErro(e));
+    } finally {
+      setCarregandoInicial(false);
     }
   }
 
@@ -401,6 +407,9 @@ export default function ContasPage() {
         )}
 
         {/* No celular a tabela rola na horizontal em vez de espremer as colunas. */}
+        {estadoLista(carregandoInicial, accounts.length) === "esqueleto" ? (
+          <SkeletonContas />
+        ) : (
         <div className="card overflow-x-auto">
           <table className="w-full min-w-[600px] text-sm">
             <thead className="bg-pine/[0.04] text-left text-sage">
@@ -450,16 +459,17 @@ export default function ContasPage() {
                   </td>
                 </tr>
               ))}
-              {accounts.length === 0 && (
+              {estadoLista(carregandoInicial, accounts.length) === "vazio" && (
                 <tr>
                   <td colSpan={6} className="px-4 py-6 text-center text-sage">
-                    Nenhuma conta ainda.
+                    Nenhuma conta ainda. Crie uma em &ldquo;Nova conta manual&rdquo;.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+        )}
 
         {/* Transferencias: mover dinheiro entre contas (inclusive
             investimento/reserva e entre Casa/Pessoal/PJ) sem virar
@@ -579,7 +589,7 @@ export default function ContasPage() {
                     </td>
                   </tr>
                 ))}
-                {transferencias.length === 0 && (
+                {estadoLista(carregandoInicial, transferencias.length) === "vazio" && (
                   <tr>
                     <td colSpan={4} className="px-4 py-6 text-center text-sage">
                       Nenhuma transferência ainda.
