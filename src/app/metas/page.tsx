@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import CampoMoeda from "@/components/CampoMoeda";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
-import { currency, formatDateBR } from "@/lib/formato";
+import { formatDateBR } from "@/lib/formato";
 import { SkeletonLinha } from "@/components/Skeleton";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
+import FolhaDetalhe from "@/components/FolhaDetalhe";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
 import Money from "@/components/Money";
 import Modal from "@/components/Modal";
@@ -66,6 +68,13 @@ export default function MetasPage() {
   const [guardandoEm, setGuardandoEm] = useState<Goal | null>(null);
   const [valorGuardar, setValorGuardar] = useState("");
   const [salvandoAporte, setSalvandoAporte] = useState(false);
+  // Guardar | Tirar (Pacote 1): valor sempre positivo digitado; nada de
+  // "use negativo para tirar" (o negativo virava positivo na leitura).
+  const [modoAporte, setModoAporte] = useState<"guardar" | "tirar">("guardar");
+  const [erroAporte, setErroAporte] = useState("");
+  const [erroForm, setErroForm] = useState("");
+  const [ultimoAporte, setUltimoAporte] = useState<{ id: string; texto: string } | null>(null);
+  const [desfazendo, setDesfazendo] = useState(false);
 
   async function load() {
     try {
@@ -90,20 +99,21 @@ export default function MetasPage() {
   }, []);
 
   function editar(g: Goal) {
+    setErroForm("");
     setEditandoId(g.id);
     setForm({
       entityId: g.entity?.id ?? "",
       name: g.name,
       targetAmount: String(g.targetAmount),
-      currentAmount: String(g.currentAmount),
+      currentAmount: String(progresso[g.id]?.contributedTotal ?? g.currentAmount),
       monthlyAmount: String(g.monthlyAmount || 0),
       targetDate: g.targetDate?.slice(0, 10) ?? "",
     });
     setShowForm(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function cancelarEdicao() {
+    setErroForm("");
     setEditandoId(null);
     setForm({ entityId: "", name: "", targetAmount: "", currentAmount: "", monthlyAmount: "", targetDate: "" });
     setShowForm(false);
@@ -111,22 +121,25 @@ export default function MetasPage() {
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
+    setErroForm("");
     try {
       await postJson("/api/metas", {
         ...(editandoId ? { id: editandoId } : {}),
         entityId: form.entityId,
         name: form.name,
         targetAmount: lerValorBR(form.targetAmount || "0") ?? 0,
-        // Em edição o "já guardado" NÃO vai junto: ele é a soma dos aportes.
-        // Reenviá-lo sobrescreveria o histórico com o valor que estava na tela.
-        ...(editandoId ? {} : { currentAmount: lerValorBR(form.currentAmount || "0") ?? 0 }),
+        // "Ja guardado" vai tambem na edicao: o servidor grava a diferenca
+        // como ajuste datado nos aportes (historico preservado). Antes ele
+        // era descartado e a tela parecia salvar sem salvar.
+        currentAmount: lerValorBR(form.currentAmount || "0") ?? 0,
         monthlyAmount: lerValorBR(form.monthlyAmount || "0") ?? 0,
         targetDate: form.targetDate || null,
       });
       cancelarEdicao();
       await load();
     } catch (err) {
-      setErro(mensagemDeErro(err));
+      // Erro dentro da folha/formulario onde a acao nasceu (Pacote 1).
+      setErroForm(mensagemDeErro(err));
     }
   }
 
@@ -137,32 +150,63 @@ export default function MetasPage() {
   function depositar(g: Goal) {
     setGuardandoEm(g);
     setValorGuardar("");
-    setErro("");
+    setModoAporte("guardar");
+    setErroAporte("");
+  }
+
+  async function desfazerAporte() {
+    if (!ultimoAporte || desfazendo) return;
+    setDesfazendo(true);
+    try {
+      await deleteJson(`/api/metas/aportes?id=${ultimoAporte.id}`);
+      setUltimoAporte(null);
+      await load();
+    } catch (err) {
+      setErro(mensagemDeErro(err));
+    } finally {
+      setDesfazendo(false);
+    }
   }
 
   async function confirmarGuardar() {
     const g = guardandoEm;
-    if (!g) return;
-    const n = lerValorBR(valorGuardar);
-    if (n === null) {
-      setErro(`Não entendi o valor "${valorGuardar}". Use por exemplo 1.500,50 ou 1500,50.`);
+    if (!g || salvandoAporte) return;
+    const digitado = lerValorBR(valorGuardar);
+    if (digitado === null || digitado <= 0) {
+      setErroAporte(
+        `Informe um valor maior que zero, por exemplo 1.500,50. Para tirar, use a aba Tirar — não precisa de sinal de menos.`
+      );
       return;
     }
-    if (n === 0) {
-      setGuardandoEm(null);
+    const guardado = progresso[g.id]?.contributedTotal ?? g.currentAmount;
+    if (modoAporte === "tirar" && digitado > guardado) {
+      setErroAporte(
+        `Você só tem ${guardado.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })} guardado nesta meta — não dá para tirar mais que isso.`
+      );
       return;
     }
+    setErroAporte("");
     setSalvandoAporte(true);
     try {
-      await postJson("/api/metas/aportes", {
+      const aporte = await postJson<{ id: string }>("/api/metas/aportes", {
         goalId: g.id,
-        amount: n,
+        amount: modoAporte === "tirar" ? -digitado : digitado,
         date: dataDeHojeSP(),
+        note: modoAporte === "tirar" ? "Retirada da meta" : null,
       });
       setGuardandoEm(null);
+      setUltimoAporte({
+        id: aporte.id,
+        texto:
+          modoAporte === "tirar"
+            ? `Tirado de "${g.name}".`
+            : `Guardado em "${g.name}".`,
+      });
+      setTimeout(() => setUltimoAporte(null), 12_000);
       await load();
     } catch (err) {
-      setErro(mensagemDeErro(err));
+      // Erro dentro do modal, sem fechar nem perder o valor digitado.
+      setErroAporte(mensagemDeErro(err));
     } finally {
       setSalvandoAporte(false);
     }
@@ -181,31 +225,21 @@ export default function MetasPage() {
     }
   }
 
-  return (
-    <div>
-      <NavBar />
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
-        <div className="flex items-center justify-between">
-          <h1 className="font-serif text-3xl text-ink">Metas</h1>
-          <button
-            onClick={() => (showForm ? cancelarEdicao() : setShowForm(true))}
-            className="btn-primary"
-          >
-            {showForm ? "Cancelar" : "Nova meta"}
-          </button>
-        </div>
-
-        <p className="text-sm text-sage">
-          Junte dinheiro com um objetivo (viagem, reserva de emergencia, um bem). Use
-          "Guardar" para registrar quanto ja separou.
-        </p>
-
-        <ErroBanner mensagem={erro} />
-
-        {showForm && (
-          <form
+  const formularioMeta = (
+    <>
+    {erroForm && (
+      <div className="mb-3">
+        <ErroBanner
+          mensagem={erroForm}
+          aoTentarDeNovo={() =>
+            handleCreate({ preventDefault: () => {} } as React.FormEvent)
+          }
+        />
+      </div>
+    )}
+    <form
             onSubmit={handleCreate}
-            className="grid gap-3 card p-5 sm:grid-cols-6"
+            className={editandoId ? "grid gap-3 sm:grid-cols-2" : "grid gap-3 card p-5 sm:grid-cols-6"}
           >
             <input
               required
@@ -229,32 +263,23 @@ export default function MetasPage() {
                 </option>
               ))}
             </select>
-            <input
+            <CampoMoeda
               required
-              type="number"
-              step="0.01"
-              min="0"
-              placeholder="Objetivo (R$)"
-              value={form.targetAmount}
-              onChange={(e) => setForm({ ...form, targetAmount: e.target.value })}
+              placeholder="Objetivo"
+              valor={form.targetAmount}
+              aoMudar={(v) => setForm({ ...form, targetAmount: v })}
               className="input"
             />
-            <input
-              type="number"
-              step="0.01"
-              min="0"
+            <CampoMoeda
               placeholder="Já guardado"
-              value={form.currentAmount}
-              onChange={(e) => setForm({ ...form, currentAmount: e.target.value })}
+              valor={form.currentAmount}
+              aoMudar={(v) => setForm({ ...form, currentAmount: v })}
               className="input"
             />
-            <input
-              type="number"
-              step="0.01"
-              min="0"
+            <CampoMoeda
               placeholder="Investimento/mês"
-              value={form.monthlyAmount}
-              onChange={(e) => setForm({ ...form, monthlyAmount: e.target.value })}
+              valor={form.monthlyAmount}
+              aoMudar={(v) => setForm({ ...form, monthlyAmount: v })}
               className="input"
             />
             <label className="flex items-center gap-2 text-sm text-sage sm:col-span-2">
@@ -268,14 +293,45 @@ export default function MetasPage() {
             </label>
             <button
               type="submit"
-              className="btn-primary sm:col-span-4"
+              className={`btn-primary ${editandoId ? "sm:col-span-2" : "sm:col-span-4"}}`}
             >
               {editandoId ? "Salvar alterações" : "Criar meta"}
             </button>
           </form>
-        )}
+    </>
+  );
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  return (
+    <div>
+      <NavBar />
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
+        <div className="flex items-center justify-between">
+          <h1 className="font-serif text-3xl text-ink">Metas</h1>
+          <button
+            onClick={() => (showForm ? cancelarEdicao() : (setErroForm(""), setShowForm(true)))}
+            className="btn-primary"
+          >
+            {showForm ? "Cancelar" : "Nova meta"}
+          </button>
+        </div>
+
+        <p className="text-sm text-sage">
+          Junte dinheiro com um objetivo (viagem, reserva de emergencia, um bem). Use
+          "Guardar" para registrar quanto ja separou.
+        </p>
+
+        <ErroBanner mensagem={erro} />
+
+        {showForm && (
+          (editandoId) ? (
+          <FolhaDetalhe tamanho="media" eyebrow="Meta" titulo="Editar meta" aoFechar={cancelarEdicao}>
+            {formularioMeta}
+          </FolhaDetalhe>
+        ) : (
+          formularioMeta
+        ))}
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {carregando && Array.from({ length: 3 }, (_, i) => <SkeletonMeta key={i} />)}
           {!carregando && goals.map((g) => {
             // A view manda no numero; o /api/metas so completa entidade e prazo.
@@ -355,19 +411,59 @@ export default function MetasPage() {
 
         <Modal
           aberto={guardandoEm !== null}
-          titulo={guardandoEm ? `Guardar em "${guardandoEm.name}"` : "Guardar"}
+          titulo={
+            guardandoEm
+              ? `${modoAporte === "tirar" ? "Tirar de" : "Guardar em"} "${guardandoEm.name}"`
+              : "Guardar"
+          }
           aoFechar={() => !salvandoAporte && setGuardandoEm(null)}
         >
-          {guardandoEm && (
+          {guardandoEm && (() => {
+            const guardado =
+              progresso[guardandoEm.id]?.contributedTotal ?? guardandoEm.currentAmount;
+            const digitado = lerValorBR(valorGuardar);
+            const novoGuardado =
+              digitado !== null && digitado > 0
+                ? modoAporte === "tirar"
+                  ? guardado - digitado
+                  : guardado + digitado
+                : null;
+            return (
             <>
-              <p className="text-sm text-ink/80">
+              <div
+                className="grid grid-cols-2 gap-2 rounded-xl bg-pine/5 p-1"
+                role="tablist"
+                aria-label="Guardar ou tirar"
+              >
+                {(
+                  [
+                    ["guardar", "Guardar"],
+                    ["tirar", "Tirar"],
+                  ] as const
+                ).map(([valor, rotulo]) => (
+                  <button
+                    key={valor}
+                    type="button"
+                    role="tab"
+                    aria-selected={modoAporte === valor}
+                    onClick={() => {
+                      setModoAporte(valor);
+                      setErroAporte("");
+                    }}
+                    className={`rounded-lg px-3 py-2 text-sm font-semibold transition-all ${
+                      modoAporte === valor
+                        ? "bg-pine text-cream shadow-sm"
+                        : "text-pine/60 hover:text-pine"
+                    }`}
+                  >
+                    {rotulo}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-4 text-sm text-ink/80">
                 Já guardado:{" "}
                 <strong>
-                  <Money
-                    valor={progresso[guardandoEm.id]?.contributedTotal ?? guardandoEm.currentAmount}
-                    fluxo="neutro"
-                    semCor
-                  />
+                  <Money valor={guardado} fluxo="neutro" semCor />
                 </strong>{" "}
                 de <Money valor={guardandoEm.targetAmount} fluxo="neutro" semCor />
                 {" · "}falta{" "}
@@ -379,17 +475,48 @@ export default function MetasPage() {
                 .
               </p>
               <label className="mt-4 block text-sm text-ink">
-                Quanto guardar? (use negativo para tirar)
-                <input
-                  value={valorGuardar}
-                  onChange={(e) => setValorGuardar(e.target.value)}
+                {modoAporte === "tirar" ? "Quanto tirar?" : "Quanto guardar?"}
+                <CampoMoeda
+                  valor={valorGuardar}
+                  aoMudar={(v) => {
+                    setValorGuardar(v);
+                    setErroAporte("");
+                  }}
                   onKeyDown={(e) => e.key === "Enter" && confirmarGuardar()}
-                  placeholder="Ex.: 500,00"
-                  inputMode="decimal"
                   className="input mt-1 w-full"
-                  aria-label="Valor a guardar"
+                  aria-label={modoAporte === "tirar" ? "Valor a tirar" : "Valor a guardar"}
                 />
               </label>
+              {novoGuardado !== null && (
+                <p
+                  className={`mt-3 rounded-xl px-3 py-2 text-sm ${
+                    novoGuardado < 0
+                      ? "bg-clay/10 text-clay"
+                      : "bg-pine/[0.05] text-ink/85"
+                  }`}
+                  aria-live="polite"
+                >
+                  {novoGuardado < 0 ? (
+                    <>
+                      Isso passa do guardado: só há{" "}
+                      <Money valor={guardado} fluxo="neutro" semCor /> nesta meta.
+                    </>
+                  ) : (
+                    <>
+                      Novo guardado:{" "}
+                      <strong>
+                        <Money valor={novoGuardado} fluxo="neutro" semCor />
+                      </strong>{" "}
+                      de <Money valor={guardandoEm.targetAmount} fluxo="neutro" semCor />
+                    </>
+                  )}
+                </p>
+              )}
+              {erroAporte && (
+                <div className="mt-3">
+                  <ErroBanner mensagem={erroAporte} aoTentarDeNovo={confirmarGuardar} />
+                </div>
+              )}
               <div className="mt-5 flex flex-wrap justify-end gap-2">
                 <button
                   onClick={() => setGuardandoEm(null)}
@@ -400,15 +527,44 @@ export default function MetasPage() {
                 </button>
                 <button
                   onClick={confirmarGuardar}
-                  disabled={salvandoAporte}
+                  disabled={
+                    salvandoAporte || (novoGuardado !== null && novoGuardado < 0)
+                  }
                   className="btn-primary text-sm disabled:opacity-60"
                 >
-                  {salvandoAporte ? "Guardando..." : "Guardar"}
+                  {salvandoAporte
+                    ? "Salvando..."
+                    : modoAporte === "tirar"
+                    ? "Tirar"
+                    : "Guardar"}
                 </button>
               </div>
             </>
-          )}
+            );
+          })()}
         </Modal>
+        {ultimoAporte && (
+          <div
+            role="status"
+            className="fixed bottom-4 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-xl bg-ink px-4 py-3 text-sm text-white shadow-xl"
+          >
+            <span>{ultimoAporte.texto}</span>
+            <button
+              onClick={desfazerAporte}
+              disabled={desfazendo}
+              className="font-medium text-honey underline underline-offset-2 disabled:opacity-60"
+            >
+              {desfazendo ? "Desfazendo..." : "Desfazer"}
+            </button>
+            <button
+              onClick={() => setUltimoAporte(null)}
+              aria-label="Fechar aviso"
+              className="text-white/70 hover:text-white"
+            >
+              ×
+            </button>
+          </div>
+        )}
       </main>
     </div>
   );

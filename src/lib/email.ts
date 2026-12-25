@@ -23,36 +23,42 @@ export function baseUrl(): string {
   return `${bruto.startsWith("localhost") || bruto.startsWith("127.0.0.1") ? "http" : "https"}://${bruto}`;
 }
 
-export async function sendVerificationEmail(to: string, name: string, rawToken: string) {
+// Convite de primeiro acesso (Pacote 1): link UNICO por pessoa para
+// definir a propria senha - sem senha temporaria compartilhada exibida
+// na tela. O token cru so existe neste email; no banco fica o hash, com
+// expiracao e uso unico (password_reset_tokens, padrao da migration 0041).
+// Ao usar, o email tambem fica confirmado (consumePasswordResetToken).
+export async function sendConviteDefinirSenhaEmail(to: string, name: string, rawToken: string) {
   const base = baseUrl();
-  const link = `${base}/api/auth/confirmar?token=${rawToken}`;
+  const link = `${base}/redefinir-senha?token=${rawToken}`;
   const from = process.env.EMAIL_FROM ?? "We Finance <onboarding@resend.dev>";
 
   const { error } = await getResend().emails.send({
     from,
     to,
-    subject: "Confirme seu email - We Finance",
+    subject: "Defina sua senha - We Finance",
     html: `
       <div style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px">
         <h2 style="color:#0f172a">Bem-vindo(a) ao We Finance, ${name}!</h2>
         <p style="color:#475569;line-height:1.6">
-          Sua conta foi criada. Para ativar, confirme seu email clicando no botao abaixo.
+          Sua conta foi criada. Para ativar, clique no botao abaixo e defina
+          a sua senha - so voce vai saber qual e.
         </p>
         <p style="color:#475569;line-height:1.6">
-          Sua senha temporaria e <strong>Muda@123</strong> - no primeiro acesso
-          voce sera direcionado(a) para criar a sua senha definitiva.
+          Este link e unico, vale por 7 dias e so pode ser usado uma vez.
+          Nao compartilhe: quem tiver o link define a senha da conta.
         </p>
         <a href="${link}"
            style="display:inline-block;background:#4f46e5;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:500;margin:16px 0">
-          Confirmar email
+          Definir minha senha
         </a>
         <p style="color:#94a3b8;font-size:13px">
-          O link vale por 24 horas. Se voce nao esperava este email, ignore.
+          Se voce nao esperava este email, ignore - sem o link, ninguem entra na conta.
         </p>
       </div>
     `,
   });
-  if (error) throw new Error(`Falha ao enviar e-mail de verificação: ${error.message}`);
+  if (error) throw new Error(`Falha ao enviar e-mail de convite: ${error.message}`);
 }
 
 export async function sendPasswordResetEmail(to: string, name: string, rawToken: string) {

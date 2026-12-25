@@ -93,13 +93,17 @@ describe("GET /api/extrato/exportar", () => {
     expect(filtros.de).toMatch(/^\d{4}-\d{2}-01$/);
   });
 
-  it("pdf responde application/pdf com download", async () => {
-    const res = await GET(req("http://x/api/extrato/exportar?formato=pdf"));
+  it("pdf responde inline p/ abrir/compartilhar no celular, com tamanho e sem cache", async () => {
+    const res = await GET(req("http://x/api/extrato/exportar?formato=pdf&moeda=USD&idioma=en-US"));
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/pdf");
+    expect(res.headers.get("content-disposition")).toContain("inline");
     expect(res.headers.get("content-disposition")).toContain(".pdf");
+    expect(res.headers.get("cache-control")).toContain("no-store");
     const buf = Buffer.from(await res.arrayBuffer());
-    expect(buf.toString("latin1").startsWith("%PDF-1.4")).toBe(true);
+    expect(Number(res.headers.get("content-length"))).toBe(buf.length);
+    expect(buf.toString("latin1").startsWith("%PDF-1.7")).toBe(true);
+    expect(buf.toString("latin1")).toContain("/FontFile2");
   });
 
   it("csv responde text/csv com os totais", async () => {

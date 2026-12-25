@@ -64,6 +64,20 @@ describe("@critical POST /api/metas", () => {
     expect(createGoal).not.toHaveBeenCalled();
   });
 
+  it("edicao repassa divisao e ja guardado (Pacote 1)", async () => {
+    vi.mocked(getServerSession).mockResolvedValue(session as any);
+    vi.mocked(updateGoal).mockReturnValue({ id: "g1" } as any);
+    const res = await POST(
+      postRequest({ id: "g1", entityId: "e2", name: "Viagem", currentAmount: 1500 })
+    );
+    expect(res.status).toBe(200);
+    expect(updateGoal).toHaveBeenCalledWith(
+      "house-1",
+      "g1",
+      expect.objectContaining({ entityId: "e2", currentAmount: 1500 })
+    );
+  });
+
   it("rejeita targetAmount negativo com 400", async () => {
     vi.mocked(getServerSession).mockResolvedValue(session as any);
     const res = await POST(postRequest({ entityId: "e1", name: "Viagem", targetAmount: -1 }));

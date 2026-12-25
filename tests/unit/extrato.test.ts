@@ -95,6 +95,26 @@ describe("aplicarFiltrosExtrato", () => {
     expect(r.map((i) => i.id)).toEqual(["4", "5"]);
   });
 
+  it("escopo fatura ignora TODOS os filtros: fatura sempre completa", () => {
+    const r = aplicarFiltrosExtrato(ITENS, {
+      escopo: "fatura",
+      contaId: "cartao1",
+      mesFatura: "2026-12",
+      de: "2027-01-01",
+      ate: "2027-01-31",
+      tipo: "receita",
+      natureza: "fixa",
+      status: "pendente",
+      categoriaId: "outra",
+      busca: "nada a ver",
+      valorMinCents: 999999,
+      valorMaxCents: 1,
+    });
+    expect(r.map((i) => i.id)).toEqual(["4", "5"]);
+    const t = totalizarExtrato(r);
+    expect(t.gastosCents - t.estornosCents).toBe(0);
+  });
+
   it("filtros combinados: tipo, natureza, status, categoria e busca sem acento", () => {
     expect(aplicarFiltrosExtrato(ITENS, { escopo: "geral", tipo: "gasto", natureza: "fixa" }).map((i) => i.id)).toEqual(["3"]);
     expect(aplicarFiltrosExtrato(ITENS, { escopo: "geral", status: "pendente" }).map((i) => i.id)).toEqual(["3"]);
