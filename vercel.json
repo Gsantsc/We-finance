@@ -1,1 +1,1 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"npm run build","framework":"nextjs","installCommand":"npm ci"}
+{"$schema": "https://openapi.vercel.sh/vercel.json", "framework": "nextjs", "regions": ["gru1"], "buildCommand": "if [ \"$VERCEL_ENV\" = \"production\" ]; then npm run migrar; fi && npm run build", "installCommand": "npm ci"}

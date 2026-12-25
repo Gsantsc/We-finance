@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vitest";
+import { inflateSync } from "node:zlib";
 import { DocumentoPdf } from "@/lib/pdf";
 import { gerarPdfExtrato } from "@/lib/extratoPdf";
 import { totalizarExtrato, type ItemExtrato } from "@/lib/extrato";
 
 function textoDoPdf(pdf: Buffer): string {
-  // O PDF guarda texto em WinAnsi: o travessao e' o byte 0x97, que em
-  // latin1 nao e' o caractere "—". Normaliza para a assercao ler igual.
-  return pdf.toString("latin1").replace(/\u0097/g, "—").replace(/\u0096/g, "–");
+  // Conteudo sai comprimido (FlateDecode) e texto em WinAnsi. Infla os
+  // streams para a assercao ler o documento como o visualizador le.
+  const bruto = pdf.toString("latin1");
+  let texto = bruto;
+  for (const m of bruto.matchAll(/stream\n([\s\S]*?)\nendstream/g)) {
+    try {
+      texto += "\n" + inflateSync(Buffer.from(m[1], "latin1")).toString("latin1");
+    } catch {
+      // Stream de fonte nao e' texto; ignora.
+    }
+  }
+  return texto.replace(/\u0097/g, "—").replace(/\u0096/g, "–").replace(/\u0095/g, "•");
 }
 
 describe("DocumentoPdf", () => {
@@ -18,13 +28,17 @@ describe("DocumentoPdf", () => {
     doc.linhaResumo("Saldo do período", "R$ 3.120,00", true);
     const pdf = doc.gerar();
     const texto = textoDoPdf(pdf);
-    expect(texto.startsWith("%PDF-1.4")).toBe(true);
+    expect(texto.startsWith("%PDF-1.7")).toBe(true);
     expect(texto).toContain("%%EOF");
     expect(texto).toContain("startxref");
     expect(texto).toContain("/Type /Catalog");
     // Acentos saem em WinAnsi (bytes latin1), nao em UTF-8 quebrado.
     expect(texto).toContain("período");
     expect(texto).toContain("Página 1 de 1");
+    // Fonte embutida (nunca Helvetica base solta) + ToUnicode p/ busca.
+    expect(texto).toContain("/FontFile2");
+    expect(texto).toContain("/ToUnicode");
+    expect(texto).not.toContain("/Helvetica");
   });
 
   it("tabela longa pagina e repete o cabecalho", () => {
@@ -65,7 +79,7 @@ describe("gerarPdfExtrato", () => {
     {
       id: "3", data: "2026-12-12", descricao: "Estorno TV", tipo: "estorno", natureza: "estorno",
       status: "pago", valorCents: 20000, contaId: "c2", contaNome: "Cartão BV", contaTipo: "CARTAO",
-      divisaoId: null, divisaoNome: null, categoriaId: null, categoriaNome: "Casa", mesFatura: "2026-12",
+      divisaoId: null, divisaoNome: null, categoriaId: null, categoriaNome: "Compras", mesFatura: "2026-12",
     },
   ];
 
@@ -86,6 +100,14 @@ describe("gerarPdfExtrato", () => {
     expect(texto).toContain("Estorno TV");
     expect(texto).toContain("Saldo do período");
     expect(texto).toContain("R$ 5.000,00");
+    expect(texto).toContain("Resumo do período");
+    expect(texto).toContain("Composição e conferência");
+    expect(texto).toContain("Gastos por categoria");
+    expect(texto).toContain("Contas e cartões");
+    expect(texto).toContain("CARTÕES DE CRÉDITO");
+    expect(texto).toContain("Pagos e pendentes");
+    expect(texto).toContain("12/12/2026");
+    expect(texto).toContain("Fechamento do documento");
   });
 
   it("PDF da fatura traz fechamento, vencimento e total da fatura", () => {
@@ -112,6 +134,8 @@ describe("gerarPdfExtrato", () => {
     expect(texto).toContain("Fatura — Cartão BV");
     expect(texto).toContain("Fechamento");
     expect(texto).toContain("17/12/2026");
-    expect(texto).toContain("Total da fatura");
+    expect(texto).toContain("TOTAL DA FATURA");
+    expect(texto).toContain("Fatura conferida");
+    expect(texto).toContain("Para onde foi a fatura");
   });
 });

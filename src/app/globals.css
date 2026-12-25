@@ -5,9 +5,17 @@
 /* ---------- Base ---------- */
 
 @layer base {
-  html {
-    -webkit-text-size-adjust: 100%;
+  /* Sem tela travada rigida: overflow-x clip so corta o vazamento
+     lateral acidental (sem criar rolagem propria nem quebrar sticky),
+     e o bounce lateral nao "samba" a pagina. Zoom de pinca continua
+     livre (acessibilidade); quem some e o zoom acidental de toque
+     duplo, via touch-action manipulation nos elementos tocaveis. */
+  html { -webkit-text-size-adjust:100%; text-size-adjust:100%; overflow-x:clip; }
+  body { overflow-x:clip; overscroll-behavior-x:none; }
+  a, button, input, select, textarea, label, [role="button"] {
+    touch-action: manipulation;
   }
+  *,*::before,*::after{box-sizing:border-box} img,svg,video,canvas{max-width:100%}
 
   body {
     /* Papel marfim com um leve grao radial - o fundo nunca e' branco chapado. */
@@ -20,22 +28,27 @@
     background-attachment: fixed;
     padding-left: env(safe-area-inset-left);
     padding-right: env(safe-area-inset-right);
-    padding-bottom: env(safe-area-inset-bottom);
+    /* --wf-banner-atualizacao: altura reservada pelo banner de nova
+       versao (RegistrarSW), para ele nao cobrir o fim do conteudo. */
+    padding-bottom: calc(env(safe-area-inset-bottom) + var(--wf-banner-atualizacao, 0px));
   }
 
   /* Barra inferior fixa do celular: reserva espaco para ela nao cobrir o
      fim do conteudo. No desktop a navegacao e' no topo e nao precisa. */
   @media (max-width: 1023px) {
     body {
-      padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+      padding-bottom: calc(5.5rem + env(safe-area-inset-bottom) + var(--wf-banner-atualizacao, 0px));
     }
   }
 
-  @media (display-mode: standalone) {
-    body {
-      padding-top: env(safe-area-inset-top);
-    }
+  /* Campo focado rola para fora do teclado/abas/botao fixo. */
+  input, select, textarea {
+    scroll-margin-top: 5rem;
+    scroll-margin-bottom: 7rem;
   }
+
+  /* Standalone (iPhone): quem respeita o notch e o header verde e a
+     barra inferior, nao o body (evita faixa marfim no topo). */
 
   a,
   button {
@@ -100,3 +113,38 @@
     @apply font-semibold text-honey-deep underline-offset-4 hover:underline;
   }
 }
+
+/* Tema escuro grafite (paridade Meu Controle): sem neon, superficies escuras. */
+html[data-theme="dark"] body { background-color:#171a18; background-image:none; color:#ece9e0; }
+html[data-theme="dark"] .card { background-color:#20241f; border-color:rgba(236,233,224,.12); color:#ece9e0; }
+html[data-theme="dark"] .input { background-color:rgba(255,255,255,.06); border-color:rgba(236,233,224,.18); color:#ece9e0; }
+html[data-theme="dark"] .text-ink { color:#ece9e0 !important; }
+html[data-theme="dark"] .text-ink\/70, html[data-theme="dark"] .text-ink\/75, html[data-theme="dark"] .text-ink\/80 { color:rgba(236,233,224,.78) !important; }
+html[data-theme="dark"] .bg-cream { background-color:#20241f !important; }
+html[data-theme="dark"] .bg-ivory { background-color:#171a18 !important; }
+html[data-theme="dark"] .bg-white\/70 { background-color:rgba(255,255,255,.06) !important; }
+html[data-theme="dark"] select option { color:#22241f; }
+
+/* Mobile 390: tabelas viram linhas compactas (sem travar a tela:
+   carrossel e areas overflow-x-auto intencionais deslizam livres) */
+@media (max-width:767px){
+ .card{max-width:100%}
+ table.min-w-\[760px\],table.min-w-\[820px\],table.min-w-\[640px\],table.min-w-\[560px\]{min-width:0!important;width:100%!important}
+ table thead{display:none}
+ table,tbody,tr,td{display:block;width:100%}
+ table tr{padding:.55rem .75rem}
+ table td{padding:.12rem 0!important;border:0!important;overflow-wrap:anywhere}
+ table td:last-child{text-align:left!important}
+ /* Campo com menos de 16px faz o iOS dar zoom sozinho ao focar. */
+ input, select, textarea { font-size:16px; }
+}
+
+/* Trilho dos cartoes no Inicio: desliza de lado sem barra visivel,
+   sem roubar a rolagem vertical da pagina nem a pinca de zoom. */
+.cartoes-trilho {
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+.cartoes-trilho::-webkit-scrollbar { display: none; }

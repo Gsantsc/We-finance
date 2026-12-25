@@ -7,6 +7,9 @@ import { SkeletonMinhaCasa } from "@/components/Skeleton";
 import { signOut, useSession } from "next-auth/react";
 import { getJson, postJson, deleteJson, deleteJsonComCorpo, mensagemDeErro } from "@/lib/http";
 import Modal from "@/components/Modal";
+import { definirPin, ativarFaceId } from "@/components/TravaApp";
+import { t } from "@/lib/i18n";
+import { idiomaAtual } from "@/lib/dinheiro";
 
 type PreviewExclusao = {
   casa: { nome: string };
@@ -32,6 +35,21 @@ type PreviewExclusao = {
 };
 
 type Membro = { id: string; name: string; role?: string };
+
+type ResumoBackup = {
+  origem: { casa: string | null; exportadoEm: string | null; mesmaCasa: boolean };
+  secoes: {
+    secao: string;
+    rotulo: string;
+    total: number;
+    criar: number;
+    jaExiste: number;
+    ignorados: number;
+  }[];
+  totais: { criar: number; jaExiste: number; ignorados: number };
+  membros: { total: number; vinculados: number; naoVinculados: number };
+  avisos: string[];
+};
 type Casa = {
   id: string;
   name: string;
@@ -64,6 +82,14 @@ export default function CasaPage() {
   const [pixKey, setPixKey] = useState("");
   const [salvandoPix, setSalvandoPix] = useState(false);
   const [pixSalva, setPixSalva] = useState(false);
+  // Restaurar backup JSON: escolher arquivo -> previa -> confirmacao.
+  const [backupEscolhido, setBackupEscolhido] = useState<unknown>(null);
+  const [previaBackup, setPreviaBackup] = useState<ResumoBackup | null>(null);
+  const [resultadoBackup, setResultadoBackup] = useState<ResumoBackup | null>(null);
+  const [erroBackup, setErroBackup] = useState("");
+  const [lendoBackup, setLendoBackup] = useState(false);
+  const [restaurandoBackup, setRestaurandoBackup] = useState(false);
+  const [confirmouBackup, setConfirmouBackup] = useState(false);
 
   async function load() {
     try {
@@ -106,7 +132,7 @@ export default function CasaPage() {
       setCopiado(true);
       setTimeout(() => setCopiado(false), 2500);
     } catch {
-      setErro("Não consegui copiar. Selecione o link e copie na mão.");
+      setErro(t("casa.erroCopiar"));
     }
   }
 
@@ -140,6 +166,53 @@ export default function CasaPage() {
         /* a previa antiga continua; o servidor confere no apagar */
       }
     }, 1500);
+  }
+
+  async function escolherBackup(e: React.ChangeEvent<HTMLInputElement>) {
+    const arquivo = e.target.files?.[0];
+    e.target.value = "";
+    if (!arquivo) return;
+    setLendoBackup(true);
+    setErroBackup("");
+    setPreviaBackup(null);
+    setResultadoBackup(null);
+    setConfirmouBackup(false);
+    setBackupEscolhido(null);
+    try {
+      const backup = JSON.parse(await arquivo.text());
+      const previa = await postJson<ResumoBackup>("/api/casa/backup/preview", { backup });
+      setBackupEscolhido(backup);
+      setPreviaBackup(previa);
+    } catch (err) {
+      setErroBackup(
+        err instanceof SyntaxError
+          ? "Esse arquivo não é um JSON válido. Escolha o backup baixado daqui."
+          : mensagemDeErro(err)
+      );
+    } finally {
+      setLendoBackup(false);
+    }
+  }
+
+  async function restaurarBackupEscolhido() {
+    if (!backupEscolhido || !confirmouBackup) return;
+    setRestaurandoBackup(true);
+    setErroBackup("");
+    try {
+      const resultado = await postJson<ResumoBackup>("/api/casa/backup/restaurar", {
+        backup: backupEscolhido,
+        confirmar: true,
+      });
+      setResultadoBackup(resultado);
+      setPreviaBackup(null);
+      setBackupEscolhido(null);
+      setConfirmouBackup(false);
+      await load();
+    } catch (err) {
+      setErroBackup(mensagemDeErro(err));
+    } finally {
+      setRestaurandoBackup(false);
+    }
   }
 
   async function excluir() {
@@ -194,15 +267,30 @@ export default function CasaPage() {
     <div>
       <NavBar />
       <main className="mx-auto max-w-3xl space-y-6 px-4 py-8">
-        <h1 className="font-serif text-3xl text-ink">Minha casa</h1>
+        <h1 className="font-serif text-3xl text-ink">{t("nav.minhaCasa")}</h1>
+        <details className="card group p-5"><summary className="flex cursor-pointer list-none items-center justify-between font-medium text-ink">{t("casa.pinFaceId")}<span className="flex h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg">+</span></summary>
+          <p className="mt-2 text-sm text-sage">Trava neste aparelho, por cima do login. O PIN fica só aqui.</p>
+          <form className="mt-3 flex flex-wrap gap-2" onSubmit={async(e)=>{e.preventDefault();const pin=new FormData(e.currentTarget).get("pin") as string;if(pin?.length>=4){await definirPin(pin);alert(t("casa.pinDefinido"));}}}>
+            <input name="pin" inputMode="numeric" type="password" minLength={4} maxLength={6} placeholder={t("casa.pinPlaceholder")} className="input w-52" aria-label={t("casa.novoPinAria")}/>
+            <button className="btn-primary">{t("casa.definirPin")}</button>
+            <button type="button" className="btn-ghost" onClick={async()=>{try{await ativarFaceId();alert(t("casa.faceIdAtivado"));}catch{alert(t("casa.faceIdFalhou"));}}}>{t("casa.ativarFaceId")}</button>
+            <button type="button" className="btn-ghost" onClick={()=>{localStorage.removeItem("wf_pin");localStorage.removeItem("wf_cred");alert(t("casa.travaRemovida"));}}>{t("casa.removerTrava")}</button>
+          </form></details>
+        <details className="card group p-5"><summary className="flex cursor-pointer list-none items-center justify-between font-medium text-ink">{t("casa.idiomaMoeda")}<span className="flex h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg">+</span></summary>
+          <p className="mt-2 text-sm text-sage">Troca só a exibição — os valores não são convertidos.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <select aria-label={t("casa.idiomaAria")} defaultValue={typeof window!=="undefined"?localStorage.getItem("wf_idioma")||"pt-BR":"pt-BR"} onChange={e=>{localStorage.setItem("wf_idioma",e.target.value);location.reload();}} className="input w-auto">
+              <option value="pt-BR">Português</option><option value="en-US">English</option><option value="es-ES">Español</option></select>
+            <select aria-label={t("casa.moedaAria")} defaultValue={typeof window!=="undefined"?localStorage.getItem("wf_moeda")||"BRL":"BRL"} onChange={e=>{localStorage.setItem("wf_moeda",e.target.value);location.reload();}} className="input w-auto">
+              {["BRL","USD","EUR","GBP","MXN","ARS"].map(m=><option key={m} value={m}>{m}</option>)}</select>
+          </div></details>
         <ErroBanner mensagem={erro} />
 
         {carregando && <SkeletonMinhaCasa />}
 
         {casa && (
           <>
-            <section className="card p-5">
-              <h2 className="font-medium text-ink">Quem já está aqui</h2>
+            <details className="card group p-5"><summary className="flex cursor-pointer list-none items-center justify-between font-medium text-ink">{t("casa.quemJaEstaAqui")}<span className="flex h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg group-open:hidden">+</span><span className="hidden h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg group-open:flex">−</span></summary>
               <ul className="mt-3 divide-y divide-pine/8">
                 {casa.membros.map((m) => {
                   const souOwner = casa.membros.some((x) => x.id === meuId && x.role === "owner");
@@ -211,18 +299,18 @@ export default function CasaPage() {
                     <li key={m.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
                       <span className="text-ink">
                         {m.name}
-                        {m.id === meuId && <span className="text-sage"> (você)</span>}
+                        {m.id === meuId && <span className="text-sage"> {t("casa.voce")}</span>}
                       </span>
                       <span className="flex items-center gap-3">
                         {m.role === "owner" && (
-                          <span className="chip bg-pine/8 text-xs text-pine/70">criou a casa</span>
+                          <span className="chip bg-pine/8 text-xs text-pine/70">{t("casa.criouCasa")}</span>
                         )}
                         {podeRemover && (
                           <button
                             onClick={() => setMembroAlvo(m)}
                             className="text-sm font-medium text-clay hover:underline"
                           >
-                            {m.id === meuId ? "Sair da casa" : "Remover"}
+                            {m.id === meuId ? t("casa.sairDaCasa") : t("comum.remover")}
                           </button>
                         )}
                       </span>
@@ -230,10 +318,9 @@ export default function CasaPage() {
                   );
                 })}
               </ul>
-            </section>
+            </details>
 
-            <section className="card p-5">
-              <h2 className="font-medium text-ink">Convidar a outra pessoa</h2>
+            <details className="card group p-5"><summary className="flex cursor-pointer list-none items-center justify-between font-medium text-ink">{t("casa.convidarOutraPessoa")}<span className="flex h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg group-open:hidden">+</span><span className="hidden h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg group-open:flex">−</span></summary>
 
               {casa.vagas === 0 ? (
                 <p className="mt-2 text-sm text-sage">
@@ -253,10 +340,10 @@ export default function CasaPage() {
                       value={link}
                       onFocus={(e) => e.currentTarget.select()}
                       className="input flex-1 min-w-[240px] font-mono text-xs"
-                      aria-label="Link de convite"
+                      aria-label={t("casa.linkConviteAria")}
                     />
                     <button onClick={copiar} className="btn-primary whitespace-nowrap">
-                      {copiado ? "Copiado!" : "Copiar link"}
+                      {copiado ? t("casa.copiado") : t("casa.copiarLink")}
                     </button>
                   </div>
 
@@ -264,7 +351,7 @@ export default function CasaPage() {
                     Trate como senha: quem tiver este link entra na casa e vê todo o dinheiro
                     de vocês.
                     {casa.inviteExpiresAt &&
-                      ` Este link vale até ${new Date(casa.inviteExpiresAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" })}; depois disso, gere um novo.`}
+                      ` Este link vale até ${new Date(casa.inviteExpiresAt).toLocaleDateString(idiomaAtual(), { day: "2-digit", month: "2-digit", year: "numeric" })}; depois disso, gere um novo.`}
                   </p>
                 </>
               )}
@@ -274,15 +361,14 @@ export default function CasaPage() {
                 disabled={regenerando}
                 className="btn-ghost mt-4 text-sm disabled:opacity-60"
               >
-                {regenerando ? "Gerando..." : "Gerar convite novo"}
+                {regenerando ? t("comum.gerando") : t("casa.gerarConviteNovo")}
               </button>
               <p className="mt-1 text-xs text-sage">
                 Use se o link foi parar no lugar errado. O anterior deixa de valer na hora.
               </p>
-            </section>
+            </details>
 
-            <section className="card p-5">
-              <h2 className="font-medium text-ink">Chave Pix do acerto</h2>
+            <details className="card group p-5"><summary className="flex cursor-pointer list-none items-center justify-between font-medium text-ink">{t("casa.chavePixAcerto")}<span className="flex h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg group-open:hidden">+</span><span className="hidden h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg group-open:flex">−</span></summary>
               <p className="mt-1 text-sm text-sage">
                 É a chave que entra na mensagem de acerto em Dividir gastos, quando você marca
                 "incluir Pix". Fica guardada só na sua casa.
@@ -291,31 +377,118 @@ export default function CasaPage() {
                 <input
                   value={pixKey}
                   onChange={(e) => setPixKey(e.target.value)}
-                  placeholder="CPF, e-mail, telefone ou chave aleatória"
+                  placeholder={t("casa.chavePixPlaceholder")}
                   className="input flex-1 min-w-[240px]"
-                  aria-label="Chave Pix"
+                  aria-label={t("casa.chavePixAria")}
                 />
                 <button type="submit" disabled={salvandoPix} className="btn-primary whitespace-nowrap disabled:opacity-60">
-                  {salvandoPix ? "Salvando..." : pixSalva ? "Salva ✓" : "Salvar chave"}
+                  {salvandoPix ? t("comum.salvando") : pixSalva ? t("casa.salva") : t("casa.salvarChave")}
                 </button>
               </form>
-            </section>
+            </details>
 
-            <section className="card p-5">
-              <h2 className="font-medium text-ink">Seus dados</h2>
+            <details className="card group p-5"><summary className="flex cursor-pointer list-none items-center justify-between font-medium text-ink">{t("casa.seusDados")}<span className="flex h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg group-open:hidden">+</span><span className="hidden h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg group-open:flex">−</span></summary>
               <p className="mt-1 text-sm text-sage">
                 Os dados são de vocês. Pode levar embora ou apagar quando quiser.
               </p>
 
               <a href="/api/casa/dados" download className="btn-ghost mt-4 inline-block text-sm">
-                Baixar tudo (JSON)
+                {t("casa.baixarTudoJson")}
               </a>
               <p className="mt-1 text-xs text-sage">
                 Lançamentos, contas, metas, contas a pagar e orçamentos. Sem senhas.
               </p>
 
+              <div className="mt-6 border-t border-pine/10 pt-5">
+                <p className="text-sm font-medium text-ink">Restaurar um backup</p>
+                <p className="mt-1 text-xs text-sage">
+                  Escolha o arquivo JSON baixado daqui. Você vê a prévia do que
+                  entra antes de confirmar — nada que já existe nesta casa é
+                  apagado ou sobrescrito, e restaurar o mesmo arquivo de novo
+                  não duplica.
+                </p>
+                <label className="btn-ghost mt-3 inline-block cursor-pointer text-sm">
+                  {lendoBackup ? "Lendo arquivo..." : "Escolher arquivo de backup"}
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    aria-label="Arquivo de backup JSON"
+                    disabled={lendoBackup || restaurandoBackup}
+                    onChange={escolherBackup}
+                  />
+                </label>
+                <ErroBanner mensagem={erroBackup} />
+                {previaBackup && (
+                  <div className="mt-4 rounded-xl bg-pine/[0.04] p-4">
+                    <p className="text-sm font-medium text-ink">
+                      Prévia{previaBackup.origem.casa ? ` — backup de “${previaBackup.origem.casa}”` : ""}
+                      {previaBackup.origem.mesmaCasa ? " (esta casa)" : ""}
+                    </p>
+                    <ul className="mt-2 space-y-1 text-sm text-ink/80">
+                      {previaBackup.secoes
+                        .filter((secao) => secao.total > 0)
+                        .map((secao) => (
+                          <li key={secao.secao}>
+                            {secao.rotulo}: {secao.criar} novo(s)
+                            {secao.jaExiste > 0 ? ` · ${secao.jaExiste} já existe(m)` : ""}
+                            {secao.ignorados > 0 ? ` · ${secao.ignorados} ignorado(s)` : ""}
+                          </li>
+                        ))}
+                    </ul>
+                    <ul className="mt-3 list-disc space-y-1 pl-5 text-xs text-sage">
+                      {previaBackup.avisos.map((aviso) => (
+                        <li key={aviso}>{aviso}</li>
+                      ))}
+                    </ul>
+                    <label className="mt-4 flex items-start gap-2 text-sm text-ink">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={confirmouBackup}
+                        onChange={(e) => setConfirmouBackup(e.target.checked)}
+                      />
+                      Entendi: entram {previaBackup.totais.criar} registro(s) novo(s) nesta
+                      casa e nada do que já existe é apagado.
+                    </label>
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <button
+                        onClick={restaurarBackupEscolhido}
+                        disabled={!confirmouBackup || restaurandoBackup}
+                        className="btn-primary text-sm disabled:opacity-60"
+                      >
+                        {restaurandoBackup ? "Restaurando..." : "Restaurar agora"}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setPreviaBackup(null);
+                          setBackupEscolhido(null);
+                          setConfirmouBackup(false);
+                        }}
+                        disabled={restaurandoBackup}
+                        className="btn-ghost text-sm disabled:opacity-60"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {resultadoBackup && (
+                  <p className="mt-4 rounded-xl bg-pine/[0.04] p-4 text-sm text-ink/80">
+                    Backup restaurado: {resultadoBackup.totais.criar} registro(s) criado(s)
+                    {resultadoBackup.totais.jaExiste > 0
+                      ? `, ${resultadoBackup.totais.jaExiste} já existia(m)`
+                      : ""}
+                    {resultadoBackup.totais.ignorados > 0
+                      ? `, ${resultadoBackup.totais.ignorados} ignorado(s)`
+                      : ""}
+                    .
+                  </p>
+                )}
+              </div>
+
               <div className="mt-6 rounded-xl border border-clay/25 bg-clay/5 p-4">
-                <p className="text-sm font-medium text-clay">Apagar a casa</p>
+                <p className="text-sm font-medium text-clay">{t("casa.apagarCasa")}</p>
                 {casa.membros.some((m) => m.id === meuId && m.role === "owner") ? (
                   <>
                     <p className="mt-1 text-xs text-ink/70">
@@ -325,7 +498,7 @@ export default function CasaPage() {
                       prazo, a exclusão é definitiva.
                     </p>
                     <button onClick={abrirApagar} className="btn-ghost mt-3 text-sm text-clay">
-                      Apagar tudo definitivamente
+                      {t("casa.apagarTudoDefinitivamente")}
                     </button>
                   </>
                 ) : (
@@ -335,7 +508,7 @@ export default function CasaPage() {
                   </p>
                 )}
               </div>
-            </section>
+            </details>
           </>
         )}
 
@@ -343,8 +516,8 @@ export default function CasaPage() {
           aberto={membroAlvo !== null}
           titulo={
             membroAlvo?.id === meuId
-              ? "Sair desta casa?"
-              : `Remover ${membroAlvo?.name ?? ""} da casa?`
+              ? t("casa.sairDestaCasaTitulo")
+              : t("casa.removerDaCasaTitulo", { nome: membroAlvo?.name ?? "" })
           }
           aoFechar={() => setMembroAlvo(null)}
         >
@@ -355,17 +528,17 @@ export default function CasaPage() {
           </p>
           <div className="mt-5 flex flex-wrap justify-end gap-2">
             <button onClick={() => setMembroAlvo(null)} className="btn-ghost text-sm">
-              Não
+              {t("comum.nao")}
             </button>
             <button onClick={confirmarRemoverMembro} className="btn-primary text-sm">
-              {membroAlvo?.id === meuId ? "Sair da casa" : "Remover"}
+              {membroAlvo?.id === meuId ? t("casa.sairDaCasa") : t("comum.remover")}
             </button>
           </div>
         </Modal>
 
         <Modal
           aberto={confirmandoConvite}
-          titulo="Gerar um convite novo?"
+          titulo={t("casa.gerarConviteNovoTitulo")}
           aoFechar={() => !regenerando && setConfirmandoConvite(false)}
         >
           <p className="text-sm text-ink/80">
@@ -377,21 +550,21 @@ export default function CasaPage() {
               disabled={regenerando}
               className="btn-ghost text-sm disabled:opacity-60"
             >
-              Não
+              {t("comum.nao")}
             </button>
             <button
               onClick={regenerar}
               disabled={regenerando}
               className="btn-primary text-sm disabled:opacity-60"
             >
-              {regenerando ? "Gerando..." : "Gerar convite novo"}
+              {regenerando ? t("comum.gerando") : t("casa.gerarConviteNovo")}
             </button>
           </div>
         </Modal>
 
         <Modal
           aberto={modalApagar}
-          titulo={apagadaAte ? "Casa apagada" : "Apagar a casa e todos os dados?"}
+          titulo={apagadaAte ? t("casa.casaApagadaTitulo") : t("casa.apagarCasaDadosTitulo")}
           aoFechar={() => !excluindo && setModalApagar(false)}
         >
           {apagadaAte ? (
@@ -399,7 +572,7 @@ export default function CasaPage() {
               <p className="text-sm text-ink/80">
                 A casa sumiu do app para todo mundo. Se foi engano, você pode
                 restaurar até{" "}
-                {new Date(apagadaAte).toLocaleDateString("pt-BR", {
+                {new Date(apagadaAte).toLocaleDateString(idiomaAtual(), {
                   day: "2-digit",
                   month: "2-digit",
                   year: "numeric",
@@ -412,14 +585,14 @@ export default function CasaPage() {
                   onClick={() => signOut({ callbackUrl: "/login" })}
                   className="btn-primary text-sm"
                 >
-                  Entendi, sair
+                  {t("casa.entendiSair")}
                 </button>
               </div>
             </>
           ) : (
             <>
               <ErroBanner mensagem={erroApagar} />
-              <p className="text-sm font-medium text-ink">1 · O que some</p>
+              <p className="text-sm font-medium text-ink">{t("casa.passo1")}</p>
               {preview ? (
                 <p className="mt-1 text-sm text-ink/80">
                   Isto apaga, para as {preview.contagens.membros}{" "}
@@ -434,35 +607,35 @@ export default function CasaPage() {
                 <p className="mt-1 text-sm text-sage">Contando o que a casa tem...</p>
               )}
 
-              <p className="mt-4 text-sm font-medium text-ink">2 · Baixe o backup</p>
+              <p className="mt-4 text-sm font-medium text-ink">{t("casa.passo2")}</p>
               <p className="mt-1 text-sm text-ink/80">
                 {preview?.backupValido
                   ? "Backup baixado. Ele é a sua cópia dos dados."
                   : "Sem o backup baixado, não dá para apagar. Ele é a sua cópia dos dados."}
               </p>
               <button onClick={baixarBackup} className="btn-ghost mt-2 text-sm">
-                Baixar backup (JSON)
+                {t("casa.baixarBackupJson")}
               </button>
 
-              <p className="mt-4 text-sm font-medium text-ink">3 · Confirme</p>
+              <p className="mt-4 text-sm font-medium text-ink">{t("casa.passo3")}</p>
               <label className="mt-2 block text-sm text-ink">
-                Digite o nome da casa ({casa?.name})
+                {t("casa.digiteNomeCasa", { nome: casa?.name ?? "" })}
                 <input
                   value={nomeDigitado}
                   onChange={(e) => setNomeDigitado(e.target.value)}
                   className="input mt-1 w-full"
-                  aria-label="Nome da casa"
+                  aria-label={t("casa.nomeCasaAria")}
                   autoComplete="off"
                 />
               </label>
               <label className="mt-3 block text-sm text-ink">
-                Sua senha
+                {t("casa.suaSenha")}
                 <input
                   type="password"
                   value={senhaApagar}
                   onChange={(e) => setSenhaApagar(e.target.value)}
                   className="input mt-1 w-full"
-                  aria-label="Sua senha"
+                  aria-label={t("casa.suaSenha")}
                   autoComplete="current-password"
                 />
               </label>
@@ -476,7 +649,7 @@ export default function CasaPage() {
                   disabled={excluindo}
                   className="btn-ghost text-sm disabled:opacity-60"
                 >
-                  Não apagar
+                  {t("casa.naoApagar")}
                 </button>
                 <button
                   onClick={excluir}
@@ -488,7 +661,7 @@ export default function CasaPage() {
                   }
                   className="btn-primary text-sm disabled:opacity-60"
                 >
-                  {excluindo ? "Apagando..." : "Apagar os dados"}
+                  {excluindo ? t("casa.apagando") : t("casa.apagarDados")}
                 </button>
               </div>
             </>
