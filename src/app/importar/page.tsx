@@ -8,13 +8,13 @@ import { getJson, postJson, mensagemDeErro } from "@/lib/http";
 import { parseCSV, parseAmount, parseDateBR } from "@/lib/csv";
 import { parseOfx, pareceOfx, type LinhaOfx } from "@/lib/ofx";
 import Money from "@/components/Money";
+import OpcoesContasAgrupadas from "@/components/OpcoesContas";
 import ImportarModelo from "./ImportarModelo";
 import { SkeletonSelect } from "@/components/Skeleton";
 import { estadoLista } from "@/lib/carregamento";
 
-type Account = { id: string; name: string; entity?: { name: string } | null };
+type Account = { id: string; name: string; type?: string; entity?: { id: string; name: string } | null };
 
-const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const NADA = "-1"; // "sem coluna" nos selects de mapeamento
 
 export default function ImportarPage() {
@@ -265,11 +265,7 @@ export default function ImportarPage() {
                 ) : (
                 <select id="conta" value={accountId} onChange={(e) => setAccountId(e.target.value)} className="input">
                   <option value="" disabled>Escolher conta</option>
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}{a.entity ? ` (${a.entity.name})` : ""}
-                    </option>
-                  ))}
+                  <OpcoesContasAgrupadas contas={accounts} />
                 </select>
                 )}
                 {estadoLista(carregandoContas, accounts.length) === "vazio" && (
