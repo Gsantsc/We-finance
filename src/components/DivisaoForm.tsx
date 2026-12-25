@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { formatarDinheiro } from "@/lib/dinheiro";
+import CampoMoeda from "./CampoMoeda";
 import { getJson } from "@/lib/http";
 import { lerValorBR } from "@/lib/rules";
 import { dividirValorCents, partesPorParcela } from "@/lib/divisao";
@@ -54,15 +56,15 @@ export default function DivisaoForm({
         const primeira = porParcela[0];
         return {
           texto: `Em cada parcela: ${primeira.partes
-            .map((p) => `${p.nome} ${(p.shareCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}`)
-            .join(", ")} — sua parte ${(primeira.minhaParteCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}. A fatura continua igual; a divisão só entra no acerto.`,
+            .map((p) => `${p.nome} ${formatarDinheiro(p.shareCents / 100, "neutro")}`)
+            .join(", ")} — sua parte ${formatarDinheiro(primeira.minhaParteCents / 100, "neutro")}. A fatura continua igual; a divisão só entra no acerto.`,
         };
       }
       const { partes, minhaParteCents } = dividirValorCents(totalCents, emCentavos);
       return {
         texto: `${partes
-          .map((p) => `${p.nome} ${(p.shareCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}`)
-          .join(", ")} — sua parte ${(minhaParteCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}.`,
+          .map((p) => `${p.nome} ${formatarDinheiro(p.shareCents / 100, "neutro")}`)
+          .join(", ")} — sua parte ${formatarDinheiro(minhaParteCents / 100, "neutro")}.`,
       };
     } catch {
       return { texto: "Confira os valores: a soma das partes fixas não pode passar do total." };
@@ -114,11 +116,10 @@ export default function DivisaoForm({
                 className="input min-w-[160px] flex-1"
                 aria-label={`Pessoa ${i + 1} da divisão`}
               />
-              <input
-                inputMode="decimal"
+              <CampoMoeda
                 placeholder="Parte fixa (opcional)"
-                value={p.valor}
-                onChange={(e) => atualizar(i, { valor: e.target.value })}
+                valor={p.valor}
+                aoMudar={(v) => atualizar(i, { valor: v })}
                 className="input w-40"
                 aria-label={`Parte fixa de ${p.nome || `pessoa ${i + 1}`}`}
               />

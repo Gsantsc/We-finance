@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import CampoMoeda from "@/components/CampoMoeda";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
-import { currency, formatDateBR } from "@/lib/formato";
+import { formatDateBR } from "@/lib/formato";
 import { SkeletonLinha } from "@/components/Skeleton";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
+import FolhaDetalhe from "@/components/FolhaDetalhe";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
 import Money from "@/components/Money";
 import Modal from "@/components/Modal";
@@ -100,7 +102,6 @@ export default function MetasPage() {
       targetDate: g.targetDate?.slice(0, 10) ?? "",
     });
     setShowForm(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function cancelarEdicao() {
@@ -181,31 +182,10 @@ export default function MetasPage() {
     }
   }
 
-  return (
-    <div>
-      <NavBar />
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
-        <div className="flex items-center justify-between">
-          <h1 className="font-serif text-3xl text-ink">Metas</h1>
-          <button
-            onClick={() => (showForm ? cancelarEdicao() : setShowForm(true))}
-            className="btn-primary"
-          >
-            {showForm ? "Cancelar" : "Nova meta"}
-          </button>
-        </div>
-
-        <p className="text-sm text-sage">
-          Junte dinheiro com um objetivo (viagem, reserva de emergencia, um bem). Use
-          "Guardar" para registrar quanto ja separou.
-        </p>
-
-        <ErroBanner mensagem={erro} />
-
-        {showForm && (
-          <form
+  const formularioMeta = (
+    <form
             onSubmit={handleCreate}
-            className="grid gap-3 card p-5 sm:grid-cols-6"
+            className={editandoId ? "grid gap-3 sm:grid-cols-2" : "grid gap-3 card p-5 sm:grid-cols-6"}
           >
             <input
               required
@@ -229,32 +209,23 @@ export default function MetasPage() {
                 </option>
               ))}
             </select>
-            <input
+            <CampoMoeda
               required
-              type="number"
-              step="0.01"
-              min="0"
-              placeholder="Objetivo (R$)"
-              value={form.targetAmount}
-              onChange={(e) => setForm({ ...form, targetAmount: e.target.value })}
+              placeholder="Objetivo"
+              valor={form.targetAmount}
+              aoMudar={(v) => setForm({ ...form, targetAmount: v })}
               className="input"
             />
-            <input
-              type="number"
-              step="0.01"
-              min="0"
+            <CampoMoeda
               placeholder="Já guardado"
-              value={form.currentAmount}
-              onChange={(e) => setForm({ ...form, currentAmount: e.target.value })}
+              valor={form.currentAmount}
+              aoMudar={(v) => setForm({ ...form, currentAmount: v })}
               className="input"
             />
-            <input
-              type="number"
-              step="0.01"
-              min="0"
+            <CampoMoeda
               placeholder="Investimento/mês"
-              value={form.monthlyAmount}
-              onChange={(e) => setForm({ ...form, monthlyAmount: e.target.value })}
+              valor={form.monthlyAmount}
+              aoMudar={(v) => setForm({ ...form, monthlyAmount: v })}
               className="input"
             />
             <label className="flex items-center gap-2 text-sm text-sage sm:col-span-2">
@@ -268,14 +239,44 @@ export default function MetasPage() {
             </label>
             <button
               type="submit"
-              className="btn-primary sm:col-span-4"
+              className={`btn-primary ${editandoId ? "sm:col-span-2" : "sm:col-span-4"}}`}
             >
               {editandoId ? "Salvar alterações" : "Criar meta"}
             </button>
           </form>
-        )}
+  );
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  return (
+    <div>
+      <NavBar />
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
+        <div className="flex items-center justify-between">
+          <h1 className="font-serif text-3xl text-ink">Metas</h1>
+          <button
+            onClick={() => (showForm ? cancelarEdicao() : setShowForm(true))}
+            className="btn-primary"
+          >
+            {showForm ? "Cancelar" : "Nova meta"}
+          </button>
+        </div>
+
+        <p className="text-sm text-sage">
+          Junte dinheiro com um objetivo (viagem, reserva de emergencia, um bem). Use
+          "Guardar" para registrar quanto ja separou.
+        </p>
+
+        <ErroBanner mensagem={erro} />
+
+        {showForm && (
+          (editandoId) ? (
+          <FolhaDetalhe eyebrow="Meta" titulo="Editar meta" aoFechar={cancelarEdicao}>
+            {formularioMeta}
+          </FolhaDetalhe>
+        ) : (
+          formularioMeta
+        ))}
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {carregando && Array.from({ length: 3 }, (_, i) => <SkeletonMeta key={i} />)}
           {!carregando && goals.map((g) => {
             // A view manda no numero; o /api/metas so completa entidade e prazo.
@@ -380,12 +381,10 @@ export default function MetasPage() {
               </p>
               <label className="mt-4 block text-sm text-ink">
                 Quanto guardar? (use negativo para tirar)
-                <input
-                  value={valorGuardar}
-                  onChange={(e) => setValorGuardar(e.target.value)}
+                <CampoMoeda
+                  valor={valorGuardar}
+                  aoMudar={setValorGuardar}
                   onKeyDown={(e) => e.key === "Enter" && confirmarGuardar()}
-                  placeholder="Ex.: 500,00"
-                  inputMode="decimal"
                   className="input mt-1 w-full"
                   aria-label="Valor a guardar"
                 />
