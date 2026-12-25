@@ -1,31 +1,62 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+// Extrato: achar e conferir (Pacote 2).
+// - Busca sem acento + filtros (conta/cartão segregado, categoria
+//   segregada por tipo, tipo, pago/pendente, faixa de valor) com o
+//   recorte feito no servidor, antes da paginação, e total do recorte
+//   inteiro conferindo com as linhas.
+// - Celular: filtros recolhíveis (+/−), grade fixa sem espremer.
+//   Desktop: barra de filtros larga, sempre aberta.
+// - Novo lançamento e edição usam o MESMO formulário do Lançar
+//   (LancamentoForm / EditarLancamentoFolha): o tipo define o sinal,
+//   nada de digitar menos nem categoria misturada.
+// - Carregando, vazio e erro são estados diferentes: falha nunca vira
+//   "nenhuma transação".
+
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import CampoMoeda from "@/components/CampoMoeda";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
-import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
-import { formatDateBR, nomesMeses, rotuloMesCurto } from "@/lib/formato";
-import {
-  addMonthKey,
-  dataDeHojeSP,
-  installmentPlanCents,
-  lerValorBR,
-  mesDeHojeSP,
-  modoPadraoDaCategoria,
-  resumirParcelamento,
-  type InstallmentMode,
-} from "@/lib/rules";
-import { SkeletonLinha } from "@/components/Skeleton";
-import { editarOtimista, inserirOtimista, removerOtimista, reverterEdicao } from "@/lib/salvo";
-import { faturaDoLancamento, previaParcelasCartao } from "@/lib/cartao";
+import { EstadoCarregando, EstadoErro, EstadoVazio } from "@/components/EstadoLista";
+import { getJson, postJson, mensagemDeErro } from "@/lib/http";
+import { formatDateBR } from "@/lib/formato";
+import { t as tr, tituloDoMes } from "@/lib/i18n";
+import { addMonthKey, dataDeHojeSP, lerValorBR, mesDeHojeSP } from "@/lib/rules";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
+import { avisarSemAcao } from "@/components/AvisoSemAcao";
 import Money from "@/components/Money";
-import DivisaoForm, { payloadDivisao, type ParticipanteForm } from "@/components/DivisaoForm";
+import OpcoesContasAgrupadas from "@/components/OpcoesContas";
+import { agruparLancamentosPorDia } from "@/lib/inicio";
+import { idiomaAtual, moedaAtual } from "@/lib/dinheiro";
+import { BotaoPreviaPdf } from "@/components/PreviaPdf";
+import { FolhaLancamento, type LancamentoDetalheDados } from "@/components/DetalheLancamento";
+import { apagarLancamento } from "@/lib/apagarLancamento";
+import { motivoNaoEditar } from "@/lib/detalheLancamento";
+import FolhaDetalhe from "@/components/FolhaDetalhe";
+import EditarLancamentoFolha from "@/components/EditarLancamento";
+import LancamentoForm from "@/components/LancamentoForm";
+import {
+  FILTROS_EXTRATO_VAZIOS,
+  contarFiltrosAtivos,
+  lancamentoPendente,
+  queryDosFiltros,
+  type FiltrosExtrato,
+  type StatusFiltroExtrato,
+  type TipoFiltroExtrato,
+  type TotaisRecorte,
+} from "@/lib/filtrosExtrato";
 
-type Category = { id: string; name: string; icon: string };
-type Account = { id: string; name: string; type?: string; closingDay?: number | null; dueDay?: number | null; entity?: { id: string; name: string } | null };
+type Category = { id: string; name: string; icon: string; isIncome?: boolean };
+type Account = {
+  id: string;
+  name: string;
+  type?: string;
+  closingDay?: number | null;
+  dueDay?: number | null;
+  entity?: { id: string; name: string } | null;
+};
 type Divisao = { id: string; pessoa: string; parte: number; status: string };
 type Transaction = {
   id: string;
@@ -33,6 +64,7 @@ type Transaction = {
   amount: number;
   date: string;
   type?: string;
+  paidAt?: string | null;
   transferGroupId?: string | null;
   transferDirection?: string | null;
   estornoOfId?: string | null;
@@ -41,59 +73,315 @@ type Transaction = {
   installmentNumber?: number | null;
   installmentTotal?: number | null;
   divisoes?: Divisao[];
-  // F5c: linha otimista aguardando confirmacao do servidor.
-  pendente?: boolean;
 };
-
-const formInicial = () => ({
-  accountId: "",
-  categoryId: "",
-  description: "",
-  amount: "",
-  date: dataDeHojeSP(),
-  installments: "1",
-  // "fixed" = o valor digitado e' o de cada parcela (emprestimo). Default por
-  // ser o caso em que dividir daria errado sem o usuario perceber.
-  installmentMode: "fixed" as InstallmentMode,
-});
-
-function tituloMes(chave: string) {
-  const [ano, mes] = chave.split("-");
-  return `${nomesMeses[Number(mes) - 1]} de ${ano}`;
-}
 
 const PAGINA = 50;
 
+const ROTULO_TIPO: Record<TipoFiltroExtrato, string> = {
+  despesa: "Despesa",
+  receita: "Receita",
+  transferencia: "Transferência",
+  estorno: "Estorno",
+};
+
 function TransacoesLista() {
+  const params = useSearchParams();
+  const editarId = params.get("editar") ?? "";
+  // A URL manda quando vem de fora (clique numa categoria do gráfico):
+  // vira o filtro de categoria inicial, visível e limpável no painel.
+  const [filtros, setFiltros] = useState<FiltrosExtrato>(() => ({
+    ...FILTROS_EXTRATO_VAZIOS,
+    categoryId: params.get("categoria") ?? "",
+    accountId: params.get("conta") ?? "",
+  }));
+  const [buscaTexto, setBuscaTexto] = useState("");
+  const [valorTexto, setValorTexto] = useState({ min: "", max: "" });
+  const [filtrosAbertos, setFiltrosAbertos] = useState(false);
+  const [mes, setMes] = useState(() => params.get("mes") || mesDeHojeSP());
+  const [verTudo, setVerTudo] = useState(false);
+  // Exportar claro (2026-12-23): 4 modos explicados, com previa de
+  // contagem/total antes de gerar. Fatura completa nunca e' cortada
+  // por periodo/filtro - era o PDF de cartao saindo incompleto.
+  type ModoExportar = "geral" | "fatura" | "conta" | "cartao";
+  const [modoExportar, setModoExportar] = useState<ModoExportar>("geral");
+  const [contaExportarId, setContaExportarId] = useState("");
+  const [cartaoExportarId, setCartaoExportarId] = useState("");
+  const [mesFaturaExportar, setMesFaturaExportar] = useState(() => addMonthKey(mesDeHojeSP(), 1));
+  const [previaExportar, setPreviaExportar] = useState<{
+    escopoRotulo: string;
+    periodoRotulo: string;
+    fatura: { total: number; pago: number; restante: number; vencimento: string } | null;
+    totais: { receitas: number; gastosLiquidos: number; saldoPeriodo: number; quantidade: number };
+  } | null>(null);
+  const [previaCarregando, setPreviaCarregando] = useState(false);
+  const [previaErro, setPreviaErro] = useState("");
+  const exportarInicializado = useRef(false);
+
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [resumo, setResumo] = useState<TotaisRecorte | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
+  const [jaCarregou, setJaCarregou] = useState(false);
   const [carregandoMais, setCarregandoMais] = useState(false);
-  const [enviando, setEnviando] = useState(false);
-  const [fim, setFim] = useState(false);
-  // Se a pessoa escolher o modo na mao, a categoria para de sobrescrever.
-  const [toqueiNoModo, setToqueiNoModo] = useState(false);
+  // Erro da LISTA (vira estado com tentar de novo) separado do erro de
+  // ação (apagar/estornar) e do erro dos seletores de filtro.
+  const [erroLista, setErroLista] = useState("");
+  const [erroFiltros, setErroFiltros] = useState("");
+  const [erro, setErro] = useState("");
+  const [aviso, setAviso] = useState("");
   const [apagandoId, setApagandoId] = useState<string | null>(null);
-  const [form, setForm] = useState(formInicial);
-  const [dividir, setDividir] = useState(false);
-  const [participantes, setParticipantes] = useState<ParticipanteForm[]>([]);
-  // Estorno em andamento (1.2.0): compra de cartao sendo estornada.
+  const [lancando, setLancando] = useState(false);
+  const [editando, setEditando] = useState<Transaction | null>(null);
+  const [detalhe, setDetalhe] = useState<Transaction | null>(null);
   const [estornando, setEstornando] = useState<Transaction | null>(null);
   const [estornoForm, setEstornoForm] = useState({ valor: "", data: dataDeHojeSP() });
   const [salvandoEstorno, setSalvandoEstorno] = useState(false);
+  const [erroEstorno, setErroEstorno] = useState("");
+  const [editarAberto, setEditarAberto] = useState(false);
+  const pedidoRef = useRef(0);
+
+  const qsBase = (verTudo ? "" : `&mes=${mes}`) + queryDosFiltros(filtros);
+  // Exportar o MESMO recorte da tela (Extrato unificado): PDF/CSV/
+  // imprimir saem dos filtros atuais, sem tela separada.
+  const qsExportar = (() => {
+    const p = new URLSearchParams();
+    p.set("escopo", modoExportar);
+    if (modoExportar === "fatura") {
+      // So cartao + mes da fatura: periodo e filtros nao entram, para
+      // a fatura sair COMPLETA com todos os itens e o total oficial.
+      if (cartaoExportarId) p.set("contaId", cartaoExportarId);
+      p.set("mesFatura", mesFaturaExportar);
+    } else {
+      if (modoExportar === "conta" && contaExportarId) p.set("contaId", contaExportarId);
+      if (modoExportar === "cartao" && cartaoExportarId) p.set("contaId", cartaoExportarId);
+      if (!verTudo) {
+        const [ano, m] = mes.split("-").map(Number);
+        p.set("de", `${mes}-01`);
+        p.set("ate", `${mes}-${String(new Date(ano, m, 0).getDate()).padStart(2, "0")}`);
+      } else p.set("atalho", "tudo");
+      // Filtros da tela valem nestes modos (e a previa mostra o efeito).
+      if (filtros.busca) p.set("busca", filtros.busca);
+      if (filtros.categoryId) p.set("categoriaId", filtros.categoryId);
+      if (filtros.tipo) p.set("tipo", filtros.tipo === "despesa" ? "gasto" : filtros.tipo);
+      if (filtros.status) p.set("status", filtros.status);
+      if (filtros.valorMinCents != null) p.set("valorMin", String(filtros.valorMinCents));
+      if (filtros.valorMaxCents != null) p.set("valorMax", String(filtros.valorMaxCents));
+    }
+    p.set("moeda", moedaAtual());
+    p.set("idioma", idiomaAtual());
+    return p.toString();
+  })();
+  const exportarPronto =
+    modoExportar === "geral" ||
+    (modoExportar === "conta" && !!contaExportarId) ||
+    ((modoExportar === "cartao" || modoExportar === "fatura") && !!cartaoExportarId);
+
+  // Padroes do exportar quando as contas chegam: se a tela abriu
+  // filtrada num cartao, o modo ja nasce Fatura completa nele.
+  useEffect(() => {
+    if (exportarInicializado.current || accounts.length === 0) return;
+    exportarInicializado.current = true;
+    const primeiraConta = accounts.find((a) => a.type !== "CARTAO");
+    const primeiroCartao = accounts.find((a) => a.type === "CARTAO");
+    if (primeiraConta) setContaExportarId(primeiraConta.id);
+    if (primeiroCartao) setCartaoExportarId(primeiroCartao.id);
+    const filtrada = accounts.find((a) => a.id === filtros.accountId);
+    if (filtrada?.type === "CARTAO") {
+      setCartaoExportarId(filtrada.id);
+      setModoExportar("fatura");
+    } else if (filtrada) {
+      setContaExportarId(filtrada.id);
+      setModoExportar("conta");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accounts]);
+
+  // Previa antes de gerar: contagem e total do arquivo, do mesmo
+  // calculo do servidor (formato=json leve). Erro vira explicacao,
+  // nunca zero enganoso; previa velha nao libera download.
+  useEffect(() => {
+    if (!exportarPronto) {
+      setPreviaExportar(null);
+      setPreviaErro("");
+      return;
+    }
+    let vivo = true;
+    setPreviaCarregando(true);
+    const id = setTimeout(() => {
+      getJson<typeof previaExportar>(`/api/extrato/exportar?formato=json&leve=1&${qsExportar}`)
+        .then((d) => {
+          if (!vivo) return;
+          setPreviaExportar(d);
+          setPreviaErro("");
+        })
+        .catch((e) => {
+          if (!vivo) return;
+          setPreviaExportar(null);
+          setPreviaErro(mensagemDeErro(e));
+        })
+        .finally(() => {
+          if (vivo) setPreviaCarregando(false);
+        });
+    }, 300);
+    return () => {
+      vivo = false;
+      clearTimeout(id);
+    };
+  }, [qsExportar, exportarPronto]);
+
+  const filtrosAtivos = contarFiltrosAtivos(filtros);
+  const fim = resumo != null && transactions.length >= resumo.quantidade;
+
+  const load = useCallback(async () => {
+    const pedido = ++pedidoRef.current;
+    setCarregando(true);
+    const [txRes, accRes, catRes] = await Promise.allSettled([
+      getJson<{ itens: Transaction[]; resumo: TotaisRecorte }>(
+        `/api/transacoes?limit=${PAGINA}&resumo=1${qsBase}`
+      ),
+      getJson<Account[]>("/api/contas"),
+      getJson<Category[]>("/api/categorias"),
+    ]);
+    if (pedido !== pedidoRef.current) return; // resposta velha não sobrescreve
+    if (txRes.status === "fulfilled") {
+      setTransactions(txRes.value.itens ?? []);
+      setResumo(txRes.value.resumo ?? null);
+      setErroLista("");
+    } else {
+      // Falha não apaga o que já estava na tela nem finge lista vazia.
+      setErroLista(mensagemDeErro(txRes.reason));
+    }
+    const falhasFiltro: string[] = [];
+    if (accRes.status === "fulfilled") setAccounts(accRes.value);
+    else falhasFiltro.push("as contas e cartões");
+    if (catRes.status === "fulfilled") setCategories(catRes.value);
+    else falhasFiltro.push("as categorias");
+    setErroFiltros(
+      falhasFiltro.length
+        ? `Não consegui carregar ${falhasFiltro.join(" e ")} dos filtros. Os seletores podem estar incompletos — tente de novo.`
+        : ""
+    );
+    setCarregando(false);
+    setJaCarregou(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qsBase]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // Busca e faixa de valor aplicam com uma pausa curta, para não
+  // disparar uma consulta por tecla.
+  useEffect(() => {
+    const id = setTimeout(() => {
+      setFiltros((f) => (f.busca === buscaTexto.trim() ? f : { ...f, busca: buscaTexto.trim() }));
+    }, 350);
+    return () => clearTimeout(id);
+  }, [buscaTexto]);
+  useEffect(() => {
+    const id = setTimeout(() => {
+      const cents = (v: string) => {
+        const n = lerValorBR(v);
+        return n == null || n < 0 ? null : Math.round(n * 100);
+      };
+      const min = cents(valorTexto.min);
+      const max = cents(valorTexto.max);
+      setFiltros((f) =>
+        f.valorMinCents === min && f.valorMaxCents === max
+          ? f
+          : { ...f, valorMinCents: min, valorMaxCents: max }
+      );
+    }, 500);
+    return () => clearTimeout(id);
+  }, [valorTexto]);
+
+  async function carregarMais() {
+    setCarregandoMais(true);
+    try {
+      const mais = await getJson<{ itens: Transaction[]; resumo: TotaisRecorte }>(
+        `/api/transacoes?limit=${PAGINA}&offset=${transactions.length}&resumo=1${qsBase}`
+      );
+      setTransactions((atual) => {
+        const vistos = new Set(atual.map((t) => t.id));
+        return [...atual, ...(mais.itens ?? []).filter((t) => !vistos.has(t.id))];
+      });
+      setResumo(mais.resumo ?? resumo);
+      setErroLista("");
+    } catch (e) {
+      setErroLista(mensagemDeErro(e));
+    } finally {
+      setCarregandoMais(false);
+    }
+  }
+
+  function limparFiltros() {
+    setFiltros(FILTROS_EXTRATO_VAZIOS);
+    setBuscaTexto("");
+    setValorTexto({ min: "", max: "" });
+  }
+
+  function paraDetalhe(t: Transaction): LancamentoDetalheDados & {
+    accountId?: string;
+    categoryId?: string;
+  } {
+    return {
+      id: t.id,
+      description: t.description,
+      amount: t.amount,
+      date: t.date,
+      type: t.type,
+      transferGroupId: t.transferGroupId,
+      transferDirection: t.transferDirection,
+      estornoOfId: t.estornoOfId,
+      installmentNumber: t.installmentNumber,
+      installmentTotal: t.installmentTotal,
+      accountId: t.account?.id,
+      categoryId: t.category?.id,
+      accountName: t.account?.name,
+      accountType: t.account?.type,
+      entityName: t.account?.entity?.name,
+      categoryName: t.category?.name,
+      categoryIcon: t.category?.icon,
+      divisoes: t.divisoes,
+    };
+  }
+
+  async function apagar(t: Transaction) {
+    setApagandoId(t.id);
+    try {
+      const exclusaoId = await apagarLancamento(paraDetalhe(t));
+      if (exclusaoId !== null) {
+        await load();
+        setErro("");
+      }
+      return exclusaoId;
+    } catch (e) {
+      setErro(mensagemDeErro(e));
+      return null;
+    } finally {
+      setApagandoId(null);
+    }
+  }
+
+  function abrirEdicao(t: Transaction) {
+    if (t.type === "estorno") {
+      avisarSemAcao("Estorno não se edita: apague e registre de novo se o valor estiver errado.");
+      return;
+    }
+    setDetalhe(null);
+    setEditando(t);
+  }
 
   async function confirmarEstorno(e: React.FormEvent) {
     e.preventDefault();
     if (!estornando || salvandoEstorno) return;
     const valor = lerValorBR(estornoForm.valor);
     if (valor == null || valor <= 0) {
-      setErro("Informe o valor que o banco devolveu.");
+      setErroEstorno(tr("extrato.erroValorDevolvido"));
       return;
     }
+    setErroEstorno("");
     setSalvandoEstorno(true);
     try {
       await postJson("/api/estornos", {
@@ -102,291 +390,103 @@ function TransacoesLista() {
         date: estornoForm.data,
       });
       setEstornando(null);
+      setDetalhe(null);
       await load();
       setErro("");
     } catch (err) {
-      setErro(mensagemDeErro(err));
+      // Dentro da folha do estorno, nao atras dela (Pacote 1).
+      setErroEstorno(mensagemDeErro(err));
     } finally {
       setSalvandoEstorno(false);
     }
   }
 
-  // A tela abre no MES ATUAL, nao no historico inteiro. Uma lista corrida de
-  // todos os lancamentos nao responde "o que aconteceu neste mes" - que e' a
-  // pergunta que se faz aqui, e a mesma do painel. O seletor e' o do painel.
-  //
-  // A URL manda quando vem de fora (clique numa categoria do grafico); dentro da
-  // tela, as setas mudam o mes.
-  const params = useSearchParams();
-  const filtroCategoria = params.get("categoria") ?? "";
-  const [mes, setMes] = useState(() => params.get("mes") || mesDeHojeSP());
-  const [verTudo, setVerTudo] = useState(false);
-
-  const qs =
-    (verTudo ? "" : `&mes=${mes}`) +
-    (filtroCategoria ? `&categoryId=${filtroCategoria}` : "");
-  const nomeCategoriaFiltrada = categories.find((c) => c.id === filtroCategoria)?.name;
-
-  // Pagina o historico: carrega uma janela e vai buscando o resto sob demanda,
-  // em vez de trazer tudo de uma vez.
-  async function load() {
-    try {
-      const [txRes, accRes, catRes] = await Promise.all([
-        getJson<Transaction[]>(`/api/transacoes?limit=${PAGINA}${qs}`),
-        getJson<Account[]>("/api/contas"),
-        getJson<Category[]>("/api/categorias"),
-      ]);
-      setTransactions(txRes);
-      setAccounts(accRes);
-      setCategories(catRes);
-      setFim(txRes.length < PAGINA);
-      setErro("");
-    } catch (e) {
-      setErro(mensagemDeErro(e));
-    } finally {
-      setCarregando(false);
-    }
-  }
-
-  async function carregarMais() {
-    setCarregandoMais(true);
-    try {
-      const mais = await getJson<Transaction[]>(
-        `/api/transacoes?limit=${PAGINA}&offset=${transactions.length}${qs}`
-      );
-      setTransactions((atual) => [...atual, ...mais]);
-      if (mais.length < PAGINA) setFim(true);
-    } catch (e) {
-      setErro(mensagemDeErro(e));
-    } finally {
-      setCarregandoMais(false);
-    }
-  }
-
-  // Recarrega ao trocar de mes, ao ligar "ver tudo" e ao mudar a categoria.
+  // Chegou com ?editar=id: abre a folha de edição já preenchida.
   useEffect(() => {
-    setCarregando(true);
-    load();
+    if (!editarId || editarAberto || carregando) return;
+    const alvo = transactions.find((t) => t.id === editarId);
+    if (alvo && !motivoNaoEditar(paraDetalhe(alvo))) {
+      setEditarAberto(true);
+      setEditando(alvo);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mes, verTudo, filtroCategoria]);
+  }, [editarId, editarAberto, carregando, transactions]);
 
-  // Reaproveita a rota do Bloco 3: escopo "so_esta" apaga apenas esta linha.
-  // Apagar a parcela E as futuras se faz em Contas a pagar, onde a pergunta
-  // sobre escopo cabe no fluxo.
-  async function apagar(t: Transaction) {
-    setApagandoId(t.id);
-    try {
-      // Transferencia apaga os dois lados juntos (a API cuida dos saldos).
-      // Estorno apaga pelo caminho proprio (devolve o acerto ao original).
-      let exclusaoId: string | undefined;
-      if (t.type === "transfer" && t.transferGroupId) {
-        exclusaoId = (await deleteJson<{ exclusaoId?: string }>(`/api/transferencias?groupId=${t.transferGroupId}`)).exclusaoId;
-      } else if (t.type === "estorno") {
-        await deleteJson(`/api/estornos?id=${t.id}`);
-      } else {
-        exclusaoId = (await deleteJson<{ exclusaoId?: string | null }>(`/api/contas-a-pagar/lancamento?id=${t.id}&escopo=so_esta`)).exclusaoId ?? undefined;
-      }
-      await load();
-      setErro("");
-      return exclusaoId;
-    } catch (e) {
-      setErro(mensagemDeErro(e));
-    } finally {
-      setApagandoId(null);
-    }
-  }
+  const transacoesPorDia = agruparLancamentosPorDia(transactions, dataDeHojeSP(), idiomaAtual());
+  const contaFiltrada = accounts.find((a) => a.id === filtros.accountId);
+  const recorteTemCartao =
+    contaFiltrada?.type === "CARTAO" ||
+    transactions.some((t) => t.account?.type === "CARTAO");
+  const nomeCategoriaFiltrada = categories.find((c) => c.id === filtros.categoryId)?.name;
+  const catsDespesa = categories.filter((c) => !c.isIncome);
+  const catsReceita = categories.filter((c) => c.isIncome);
+  const moedaChip = (cents: number) =>
+    (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
-  function resetForm() {
-    setToqueiNoModo(false);
-    setForm(formInicial());
-    setEditingId(null);
-    setShowForm(false);
-    setDividir(false);
-    setParticipantes([]);
-  }
+  const chipsAtivos: string[] = [
+    ...(filtros.busca ? [`“${filtros.busca}”`] : []),
+    ...(contaFiltrada ? [contaFiltrada.name] : []),
+    ...(filtros.categoryId ? [nomeCategoriaFiltrada ?? "Categoria escolhida"] : []),
+    ...(filtros.tipo ? [ROTULO_TIPO[filtros.tipo]] : []),
+    ...(filtros.status ? [filtros.status === "pago" ? "Pago" : "Pendente"] : []),
+    ...(filtros.valorMinCents != null || filtros.valorMaxCents != null
+      ? [
+          `Valor${filtros.valorMinCents != null ? ` de ${moedaChip(filtros.valorMinCents)}` : ""}${filtros.valorMaxCents != null ? ` até ${moedaChip(filtros.valorMaxCents)}` : ""}`,
+        ]
+      : []),
+  ];
 
-  function startEdit(t: Transaction) {
-    setEditingId(t.id);
-    setForm({
-      accountId: t.account?.id || "",
-      categoryId: t.category?.id || "",
-      description: t.description,
-      amount: String(t.amount),
-      date: t.date.slice(0, 10),
-      installments: "1",
-      installmentMode: "fixed",
-    });
-    setShowForm(true);
-  }
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    // Sem trava, dois cliques (ou Enter duas vezes) gravavam DUAS transacoes e
-    // aplicavam o delta no saldo da conta duas vezes.
-    if (enviando) return;
-    setEnviando(true);
-    const parcelas = Math.max(1, parseInt(form.installments || "1", 10));
-    const valor = lerValorBR(form.amount);
-    if (valor == null || valor === 0) {
-      setErro("Informe um valor válido (negativo = gasto).");
-      setEnviando(false);
-      return;
-    }
-    const payload = {
-      accountId: form.accountId,
-      categoryId: form.categoryId || null,
-      description: form.description,
-      amount: valor,
-      date: form.date,
-    };
-
-    // Otimista (F5c): criar/editar reflete na lista na hora e confirma em
-    // segundo plano; em erro, reverte, reabre o formulario com o que foi
-    // digitado e mostra o aviso. Parcelado nao entra no otimista (sao
-    // varias linhas com datas/valores do servidor) - selo apenas.
-    const otimista = Boolean(editingId) || parcelas <= 1;
-    const idTemporario = `otimista-${Date.now()}`;
-    const conta = accounts.find((a) => a.id === payload.accountId);
-    const categoria = categories.find((c) => c.id === payload.categoryId);
-    let anterior: Transaction | null = null;
-    const formDigitado = form;
-    const editandoDigitado = editingId;
-    const dividirDigitado = dividir;
-    const participantesDigitados = participantes;
-    if (otimista && editingId) {
-      const r = editarOtimista(transactions, editingId, {
-        description: payload.description,
-        amount: payload.amount,
-        date: payload.date,
-        account: conta ?? transactions.find((t) => t.id === editingId)?.account ?? { id: payload.accountId, name: "" },
-        category: categoria ?? null,
-        pendente: true,
-      });
-      anterior = r.anterior;
-      setTransactions(r.lista);
-      resetForm();
-    } else if (otimista) {
-      setTransactions((atual) =>
-        inserirOtimista(atual, {
-          id: idTemporario,
-          description: payload.description,
-          amount: payload.amount,
-          date: payload.date,
-          account: conta ?? { id: payload.accountId, name: "" },
-          category: categoria ?? null,
-          pendente: true,
-        })
-      );
-      resetForm();
-    }
-    try {
-      await postJson(
-        "/api/transacoes",
-        editingId
-          ? { id: editingId, ...payload }
-          : {
-              ...payload,
-              ...(parcelas > 1
-                ? { installments: parcelas, installmentMode: form.installmentMode }
-                : {}),
-              divisao: payloadDivisao(dividir, participantes),
-            }
-      );
-      if (!otimista) resetForm();
-      await load();
-    } catch (err) {
-      if (anterior) setTransactions((atual) => reverterEdicao(atual, anterior!));
-      else if (otimista) setTransactions((atual) => removerOtimista(atual, idTemporario));
-      if (otimista) {
-        setForm(formDigitado);
-        setEditingId(editandoDigitado);
-        setDividir(dividirDigitado);
-        setParticipantes(participantesDigitados);
-        setShowForm(true);
-      }
-      setErro(mensagemDeErro(err));
-    } finally {
-      setEnviando(false);
-    }
-  }
-
-  const parcelas = Math.max(1, parseInt(form.installments || "1", 10));
-  // Previa do que sera gravado - a mesma funcao que o servidor usa, para o
-  // usuario ver a diferenca entre dividir o total e repetir a parcela.
-  const centavosDigitados = Math.round(Math.abs(lerValorBR(form.amount) ?? 0) * 100);
-  const previa =
-    !editingId && parcelas > 1 && centavosDigitados > 0
-      ? resumirParcelamento(centavosDigitados, parcelas, form.installmentMode, form.date)
-      : null;
-  const parcelasCents =
-    !editingId && parcelas > 1 && centavosDigitados > 0
-      ? installmentPlanCents(centavosDigitados, parcelas, form.installmentMode)
-      : null;
-  const totalDivisaoCents = parcelasCents
-    ? parcelasCents.reduce((s, x) => s + x, 0)
-    : centavosDigitados;
-  // Compra no cartao configurado: em qual fatura cai (e as parcelas, se
-  // houver) - mesma regra pura do servidor (cartao.ts).
-  const contaDoForm = accounts.find((a) => a.id === form.accountId);
-  const cfgCartaoForm =
-    contaDoForm?.type === "CARTAO" && contaDoForm.closingDay != null && contaDoForm.dueDay != null
-      ? { limiteCents: null, diaFechamento: contaDoForm.closingDay, diaVencimento: contaDoForm.dueDay }
-      : null;
-  const faturaDoForm = cfgCartaoForm && form.date ? faturaDoLancamento(form.date, cfgCartaoForm) : null;
-  const previaFaturas =
-    cfgCartaoForm && form.date && parcelasCents
-      ? previaParcelasCartao(form.date, parcelasCents, cfgCartaoForm)
-      : null;
-
-  // Trocar para Empréstimo/Financiamento muda o modo sozinho: ali, dividir o
-  // valor e' o erro que originou este bloco. Se a pessoa mexeu no modo na mao,
-  // a escolha dela manda - por isso o toqueiNoModo.
-  function trocarCategoria(categoryId: string) {
-    const nome = categories.find((c) => c.id === categoryId)?.name;
-    setForm((f) => ({
-      ...f,
-      categoryId,
-      installmentMode: toqueiNoModo ? f.installmentMode : modoPadraoDaCategoria(nome),
-    }));
-  }
+  const campoFiltro = "input w-full";
+  const rotuloFiltro = "mb-1 block text-xs font-medium text-sage";
 
   return (
     <div>
       <NavBar />
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="font-serif text-3xl text-ink">Extrato</h1>
-          <div className="flex items-center gap-2">
-            <Link href="/categorias" className="btn-ghost">Categorias</Link>
-            <Link href="/gerar-extrato" className="btn-ghost">Gerar PDF</Link>
-            <Link href="/importar-extrato" className="btn-ghost">Importar extrato</Link>
-            <Link href="/novo?modo=transferir" className="btn-ghost">Transferir</Link>
-            <button onClick={() => (showForm ? resetForm() : setShowForm(true))} className="btn-primary">
-              {showForm ? "Cancelar" : "Novo lançamento"}
+          <h1 className="font-serif text-3xl text-ink">{tr("nav.extrato")}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link href="/categorias" className="btn-ghost">{tr("nav.categorias")}</Link>
+            <a href="#exportar-extrato" className="btn-ghost">Exportar ↓</a>
+            <Link href="/importar-extrato" className="btn-ghost">{tr("nav.importarExtrato")}</Link>
+            <Link href="/novo?modo=transferir" className="btn-ghost">{tr("comum.transferir")}</Link>
+            <button onClick={() => setLancando(true)} className="btn-primary">
+              {tr("extrato.novoLancamento")}
             </button>
           </div>
         </div>
 
         <ErroBanner mensagem={erro} />
+        {aviso && (
+          <p className="rounded-xl bg-pine/10 px-4 py-3 text-sm font-medium text-pine">{aviso}</p>
+        )}
 
         {estornando && (
-          <form onSubmit={confirmarEstorno} className="card grid gap-3 p-5 sm:grid-cols-3">
-            <p className="text-sm text-ink sm:col-span-3">
+          <FolhaDetalhe tamanho="media" eyebrow="Estorno" titulo="Estornar compra" aoFechar={() => setEstornando(null)}>
+          <form onSubmit={confirmarEstorno} className="grid gap-3">
+            {erroEstorno && (
+              <ErroBanner
+                mensagem={erroEstorno}
+                aoTentarDeNovo={() =>
+                  confirmarEstorno({ preventDefault: () => {} } as React.FormEvent)
+                }
+              />
+            )}
+            <p className="text-sm text-ink">
               Estornar <strong>{estornando.description}</strong> — o banco devolveu o dinheiro
               (compra cancelada, por exemplo). O valor sai da fatura do cartão, o acerto de quem
               dividiu é recalculado e o estorno não conta como receita.
             </p>
             <label className="text-sm">
-              <span className="mb-1 block text-sage">Valor devolvido</span>
-              <input
-                value={estornoForm.valor}
-                onChange={(e) => setEstornoForm({ ...estornoForm, valor: e.target.value })}
-                inputMode="decimal"
+              <span className="mb-1 block text-sage">{tr("extrato.valorDevolvido")}</span>
+              <CampoMoeda
+                valor={estornoForm.valor}
+                aoMudar={(v) => setEstornoForm({ ...estornoForm, valor: v })}
                 className="input w-full"
               />
             </label>
             <label className="text-sm">
-              <span className="mb-1 block text-sage">Data do estorno</span>
+              <span className="mb-1 block text-sage">{tr("extrato.dataEstorno")}</span>
               <input
                 type="date"
                 value={estornoForm.data}
@@ -396,363 +496,683 @@ function TransacoesLista() {
             </label>
             <div className="flex items-end gap-2">
               <button type="submit" disabled={salvandoEstorno} className="btn-primary disabled:opacity-60">
-                {salvandoEstorno ? "Registrando…" : "Confirmar estorno"}
+                {salvandoEstorno ? tr("extrato.registrando") : tr("extrato.confirmarEstorno")}
               </button>
               <button type="button" onClick={() => setEstornando(null)} className="btn-ghost">
-                Cancelar
+                {tr("comum.cancelar")}
               </button>
             </div>
           </form>
+          </FolhaDetalhe>
         )}
 
-        {/* Mesma navegacao do painel e de contas a pagar: quem aprendeu num
-            lugar nao precisa reaprender aqui. */}
+        {/* Mesma navegação do painel e de contas a pagar. */}
         <section className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => { setVerTudo(false); setMes((m) => addMonthKey(m, -1)); }}
             className="btn-ghost"
-            aria-label="Mês anterior"
+            aria-label={tr("comum.mesAnterior")}
             disabled={verTudo}
           >
             ‹
           </button>
           <span className="min-w-[150px] text-center font-medium text-ink">
-            {verTudo ? "Todos os meses" : tituloMes(mes)}
+            {verTudo ? tr("extrato.todosMeses") : tituloDoMes(mes)}
           </span>
           <button
             onClick={() => { setVerTudo(false); setMes((m) => addMonthKey(m, 1)); }}
             className="btn-ghost"
-            aria-label="Próximo mês"
+            aria-label={tr("comum.proximoMes")}
             disabled={verTudo}
           >
             ›
           </button>
-
           {!verTudo && mes !== mesDeHojeSP() && (
             <button onClick={() => setMes(mesDeHojeSP())} className="link-honey text-sm">
-              voltar para o mês atual
+              {tr("comum.voltarMesAtual")}
             </button>
           )}
-          <button
-            onClick={() => setVerTudo((v) => !v)}
-            className="btn-ghost text-sm"
-          >
-            {verTudo ? "Ver por mês" : "Ver o histórico todo"}
+          <button onClick={() => setVerTudo((v) => !v)} className="btn-ghost text-sm">
+            {verTudo ? tr("extrato.verPorMes") : tr("extrato.verHistoricoTodo")}
           </button>
         </section>
 
-        {/* Recorte de categoria veio do painel: precisa ficar visivel, senao a
-            lista parece incompleta e a pessoa acha que perdeu lancamento. */}
-        {filtroCategoria && (
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-honey/30 bg-honey/10 px-4 py-2.5 text-sm">
-            <span className="text-honey-deep">
-              Mostrando só {nomeCategoriaFiltrada ?? "a categoria escolhida"}.
-            </span>
-            <Link href="/extrato" className="link-honey">Ver todas as categorias</Link>
+        {/* Busca + filtros. Celular: recolhível com +/− e selo de ativos,
+            sem espremer a grade da lista. Desktop: barra larga aberta. */}
+        <section className="card overflow-hidden" aria-label="Buscar e filtrar lançamentos">
+          <div className="flex items-center gap-2 px-4 py-3">
+            <label className="min-w-0 flex-1">
+              <span className="sr-only">Buscar lançamento</span>
+              <input
+                type="search"
+                value={buscaTexto}
+                onChange={(e) => setBuscaTexto(e.target.value)}
+                placeholder="Buscar: mercado, açaí, nome da pessoa…"
+                className="input w-full"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => setFiltrosAbertos((v) => !v)}
+              aria-expanded={filtrosAbertos}
+              className="btn-ghost shrink-0 lg:hidden"
+            >
+              Filtros{filtrosAtivos > 0 ? ` (${filtrosAtivos})` : ""}{" "}
+              <span aria-hidden="true">{filtrosAbertos ? "−" : "+"}</span>
+            </button>
           </div>
-        )}
 
-        {showForm && (
-          <form onSubmit={handleSubmit} className="grid gap-3 card p-5 sm:grid-cols-3">
-            <select
-              required
-              value={form.accountId}
-              onChange={(e) => setForm({ ...form, accountId: e.target.value })}
-              className="input"
-            >
-              <option value="" disabled>
-                Conta
-              </option>
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                  {a.entity ? ` (${a.entity.name})` : ""}
-                </option>
+          {chipsAtivos.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-4 pb-3">
+              <span className="text-xs text-sage">Mostrando só:</span>
+              {chipsAtivos.map((chip) => (
+                <span key={chip} className="chip bg-honey/15 text-honey-deep">{chip}</span>
               ))}
-            </select>
-            <select
-              value={form.categoryId}
-              onChange={(e) => trocarCategoria(e.target.value)}
-              className="input"
-            >
-              <option value="">Sem categoria</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.icon} {c.name}
-                </option>
-              ))}
-            </select>
-            <input
-              type="date"
-              required
-              value={form.date}
-              onChange={(e) => setForm({ ...form, date: e.target.value })}
-              className="input"
-            />
-            <input
-              required
-              placeholder="Descrição"
-              value={form.description}
-              onChange={(e) => setForm({ ...form, description: e.target.value })}
-              className="input sm:col-span-2"
-            />
-            <input
-              required
-              inputMode="decimal"
-              placeholder={
-                editingId || parcelas <= 1
-                  ? "Valor (negativo = gasto)"
-                  : form.installmentMode === "split"
-                  ? "Valor total da compra"
-                  : "Valor de cada parcela"
-              }
-              value={form.amount}
-              onChange={(e) => setForm({ ...form, amount: e.target.value })}
-              className="input"
-            />
-            {!editingId && (
-              <label className="flex items-center gap-2 text-sm text-ink/75">
-                <span className="whitespace-nowrap">Parcelas</span>
-                <input
-                  type="number"
-                  min="1"
-                  max="360"
-                  value={form.installments}
-                  onChange={(e) => setForm({ ...form, installments: e.target.value })}
-                  className="input"
+              <button type="button" onClick={limparFiltros} className="link-honey text-sm">
+                Limpar filtros
+              </button>
+            </div>
+          )}
+
+          <div className={`${filtrosAbertos ? "block" : "hidden"} border-t border-pine/8 px-4 py-4 lg:block`}>
+            {erroFiltros && (
+              <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-clay/25 bg-clay/8 px-3 py-2 text-sm text-clay">
+                <span>⚠ {erroFiltros}</span>
+                <button type="button" onClick={load} className="font-semibold underline underline-offset-2">
+                  Tentar de novo
+                </button>
+              </div>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+              <label className="text-sm">
+                <span className={rotuloFiltro}>Conta ou cartão</span>
+                <select
+                  value={filtros.accountId}
+                  onChange={(e) => setFiltros({ ...filtros, accountId: e.target.value })}
+                  className={campoFiltro}
+                >
+                  <option value="">Todas</option>
+                  <OpcoesContasAgrupadas contas={accounts} />
+                </select>
+              </label>
+              <label className="text-sm">
+                <span className={rotuloFiltro}>Categoria</span>
+                <select
+                  value={filtros.categoryId}
+                  onChange={(e) => setFiltros({ ...filtros, categoryId: e.target.value })}
+                  className={campoFiltro}
+                >
+                  <option value="">Todas</option>
+                  {catsDespesa.length > 0 && (
+                    <optgroup label="Despesas">
+                      {catsDespesa.map((c) => (
+                        <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {catsReceita.length > 0 && (
+                    <optgroup label="Receitas">
+                      {catsReceita.map((c) => (
+                        <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </label>
+              <label className="text-sm">
+                <span className={rotuloFiltro}>Tipo</span>
+                <select
+                  value={filtros.tipo}
+                  onChange={(e) =>
+                    setFiltros({ ...filtros, tipo: e.target.value as TipoFiltroExtrato | "" })
+                  }
+                  className={campoFiltro}
+                >
+                  <option value="">Todos</option>
+                  {(Object.keys(ROTULO_TIPO) as TipoFiltroExtrato[]).map((tipo) => (
+                    <option key={tipo} value={tipo}>{ROTULO_TIPO[tipo]}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-sm">
+                <span className={rotuloFiltro}>Pago ou pendente</span>
+                <select
+                  value={filtros.status}
+                  onChange={(e) =>
+                    setFiltros({ ...filtros, status: e.target.value as StatusFiltroExtrato | "" })
+                  }
+                  className={campoFiltro}
+                >
+                  <option value="">Todos</option>
+                  <option value="pago">Pago</option>
+                  <option value="pendente">Pendente</option>
+                </select>
+              </label>
+              <label className="text-sm">
+                <span className={rotuloFiltro}>Valor de</span>
+                <CampoMoeda
+                  valor={valorTexto.min}
+                  aoMudar={(v) => setValorTexto((atual) => ({ ...atual, min: v }))}
+                  className={campoFiltro}
+                  aria-label="Valor mínimo"
                 />
               </label>
-            )}
-            {!editingId && parcelas > 1 && (
-              <fieldset className="sm:col-span-3">
-                <legend className="mb-1 text-sm text-ink/75">Como ler o valor</legend>
-                <div className="flex flex-wrap gap-4 text-sm text-ink/75">
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="radio"
-                      name="installmentMode"
-                      value="fixed"
-                      checked={form.installmentMode === "fixed"}
-                      onChange={() => { setToqueiNoModo(true); setForm({ ...form, installmentMode: "fixed" }); }}
-                    />
-                    Parcela fixa / empréstimo (valor × {parcelas})
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="radio"
-                      name="installmentMode"
-                      value="split"
-                      checked={form.installmentMode === "split"}
-                      onChange={() => { setToqueiNoModo(true); setForm({ ...form, installmentMode: "split" }); }}
-                    />
-                    Compra em {parcelas}x (dividir o total)
-                  </label>
-                </div>
-              </fieldset>
-            )}
-            {previa && (
-              <div className="rounded-xl border border-pine/15 bg-pine/[0.03] px-4 py-3 text-sm sm:col-span-3">
-                <p className="text-ink">
-                  <strong>
-                    {previa.parcelas} parcelas de{" "}
-                    <Money valor={previa.primeiraCents / 100} fluxo="neutro" semCor />
-                  </strong>
-                  {previa.ultimaDiferente && (
-                    <>
-                      {" "}(a última de{" "}
-                      <Money valor={previa.ultimaCents / 100} fluxo="neutro" semCor />)
-                    </>
-                  )}
-                  {" — total "}
-                  <strong>
-                    <Money valor={previa.totalCents / 100} fluxo="neutro" semCor />
-                  </strong>
-                  {" — termina em "}
-                  <strong>{rotuloMesCurto(previa.ultimoMes)}</strong>
+              <label className="text-sm">
+                <span className={rotuloFiltro}>Valor até</span>
+                <CampoMoeda
+                  valor={valorTexto.max}
+                  aoMudar={(v) => setValorTexto((atual) => ({ ...atual, max: v }))}
+                  className={campoFiltro}
+                  aria-label="Valor máximo"
+                />
+              </label>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs leading-relaxed text-sage">
+                <p>
+                  <strong className="text-ink">Como os filtros funcionam:</strong> todos valem
+                  juntos (E) e recortam a lista e a exportação nos modos Geral, Conta e Cartão.
+                  Busca acha por descrição/categoria, sem acento. Conta ou cartão limita a uma
+                  origem. Tipo separa despesa, receita, transferência e estorno. Valor de/até é
+                  faixa pelo valor absoluto, sem sinal.
                 </p>
-                <p className="mt-1 text-xs text-sage">
-                  {form.installmentMode === "fixed"
-                    ? "O valor digitado é o de CADA parcela."
-                    : "O valor digitado é o TOTAL, dividido nas parcelas."}
+                <p className="mt-1">
+                  Pago ou pendente: pendente é o que ainda não moveu dinheiro (boleto a pagar,
+                  receita a receber). Compra no cartão já está na fatura — pendente é a fatura,
+                  em A pagar. <strong className="text-ink">Nenhum filtro corta a Fatura completa.</strong>
                 </p>
-                {previaFaturas && (
-                  <p className="mt-1 text-xs text-sage">
-                    No cartão: a 1ª parcela cai na fatura de{" "}
-                    <strong>{rotuloMesCurto(previaFaturas.mesPrimeiraFatura)}</strong> (vence{" "}
-                    {formatDateBR(previaFaturas.vencimentoPrimeira)}) e a última na de{" "}
-                    <strong>
-                      {rotuloMesCurto(previaFaturas.mesesFaturas[previaFaturas.mesesFaturas.length - 1])}
-                    </strong>.
-                  </p>
+              </div>
+              {filtrosAtivos > 0 && (
+                <button type="button" onClick={limparFiltros} className="btn-ghost shrink-0 text-sm">
+                  Limpar filtros
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+
+        {/* Exportar claro: 4 modos, cada um explicado, com previa de
+            contagem/total antes de gerar. Fatura completa ignora
+            periodo e filtros - todos os itens, total oficial. */}
+        <section id="exportar-extrato" className="card scroll-mt-24 px-4 py-4" aria-label="Exportar extrato">
+          <h2 className="font-serif text-xl text-ink">Exportar extrato</h2>
+          <p className="mt-1 text-sm text-sage">
+            Escolha o que vai no arquivo. A prévia abaixo mostra quantos itens e qual total
+            saem, antes de gerar.
+          </p>
+
+          {contaFiltrada?.type === "CARTAO" && modoExportar !== "fatura" && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-honey/40 bg-honey/10 px-3 py-2 text-sm text-ink">
+              <span>
+                Você filtrou o cartão <strong>{contaFiltrada.name}</strong>. Exportando pelo
+                período, compras de outros meses ficam fora. Para o PDF da fatura inteira:
+              </span>
+              <button
+                type="button"
+                className="btn-primary shrink-0"
+                onClick={() => {
+                  setCartaoExportarId(contaFiltrada.id);
+                  setModoExportar("fatura");
+                }}
+              >
+                Fatura completa
+              </button>
+            </div>
+          )}
+
+          <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4" role="radiogroup" aria-label="Modo de exportação">
+            {(
+              [
+                ["geral", "Geral do período", "Tudo o que aparece na lista: todas as contas e cartões no período escolhido, com os filtros da tela."],
+                ["fatura", "Fatura completa", "Um cartão, um mês de fatura: TODOS os itens e o total oficial. Período e filtros não cortam nada."],
+                ["conta", "Conta", "Só uma conta (corrente, carteira ou cofrinho) no período escolhido, com os filtros da tela."],
+                ["cartao", "Cartão no período", "Compras de um cartão pela data da compra no período. Não é a fatura — para a fatura, use o modo ao lado."],
+              ] as const
+            ).map(([modo, titulo, ajuda]) => (
+              <button
+                key={modo}
+                type="button"
+                role="radio"
+                aria-checked={modoExportar === modo}
+                onClick={() => setModoExportar(modo)}
+                className={`rounded-xl border px-3 py-3 text-left transition-colors ${
+                  modoExportar === modo
+                    ? "border-pine bg-pine/[0.06] ring-1 ring-pine"
+                    : "border-pine/15 hover:bg-pine/[0.03]"
+                }`}
+              >
+                <span className="block font-medium text-ink">
+                  {modoExportar === modo ? "● " : "○ "}{titulo}
+                </span>
+                <span className="mt-1 block text-xs leading-relaxed text-sage">{ajuda}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {modoExportar === "conta" && (
+              <label className="text-sm">
+                <span className={rotuloFiltro}>Conta</span>
+                <select value={contaExportarId} onChange={(e) => setContaExportarId(e.target.value)} className={campoFiltro}>
+                  <option value="">Escolha a conta…</option>
+                  {accounts.filter((a) => a.type !== "CARTAO").map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {(modoExportar === "cartao" || modoExportar === "fatura") && (
+              <label className="text-sm">
+                <span className={rotuloFiltro}>Cartão</span>
+                <select value={cartaoExportarId} onChange={(e) => setCartaoExportarId(e.target.value)} className={campoFiltro}>
+                  <option value="">Escolha o cartão…</option>
+                  {accounts.filter((a) => a.type === "CARTAO").map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {modoExportar === "fatura" && (
+              <label className="text-sm">
+                <span className={rotuloFiltro}>Mês da fatura (vencimento)</span>
+                <select value={mesFaturaExportar} onChange={(e) => setMesFaturaExportar(e.target.value)} className={campoFiltro}>
+                  {Array.from({ length: 19 }, (_, i) => addMonthKey(mesDeHojeSP(), i - 12)).map((m) => (
+                    <option key={m} value={m}>{tituloDoMes(m)}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {modoExportar !== "fatura" && (
+              <p className="self-end text-xs leading-relaxed text-sage">
+                Período: <strong className="text-ink">{verTudo ? "histórico todo" : tituloDoMes(mes)}</strong>
+                {filtrosAtivos > 0 ? ` · ${filtrosAtivos} filtro(s) da tela valendo` : " · sem filtros"}.
+                Troque o mês nas setas acima.
+              </p>
+            )}
+          </div>
+
+          <div className="mt-3 rounded-xl bg-pine/[0.04] px-3 py-3 text-sm" aria-live="polite">
+            {!exportarPronto ? (
+              <span className="text-sage">Escolha {modoExportar === "conta" ? "a conta" : "o cartão"} para ver a prévia.</span>
+            ) : previaCarregando ? (
+              <span className="text-sage">Calculando a prévia…</span>
+            ) : previaErro ? (
+              <span className="text-clay">
+                ⚠ {previaErro}
+                {modoExportar === "fatura" ? " Confira o cartão e o mês da fatura (vencimento)." : ""}
+              </span>
+            ) : previaExportar ? (
+              <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+                <span className="font-medium text-ink">
+                  Prévia: {previaExportar.totais.quantidade} item(ns) · {previaExportar.escopoRotulo}
+                  {modoExportar !== "fatura" ? ` · ${previaExportar.periodoRotulo}` : ""}
+                </span>
+                {previaExportar.fatura ? (
+                  <>
+                    <span className="text-sage">
+                      Total da fatura{" "}
+                      <strong className="text-clay"><Money valor={previaExportar.fatura.total} fluxo="neutro" semCor /></strong>
+                    </span>
+                    <span className="text-sage">
+                      Falta pagar{" "}
+                      <strong className="text-ink"><Money valor={previaExportar.fatura.restante} fluxo="neutro" semCor /></strong>
+                    </span>
+                    <span className="text-xs text-sage">Todos os itens, sem corte de período ou filtro.</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-sage">
+                      Entrou <strong className="text-pine-600"><Money valor={previaExportar.totais.receitas} fluxo="neutro" semCor /></strong>
+                    </span>
+                    <span className="text-sage">
+                      Saiu <strong className="text-clay"><Money valor={previaExportar.totais.gastosLiquidos} fluxo="neutro" semCor /></strong>
+                    </span>
+                    <span className="text-sage">
+                      Resultado <strong className="text-ink"><Money valor={previaExportar.totais.saldoPeriodo} fluxo="auto" /></strong>
+                    </span>
+                  </>
                 )}
               </div>
+            ) : (
+              <span className="text-sage">Prévia indisponível.</span>
             )}
-            {!previa && faturaDoForm && (
-              <div className="rounded-xl border border-pine/15 bg-pine/[0.03] px-4 py-3 text-sm sm:col-span-3">
-                <p className="text-ink">
-                  Esta compra cai na fatura de{" "}
-                  <strong>{rotuloMesCurto(faturaDoForm.mesFatura)}</strong>, que vence em{" "}
-                  {formatDateBR(faturaDoForm.vencimento)}.
-                </p>
-              </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-2">
+            {previaExportar && !previaCarregando && !previaErro ? (
+              <>
+                <BotaoPreviaPdf href={`/api/extrato/exportar?formato=pdf&${qsExportar}`} titulo={modoExportar === "fatura" ? "Fatura completa WeFinance" : "Extrato WeFinance"} className="btn-primary">
+                  Gerar PDF
+                </BotaoPreviaPdf>
+                <a href={`/api/extrato/exportar?formato=csv&${qsExportar}`} className="btn-ghost">Baixar CSV</a>
+                <BotaoPreviaPdf href={`/api/extrato/exportar?formato=pdf&${qsExportar}`} titulo="Extrato WeFinance" className="btn-ghost">
+                  Imprimir
+                </BotaoPreviaPdf>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn-primary opacity-60"
+                onClick={() =>
+                  avisarSemAcao(
+                    previaErro
+                      ? `Ainda não dá para gerar: ${previaErro}`
+                      : "Espere a prévia terminar de calcular para gerar o arquivo certo."
+                  )
+                }
+              >
+                Gerar PDF
+              </button>
             )}
-            {!editingId && (
-              <div className="sm:col-span-3">
-                <DivisaoForm
-                  totalCents={totalDivisaoCents}
-                  parcelasCents={parcelasCents}
-                  ativo={dividir}
-                  setAtivo={setDividir}
-                  participantes={participantes}
-                  setParticipantes={setParticipantes}
-                />
-              </div>
+          </div>
+        </section>
+
+        {/* Total do recorte inteiro (não só da página), conferindo com a
+            lista filtrada. Enquanto recarrega ou se falhou, nenhum zero
+            enganoso: some o total e fica o estado de verdade. */}
+        {!carregando && !erroLista && resumo && (
+          <section className="card px-4 py-3 text-sm" aria-label="Total do recorte">
+            <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+              <span className="font-medium text-ink">
+                {filtrosAtivos > 0 ? "Total do recorte" : "Total do período"}:{" "}
+                {resumo.quantidade} lançamento(s)
+              </span>
+              <span className="text-sage">
+                Entrou{" "}
+                <strong className="text-pine-600">
+                  <Money valor={resumo.entrouCents / 100} fluxo="neutro" semCor />
+                </strong>
+              </span>
+              <span className="text-sage">
+                Saiu{" "}
+                <strong className="text-clay">
+                  <Money valor={resumo.saiuCents / 100} fluxo="neutro" semCor />
+                </strong>
+              </span>
+              <span className="text-sage">
+                Resultado{" "}
+                <strong className="text-ink">
+                  <Money valor={resumo.resultadoCents / 100} fluxo="auto" />
+                </strong>
+              </span>
+              {resumo.somaCents !== resumo.resultadoCents && (
+                <span className="text-sage">
+                  Soma das linhas{" "}
+                  <strong className="text-ink">
+                    <Money valor={resumo.somaCents / 100} fluxo="auto" />
+                  </strong>
+                </span>
+              )}
+            </div>
+            {filtrosAtivos > 0 && recorteTemCartao && (
+              <p className="mt-1.5 text-xs text-sage">
+                Isto é um recorte do extrato: os itens de cartão acima são só os que casam com
+                o filtro. A fatura completa, com todos os itens, fica em Contas e cartões.
+              </p>
             )}
-            <button type="submit" disabled={enviando} className="btn-primary sm:col-span-3 disabled:opacity-60">
-              {enviando
-                ? "Salvando..."
-                : editingId
-                ? "Salvar alteração"
-                : parcelas > 1
-                ? `Salvar em ${parcelas}x`
-                : "Salvar transação"}
-            </button>
-          </form>
+          </section>
+        )}
+        {carregando && jaCarregou && (
+          <p className="text-sm text-sage" aria-live="polite">Atualizando a lista…</p>
         )}
 
-        <div className="card overflow-x-auto">
-          <table className="w-full min-w-[760px] text-sm">
-            <thead className="bg-pine/[0.04] text-left text-sage">
-              <tr>
-                <th className="px-4 py-2">Data</th>
-                <th className="px-4 py-2">Descrição</th>
-                <th className="px-4 py-2">Conta</th>
-                <th className="px-4 py-2">Entidade</th>
-                <th className="px-4 py-2">Categoria</th>
-                <th className="px-4 py-2 text-right">Valor</th>
-                <th className="px-4 py-2 text-right">Ações</th>
-              </tr>
-            </thead>
-            <tbody>
-              {transactions.map((t) => (
-                <tr key={t.id} className={`border-t border-pine/8 ${t.pendente ? "opacity-60" : ""}`}>
-                  <td className="px-4 py-2 text-sage">{formatDateBR(t.date)}</td>
-                  <td className="px-4 py-2">
-                    {t.description}
-                    {t.pendente && (
-                      <span className="ml-2 chip bg-honey/15 text-honey-deep">salvando…</span>
-                    )}
-                    {t.installmentTotal && t.installmentTotal > 1 && (
-                      <span className="ml-2 chip bg-pine/8 text-pine/70">
-                        {t.installmentNumber}/{t.installmentTotal}
-                      </span>
-                    )}
-                    {t.type === "transfer" && (
-                      <span className="ml-2 chip bg-honey/15 text-honey-deep">
-                        Transferência {t.transferDirection === "saida" ? "↑ saiu" : "↓ entrou"}
-                      </span>
-                    )}
-                    {t.type === "estorno" && (
-                      <span className="ml-2 chip bg-pine/8 text-pine/80">
-                        Estorno — dinheiro de volta no cartão
-                      </span>
-                    )}
-                    {t.divisoes && t.divisoes.length > 0 && (
-                      <Link href="/dividir" className="ml-2 chip bg-pine/8 text-pine/70">
-                        Dividido com {t.divisoes.map((d) => d.pessoa).join(", ")}
-                      </Link>
-                    )}
-                  </td>
-                  <td className="px-4 py-2 text-sage">{t.account?.name}</td>
-                  <td className="px-4 py-2 text-sage">{t.account?.entity?.name || "-"}</td>
-                  <td className="px-4 py-2 text-sage">
-                    {t.type === "transfer"
-                      ? "Transferência"
-                      : t.category
-                      ? `${t.category.icon} ${t.category.name}`
-                      : "-"}
-                  </td>
-                  <td
-                    className={`px-4 py-2 text-right font-medium ${
-                      t.type === "transfer"
-                        ? "text-honey-deep"
-                        : t.amount < 0
-                        ? "text-clay"
-                        : "text-pine-600"
-                    }`}
-                  >
-                    <Money valor={t.amount} fluxo="auto" />
-                  </td>
-                  <td className="px-4 py-2 text-right">
-                    <div className="flex items-center justify-end gap-2">
-                      {t.type === "expense" && t.account?.type === "CARTAO" && (
-                        <button
-                          onClick={() => {
-                            setEstornando(t);
-                            setEstornoForm({ valor: String(Math.abs(t.amount)), data: dataDeHojeSP() });
-                            setErro("");
-                          }}
-                          className="btn-ghost text-xs"
+        {/* Grade fixa espelho Meu Controle: descrição/meta no centro,
+            valor e ações sempre à direita, segregado por dia. */}
+        <div
+          className={`card overflow-hidden text-sm ${carregando && jaCarregou ? "pointer-events-none opacity-60" : ""}`}
+          aria-busy={carregando}
+        >
+          {carregando && !jaCarregou && <EstadoCarregando rotulo="Carregando lançamentos…" />}
+          {!carregando && erroLista && transactions.length === 0 && (
+            <EstadoErro
+              titulo="Não consegui carregar os lançamentos."
+              mensagem={erroLista}
+              aoTentarDeNovo={load}
+            />
+          )}
+          {erroLista && transactions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-clay/20 bg-clay/8 px-4 py-2.5 text-sm text-clay">
+              <span>⚠ Não consegui atualizar a lista ({erroLista}). Mostrando o que já estava aqui.</span>
+              <button type="button" onClick={load} className="font-semibold underline underline-offset-2">
+                Tentar de novo
+              </button>
+            </div>
+          )}
+          {transacoesPorDia.map((grupo) => (
+            <section key={grupo.chave}>
+              <h2 className="border-t border-pine/8 bg-pine/[0.03] px-4 pb-1 pt-3">
+                <span className="eyebrow">{grupo.rotulo}</span>
+              </h2>
+              <div className="divide-y divide-pine/8">
+                {grupo.itens.map((t) => {
+                  const pendente = lancamentoPendente({
+                    type: t.type,
+                    paidAt: t.paidAt,
+                    accountType: t.account?.type,
+                  });
+                  return (
+                    <article
+                      key={t.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Ver detalhe de ${t.description}`}
+                      onClick={() => setDetalhe(t)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setDetalhe(t);
+                        }
+                      }}
+                      className="grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 px-4 py-3 transition-colors hover:bg-pine/[0.03] active:bg-pine/[0.05]"
+                    >
+                      <div className="min-w-0">
+                        <p className="break-normal font-medium leading-snug text-ink [hyphens:none]">
+                          {t.description}
+                          {t.installmentTotal && t.installmentTotal > 1 && (
+                            <span className="ml-2 chip bg-pine/8 text-pine/70">
+                              {t.installmentNumber}/{t.installmentTotal}
+                            </span>
+                          )}
+                        </p>
+                        <p className="mt-0.5 break-normal text-xs leading-relaxed text-sage [hyphens:none]">
+                          {formatDateBR(t.date)}
+                          {t.account?.name ? ` · ${t.account.name}` : ""}
+                          {t.account?.entity?.name ? ` · ${t.account.entity.name}` : ""}
+                          {" · "}
+                          {t.type === "transfer"
+                            ? tr("lancar.transferencia")
+                            : t.category
+                            ? `${t.category.icon} ${t.category.name}`
+                            : "-"}
+                        </p>
+                        {(pendente ||
+                          t.type === "transfer" ||
+                          t.type === "estorno" ||
+                          (t.divisoes && t.divisoes.length > 0)) && (
+                          <p className="mt-1.5 flex flex-wrap gap-1.5">
+                            {pendente && (
+                              <span className="chip bg-honey/15 text-honey-deep">Pendente</span>
+                            )}
+                            {t.type === "transfer" && (
+                              <span className="chip bg-honey/15 text-honey-deep">
+                                {t.transferDirection === "saida"
+                                  ? tr("extrato.transferenciaSaiu")
+                                  : tr("extrato.transferenciaEntrou")}
+                              </span>
+                            )}
+                            {t.type === "estorno" && (
+                              <span className="chip bg-pine/8 text-pine/80">{tr("extrato.estornoChip")}</span>
+                            )}
+                            {t.divisoes && t.divisoes.length > 0 && (
+                              <Link href="/dividir" onClick={(e) => e.stopPropagation()} className="chip bg-pine/8 text-pine/70">
+                                {tr("extrato.divididoCom", { pessoas: t.divisoes.map((d) => d.pessoa).join(", ") })}
+                              </Link>
+                            )}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-0.5">
+                        <span
+                          className={`whitespace-nowrap text-right font-semibold tabular-nums ${
+                            t.type === "transfer"
+                              ? "text-honey-deep"
+                              : t.amount < 0
+                              ? "text-clay"
+                              : "text-pine-600"
+                          }`}
                         >
-                          Estornar
-                        </button>
-                      )}
-                      <AcoesDaLinha
-                      tipo={t.type === "transfer" ? "a transferência" : t.type === "estorno" ? "o estorno" : "o lançamento"}
-                      nome={t.description}
-                      consequencia={
-                        t.type === "transfer"
-                          ? "Os dois lados da transferência serão apagados e os saldos voltam."
-                          : t.type === "estorno"
-                          ? "A fatura volta a cobrar este valor e o acerto volta ao combinado original."
-                          : t.installmentTotal && t.installmentTotal > 1
-                          ? `É a parcela ${t.installmentNumber}/${t.installmentTotal}. Só ela será apagada — para apagar as futuras, use A pagar.`
-                          : "O saldo da conta volta ao que era antes."
-                      }
-                      ocupado={apagandoId === t.id || Boolean(t.pendente)}
-                      aoEditar={() =>
-                        t.type === "transfer"
-                          ? window.location.assign("/contas#transferencias")
-                          : t.type === "estorno"
-                          ? setErro("Estorno não se edita: apague e registre de novo se o valor estiver errado.")
-                          : startEdit(t)
-                      }
-                      aoApagar={() => apagar(t)}
-                      />
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {carregando &&
-                Array.from({ length: 6 }, (_, i) => (
-                  <tr key={i} className="border-t border-pine/8">
-                    <td colSpan={7} className="px-4 py-2">
-                      <SkeletonLinha className="h-6 w-full" />
-                    </td>
-                  </tr>
-                ))}
-              {!carregando && transactions.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="px-4 py-6 text-center text-sage">
-                    Nenhuma transação ainda.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                          <Money valor={t.amount} fluxo="auto" />
+                        </span>
+                        <div
+                          className="flex items-center justify-end"
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          {t.type === "estorno" && (
+                            <button
+                              onClick={() =>
+                                avisarSemAcao(
+                                  "Isso já é o estorno — o dinheiro já voltou para a fatura. Para desfazer, apague esta linha."
+                                )
+                              }
+                              aria-label={`Estornar ${t.description}`}
+                              title={tr("extrato.estornar")}
+                              className="flex h-9 w-9 items-center justify-center rounded-full text-sage transition-colors hover:bg-pine/6 hover:text-pine"
+                            >
+                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5A5.5 5.5 0 0 1 20 14.5 5.5 5.5 0 0 1 14.5 20H11" /></svg>
+                            </button>
+                          )}
+                          {t.type === "expense" && t.account?.type === "CARTAO" && (
+                            <button
+                              onClick={() => {
+                                setErroEstorno("");
+                                setEstornando(t);
+                                setEstornoForm({ valor: String(Math.abs(t.amount)), data: dataDeHojeSP() });
+                                setErro("");
+                              }}
+                              aria-label={`${tr("extrato.estornar")} ${t.description}`}
+                              title={tr("extrato.estornar")}
+                              className="flex h-9 w-9 items-center justify-center rounded-full text-sage transition-colors hover:bg-pine/6 hover:text-pine"
+                            >
+                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5A5.5 5.5 0 0 1 20 14.5 5.5 5.5 0 0 1 14.5 20H11" /></svg>
+                            </button>
+                          )}
+                          <AcoesDaLinha
+                            icones
+                            tipo={t.type === "transfer" ? "a transferência" : t.type === "estorno" ? "o estorno" : "o lançamento"}
+                            nome={t.description}
+                            consequencia={
+                              t.type === "transfer"
+                                ? "Os dois lados da transferência serão apagados e os saldos voltam."
+                                : t.type === "estorno"
+                                ? "A fatura volta a cobrar este valor e o acerto volta ao combinado original."
+                                : t.installmentTotal && t.installmentTotal > 1
+                                ? `É a parcela ${t.installmentNumber}/${t.installmentTotal}. Só ela será apagada — para apagar as futuras, use A pagar.`
+                                : "O saldo da conta volta ao que era antes."
+                            }
+                            ocupado={apagandoId === t.id}
+                            aoEditar={() => abrirEdicao(t)}
+                            aoApagar={() => apagar(t)}
+                          />
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+          {!carregando && !erroLista && transactions.length === 0 && (
+            filtrosAtivos > 0 ? (
+              <EstadoVazio
+                titulo="Nenhum lançamento com esses filtros."
+                ajuda="Não é erro: a busca voltou sem nada neste período. Ajuste ou limpe os filtros para ver o resto."
+                acao={
+                  <button type="button" onClick={limparFiltros} className="btn-primary">
+                    Limpar filtros
+                  </button>
+                }
+              />
+            ) : (
+              <EstadoVazio
+                titulo={tr("extrato.nenhumaTransacao")}
+                ajuda={
+                  verTudo
+                    ? "Quando você lançar algo, ele aparece aqui."
+                    : "Nada neste mês ainda. Lance o primeiro ou veja o histórico todo."
+                }
+                acao={
+                  <button type="button" onClick={() => setLancando(true)} className="btn-primary">
+                    {tr("extrato.novoLancamento")}
+                  </button>
+                }
+              />
+            )
+          )}
         </div>
 
-        {!carregando && transactions.length > 0 && (
-          <div className="flex items-center justify-center gap-3 text-sm text-sage">
-            <span>{transactions.length} lancamento(s) carregado(s)</span>
+        {!carregando && !erroLista && resumo && resumo.quantidade > 0 && (
+          <div className="flex flex-wrap items-center justify-center gap-3 text-sm text-sage">
+            <span>
+              Mostrando {transactions.length} de {resumo.quantidade} lançamento(s)
+              {filtrosAtivos > 0 ? " do recorte" : ""}
+            </span>
             {!fim && (
               <button onClick={carregarMais} disabled={carregandoMais} className="btn-ghost">
-                {carregandoMais ? "Carregando..." : "Carregar mais"}
+                {carregandoMais ? tr("comum.carregando") : tr("extrato.carregarMais")}
               </button>
             )}
           </div>
         )}
       </main>
+
+      {/* Novo lançamento: o mesmo formulário do Lançar, em folha
+          sobreposta no local — tipo define o sinal, categorias
+          segregadas, dividir abaixo de à vista/parcelado. */}
+      {lancando && (
+        <FolhaDetalhe eyebrow="Lançamento" titulo={tr("extrato.novoLancamento")} aoFechar={() => setLancando(false)}>
+          <LancamentoForm
+            duasColunas
+            aoSalvar={async (m) => {
+              setLancando(false);
+              setAviso(m);
+              setTimeout(() => setAviso(""), 3000);
+              await load();
+            }}
+          />
+        </FolhaDetalhe>
+      )}
+      {detalhe && (
+        <FolhaLancamento
+          lancamento={paraDetalhe(detalhe)}
+          aoFechar={() => setDetalhe(null)}
+          ocupado={apagandoId === detalhe.id}
+          aoEditar={() => abrirEdicao(detalhe)}
+          aoEstornar={
+            detalhe.type === "expense" && detalhe.account?.type === "CARTAO"
+              ? () => {
+                  setErroEstorno(""); setEstornando(detalhe);
+                  setEstornoForm({ valor: String(Math.abs(detalhe.amount)), data: dataDeHojeSP() });
+                  setErro("");
+                }
+              : undefined
+          }
+          motivoEstornar={
+            detalhe.type === "estorno"
+              ? "Isso já é o estorno — o dinheiro já voltou para a fatura. Para desfazer, apague esta linha."
+              : undefined
+          }
+          aoApagar={() => apagar(detalhe)}
+        />
+      )}
+      {editando && (
+        <EditarLancamentoFolha
+          lancamento={paraDetalhe(editando)}
+          aoFechar={() => setEditando(null)}
+          aoSalvar={load}
+        />
+      )}
     </div>
   );
 }
