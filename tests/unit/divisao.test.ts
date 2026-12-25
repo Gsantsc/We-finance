@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  acertoDoDashboard,
   dividirValorCents,
   partesPorParcela,
   resumirAcerto,
+  resumoAcertoDoMes,
   mensagemAcertoMes,
   mensagemAcertoItem,
   linkWhatsApp,
@@ -197,5 +199,67 @@ describe("@smoke schemas da 1.1.0", () => {
     expect(
       acertoMarcarSchema.safeParse({ pessoa: "Ana", month: "2026-12", acertado: true }).success
     ).toBe(true);
+  });
+});
+
+// F5b (Inicio em uma resposta): o acerto viaja no payload do dashboard,
+// somado no servidor com a mesma conta que o navegador fazia sobre
+// /api/dividir. Sonda 37: identico ao centavo; falha isolada vira
+// acertoErro sem derrubar os numeros do mes.
+describe("@critical resumoAcertoDoMes (F5b)", () => {
+  it("ninguem no rateio: null (card nao aparece)", () => {
+    expect(resumoAcertoDoMes([])).toBeNull();
+  });
+
+  it("tudo ja acertado: null, como o card de antes", () => {
+    expect(resumoAcertoDoMes([{ aReceber: 0, aPagar: 0 }])).toBeNull();
+  });
+
+  it("uma pessoa so: receber, pagar e contagem", () => {
+    expect(resumoAcertoDoMes([{ aReceber: 120, aPagar: 0 }])).toEqual({
+      receber: 120,
+      pagar: 0,
+      pessoas: 1,
+    });
+  });
+
+  it("varias pessoas: soma ao centavo dos dois lados", () => {
+    const r = resumoAcertoDoMes([
+      { aReceber: 33.33, aPagar: 10.1 },
+      { aReceber: 66.67, aPagar: 0 },
+      { aReceber: 0, aPagar: 25.25 },
+    ])!;
+    expect(Math.round(r.receber * 100)).toBe(10000);
+    expect(Math.round(r.pagar * 100)).toBe(3535);
+    expect(r.pessoas).toBe(3);
+  });
+
+  it("so a pagar tambem mostra o card", () => {
+    expect(resumoAcertoDoMes([{ aReceber: 0, aPagar: 45.5 }])).toEqual({
+      receber: 0,
+      pagar: 45.5,
+      pessoas: 1,
+    });
+  });
+});
+
+describe("@critical acertoDoDashboard (F5b)", () => {
+  it("sucesso: acerto no payload, sem erro", async () => {
+    const r = await acertoDoDashboard(async () => ({
+      pessoas: [{ aReceber: 120, aPagar: 30 }],
+    }));
+    expect(r).toEqual({ acerto: { receber: 120, pagar: 30, pessoas: 1 }, acertoErro: false });
+  });
+
+  it("sem pendencia: acerto null e nenhum erro", async () => {
+    const r = await acertoDoDashboard(async () => ({ pessoas: [] }));
+    expect(r).toEqual({ acerto: null, acertoErro: false });
+  });
+
+  it("falha do acerto no servidor: acertoErro, sem lancar (numeros carregam)", async () => {
+    const r = await acertoDoDashboard(async () => {
+      throw new Error("banco fora do ar");
+    });
+    expect(r).toEqual({ acerto: null, acertoErro: true });
   });
 });

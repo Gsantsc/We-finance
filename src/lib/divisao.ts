@@ -133,6 +133,44 @@ export function resumirAcerto(itens: ItemAcerto[]): ResumoPessoa[] {
   return [...porPessoa.values()].sort((a, b) => a.pessoa.localeCompare(b.pessoa, "pt-BR"));
 }
 
+// ---------- Acerto no payload do Inicio (F5b) ----------
+
+// Resumo do acerto que o card do Inicio mostra: quanto falta receber,
+// quanto falta pagar e quantas pessoas estao no rateio. E' a MESMA soma
+// que o navegador fazia sobre a resposta de /api/dividir (reduce na
+// mesma ordem), agora calculada no servidor - nenhum numero muda de
+// fonte nem de valor. Sem pendencia (ninguem no rateio ou tudo ja
+// acertado) devolve null: o card nao aparece, como antes.
+export type ResumoAcertoMes = {
+  receber: number;
+  pagar: number;
+  pessoas: number;
+};
+
+export function resumoAcertoDoMes(
+  pessoas: { aReceber: number; aPagar: number }[]
+): ResumoAcertoMes | null {
+  const receber = pessoas.reduce((s, p) => s + p.aReceber, 0);
+  const pagar = pessoas.reduce((s, p) => s + p.aPagar, 0);
+  return receber + pagar > 0 ? { receber, pagar, pessoas: pessoas.length } : null;
+}
+
+// O acerto entra no payload do dashboard com falha ISOLADA: se a busca
+// do acerto quebrar no servidor, os numeros do mes carregam do mesmo
+// jeito e o payload devolve acertoErro para a tela mostrar o banner
+// com "Tentar de novo" (F5a) - nunca a tela inteira cai, nunca o erro
+// some em silencio.
+export async function acertoDoDashboard(
+  buscar: () => Promise<{ pessoas: { aReceber: number; aPagar: number }[] }>
+): Promise<{ acerto: ResumoAcertoMes | null; acertoErro: boolean }> {
+  try {
+    const r = await buscar();
+    return { acerto: resumoAcertoDoMes(r.pessoas ?? []), acertoErro: false };
+  } catch {
+    return { acerto: null, acertoErro: true };
+  }
+}
+
 // ---------- Mensagem de WhatsApp ----------
 
 function brl(cents: number): string {

@@ -6,6 +6,8 @@
 // numeros ja vem agregados pelas views. O dashboard antigo puxava ate 2000
 // transacoes e recalculava tudo no cliente, o que ficava lento e podia divergir
 // da tela de lancamentos. Mes ja visitado fica em cache, entao voltar e' instantaneo.
+// F5b: o acerto do mes vem no mesmo payload (antes era uma segunda chamada a
+// /api/dividir) e entra no cache por mes junto com os numeros.
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -81,6 +83,10 @@ type Dados = {
   cartoes?: CartaoResumo[];
   saldo?: SaldoDados;
   setup?: SetupDados;
+  // Acerto do mes (F5b): null sem pendencia; acertoErro quando a busca
+  // do acerto falhou no servidor (numeros carregam + banner).
+  acerto?: { receber: number; pagar: number; pessoas: number } | null;
+  acertoErro?: boolean;
 };
 
 const mesAtual = mesDeHojeSP;
@@ -319,34 +325,16 @@ export default function DashboardPage() {
   const casal = dados?.colunas.find((c) => c.isTotal);
   const pessoas = dados?.colunas.filter((c) => !c.isTotal) ?? [];
 
-  // Acerto do mes (1.1.0): card so aparece quando ha divisao pendente -
-  // quem nao divide gasto nao precisa ver um card zerado todo dia.
-  const [acerto, setAcerto] = useState<{ receber: number; pagar: number; pessoas: number } | null>(null);
-  // F5a: erro do acerto vira banner visivel (nunca some em silencio).
-  const [erroAcerto, setErroAcerto] = useState("");
-  const [tentativaAcerto, setTentativaAcerto] = useState(0);
-  useEffect(() => {
-    let cancelado = false;
-    getJson<{ pessoas: { aReceber: number; aPagar: number }[] }>(`/api/dividir?mes=${mes}`)
-      .then((r) => {
-        if (cancelado) return;
-        const lista = r.pessoas ?? [];
-        const receber = lista.reduce((s, p) => s + p.aReceber, 0);
-        const pagar = lista.reduce((s, p) => s + p.aPagar, 0);
-        setAcerto(receber + pagar > 0 ? { receber, pagar, pessoas: lista.length } : null);
-        setErroAcerto("");
-      })
-      .catch(() => {
-        if (cancelado) return;
-        setAcerto(null);
-        setErroAcerto(
-          "Não deu para carregar o acerto do mês agora. Os números do mês estão certos; tente de novo para ver quem deve quem."
-        );
-      });
-    return () => {
-      cancelado = true;
-    };
-  }, [mes, tentativaAcerto]);
+  // Acerto do mes (1.1.0, F5b): vem no payload do dashboard - card so
+  // aparece quando ha divisao pendente, quem nao divide gasto nao
+  // precisa ver um card zerado todo dia. Como viaja junto dos numeros,
+  // ele tambem entra no cache por mes: trocar de mes nao refaz chamada.
+  const acerto = dados?.acerto ?? null;
+  // F5a/F5b: erro do acerto vira banner visivel (nunca some em silencio),
+  // com os numeros do mes carregados.
+  const erroAcerto = dados?.acertoErro
+    ? "Não deu para carregar o acerto do mês agora. Os números do mês estão certos; tente de novo para ver quem deve quem."
+    : "";
   // Primeira carga = esqueleto. Troca de mes = mantem o mes anterior esmaecido.
   const primeiraCarga = carregando && !dados;
   const meses = dados?.mesesDisponiveis?.length ? dados.mesesDisponiveis : [mes];
@@ -489,7 +477,12 @@ export default function DashboardPage() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setTentativaAcerto((n) => n + 1)}
+                    onClick={() => {
+                      // Ignora o cache do mes: o payload guardado e' o
+                      // que veio com acertoErro.
+                      cache.current.delete(mes);
+                      setRevalidacao((n) => n + 1);
+                    }}
                     className="btn-ghost shrink-0 text-sm"
                   >
                     Tentar de novo

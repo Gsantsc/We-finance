@@ -66,6 +66,7 @@ import {
   type LancamentoReparo,
 } from "./reparo";
 import {
+  acertoDoDashboard,
   dividirValorCents,
   partesPorParcela,
   reduzirSplitsPorEstorno,
@@ -3854,8 +3855,12 @@ export async function monthlyEvolution(householdId: string, month: string, meses
 }
 
 // Payload unico do dashboard de um mes. Uma chamada, tudo ja agregado no banco.
+// F5b: o acerto do mes viaja junto (14a consulta paralela, do mesmo
+// acertoDoMes que alimenta /api/dividir), com falha isolada - se ele
+// quebrar, devolve acertoErro e os numeros carregam com o banner da
+// F5a, em vez de a resposta inteira cair.
 export async function dashboardMonth(householdId: string, month: string, userId?: string): Promise<Row> {
-  const [overviewRows, categorias, metasRows, billRows, aporteRows, contas, evolucao, projecao, meses, ultimos, patrimonio, compromissos, fixasRows] =
+  const [overviewRows, categorias, metasRows, billRows, aporteRows, contas, evolucao, projecao, meses, ultimos, patrimonio, compromissos, fixasRows, acertoResultado] =
     await Promise.all([
       sql`
         SELECT o.*, u.name AS owner_name
@@ -3927,6 +3932,11 @@ export async function dashboardMonth(householdId: string, month: string, userId?
           AND t.bill_id IS NOT NULL AND substr(t.date, 1, 7) = ${month}
         GROUP BY e.owner_id
       `,
+      // Acerto do mes (F5b): mesma fonte de /api/dividir, falha isolada.
+      acertoDoDashboard(async () => {
+        const r = await acertoDoMes(householdId, month);
+        return { pessoas: r.pessoas ?? [] };
+      }),
     ]);
 
   const aportePorDono = new Map<string | null, number>(
@@ -4088,6 +4098,10 @@ export async function dashboardMonth(householdId: string, month: string, userId?
     },
     bills: mesPassado ? [] : bills.filter((b) => !b.pago),
     ultimosLancamentos: ultimos,
+    // Acerto do mes (F5b): null sem pendencia; acertoErro true quando a
+    // busca do acerto falhou no servidor (banner + Tentar de novo).
+    acerto: acertoResultado.acerto,
+    acertoErro: acertoResultado.acertoErro,
     // Cartoes visuais do Inicio (1.2.0): resumo de fatura por cartao.
     cartoes: await listCartoes(householdId),
     // Saldo comprometido e primeiros passos (1.4.0). O saldo e' uma
