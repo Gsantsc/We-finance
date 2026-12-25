@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import CampoMoeda from "@/components/CampoMoeda";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
-import { currency, nomesMeses } from "@/lib/formato";
+import { nomesMeses } from "@/lib/formato";
 import { budgetBarColor, lerValorBR } from "@/lib/rules";
 import Money from "@/components/Money";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
+import FolhaDetalhe from "@/components/FolhaDetalhe";
 import { formatarDinheiro } from "@/lib/dinheiro";
 import { SkeletonLimites } from "@/components/Skeleton";
 import { estadoLista } from "@/lib/carregamento";
@@ -75,7 +77,6 @@ export default function OrcamentosPage() {
       amount: String(b.amount),
     });
     setShowForm(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function cancelarEdicao() {
@@ -116,6 +117,57 @@ export default function OrcamentosPage() {
   const totalOrcado = budgets.reduce((s, b) => s + b.amount, 0);
   const totalGasto = budgets.reduce((s, b) => s + b.gasto, 0);
   const despesaCategorias = categories.filter((c) => !c.isIncome);
+
+  const formularioLimite = (
+    <form
+            onSubmit={handleCreate}
+            className={editandoId ? "grid gap-3 sm:grid-cols-2" : "grid gap-3 card p-5 sm:grid-cols-4"}
+          >
+            <select
+              required
+              value={form.entityId}
+              onChange={(e) => setForm({ ...form, entityId: e.target.value })}
+              className="input"
+            >
+              <option value="" disabled>
+                Entidade
+              </option>
+              {entities.map((en) => (
+                <option key={en.id} value={en.id}>
+                  {en.name}
+                </option>
+              ))}
+            </select>
+            <select
+              required
+              value={form.categoryId}
+              onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
+              className="input"
+            >
+              <option value="" disabled>
+                Categoria
+              </option>
+              {despesaCategorias.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.icon} {c.name}
+                </option>
+              ))}
+            </select>
+            <CampoMoeda
+              required
+              placeholder="Valor do mês"
+              valor={form.amount}
+              aoMudar={(v) => setForm({ ...form, amount: v })}
+              className="input"
+            />
+            <button
+              type="submit"
+              className="btn-primary"
+            >
+              Salvar
+            </button>
+          </form>
+  );
 
   return (
     <div>
@@ -175,58 +227,13 @@ export default function OrcamentosPage() {
         )}
 
         {showForm && (
-          <form
-            onSubmit={handleCreate}
-            className="grid gap-3 card p-5 sm:grid-cols-4"
-          >
-            <select
-              required
-              value={form.entityId}
-              onChange={(e) => setForm({ ...form, entityId: e.target.value })}
-              className="input"
-            >
-              <option value="" disabled>
-                Entidade
-              </option>
-              {entities.map((en) => (
-                <option key={en.id} value={en.id}>
-                  {en.name}
-                </option>
-              ))}
-            </select>
-            <select
-              required
-              value={form.categoryId}
-              onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
-              className="input"
-            >
-              <option value="" disabled>
-                Categoria
-              </option>
-              {despesaCategorias.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.icon} {c.name}
-                </option>
-              ))}
-            </select>
-            <input
-              required
-              type="number"
-              step="0.01"
-              min="0"
-              placeholder="Valor do mês"
-              value={form.amount}
-              onChange={(e) => setForm({ ...form, amount: e.target.value })}
-              className="input"
-            />
-            <button
-              type="submit"
-              className="btn-primary"
-            >
-              Salvar
-            </button>
-          </form>
-        )}
+          (editandoId) ? (
+          <FolhaDetalhe eyebrow="Limite" titulo="Editar limite" aoFechar={cancelarEdicao}>
+            {formularioLimite}
+          </FolhaDetalhe>
+        ) : (
+          formularioLimite
+        ))}
 
         {estadoLista(carregandoInicial, budgets.length) === "esqueleto" ? (
           <SkeletonLimites />

@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import CampoMoeda from "./CampoMoeda";
 import ErroBanner from "./ErroBanner";
+import OpcoesContasAgrupadas from "./OpcoesContas";
 import { postJson, mensagemDeErro } from "@/lib/http";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
 import { lerBoleto, lerCarne, type BoletoLido, type ParcelaCarne } from "@/lib/boleto";
@@ -219,7 +221,24 @@ export default function LeitorCamera({
       const resultado = await leitor.decodeFromImageUrl(url);
       receberLeitura(resultado.getText());
     } catch {
-      setErro("Não achei código nessa foto. Tente uma foto mais perto e sem reflexo, ou cole os números do código.");
+      // Sem código legível: OCR no aparelho lê loja/valor/data impressos.
+      try {
+        setAviso("Lendo a foto do cupom...");
+        const { createWorker } = await import("tesseract.js");
+        const worker = await createWorker("por");
+        const { data } = await worker.recognize(arquivo);
+        await worker.terminate();
+        const texto = data.text || "";
+        const valores = [...texto.matchAll(/(?:TOTAL|VALOR(?:\s+A\s+PAGAR)?|R\$)\D{0,12}([0-9]{1,3}(?:\.[0-9]{3})*,[0-9]{2})/gi)].map(m=>m[1]);
+        const maior = valores.map(v=>lerValorBR(v)??0).sort((a,b)=>b-a)[0];
+        const dataMatch = texto.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+        const loja = texto.split("\n").map(l=>l.trim()).find(l=>l.length>3&&/[A-Za-z]/.test(l));
+        setModo("cupom");
+        setForm(f=>({...f,valor:maior?maior.toFixed(2).replace(".",","):f.valor,descricao:loja||f.descricao||"Cupom",data:dataMatch?`${dataMatch[3]}-${dataMatch[2]}-${dataMatch[1]}`:f.data}));
+        setAviso(maior?"Li a foto e preenchi o que deu — confira valor, loja e data antes de confirmar.":"Li a foto, mas não achei o valor. Digite o valor do cupom.");
+      } catch {
+        setErro("Não achei código nem texto nessa foto. Tente mais perto e sem reflexo, ou cole os números do código.");
+      }
     } finally {
       URL.revokeObjectURL(url);
       e.target.value = "";
@@ -408,12 +427,11 @@ export default function LeitorCamera({
           {parcelas.map((p, i) => (
             <div key={p.codigoBarras} className="flex flex-wrap items-center gap-2 rounded-xl bg-pine/[0.04] px-3 py-2 text-sm">
               <span className="font-semibold text-ink">{p.numero}</span>
-              <input
+              <CampoMoeda
                 aria-label={`Valor da parcela ${p.numero}`}
-                inputMode="decimal"
-                value={paraTextoValor(p.valorCents)}
-                onChange={(e) => {
-                  const v = lerValorBR(e.target.value);
+                valor={p.valorCents == null ? "" : (p.valorCents / 100).toFixed(2)}
+                aoMudar={(texto) => {
+                  const v = lerValorBR(texto);
                   setParcelas(parcelas.map((x, j) => (j === i ? { ...x, valorCents: v != null ? Math.round(v * 100) : null } : x)));
                 }}
                 className="input w-28"
@@ -454,12 +472,11 @@ export default function LeitorCamera({
           <div className="grid gap-3 sm:grid-cols-2">
             {modo !== "carne" && (
               <div className="space-y-1.5">
-                <label htmlFor="leitor-valor" className="eyebrow">Valor (R$)</label>
-                <input
+                <label htmlFor="leitor-valor" className="eyebrow">Valor</label>
+                <CampoMoeda
                   id="leitor-valor"
-                  inputMode="decimal"
-                  value={form.valor}
-                  onChange={(e) => setForm({ ...form, valor: e.target.value })}
+                  valor={form.valor}
+                  aoMudar={(v) => setForm({ ...form, valor: v })}
                   className="input"
                 />
               </div>
@@ -494,9 +511,7 @@ export default function LeitorCamera({
                 className="input"
               >
                 <option value="" disabled>Escolher conta</option>
-                {contas.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}{c.entity ? ` (${c.entity.name})` : ""}</option>
-                ))}
+                <OpcoesContasAgrupadas contas={contas} />
               </select>
             </div>
             <div className="space-y-1.5">
