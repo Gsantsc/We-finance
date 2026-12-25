@@ -1,7 +1,15 @@
 import { NextRequest } from "next/server";
 import { handle, readJson, requireHousehold, validate } from "@/lib/api";
 import { transactionCreateSchema, transactionUpdateSchema } from "@/lib/schemas";
-import { listTransactions, createTransaction, updateTransaction, createInstallmentPurchase } from "@/lib/repo";
+import {
+  listTransactions,
+  resumirTransacoes,
+  createTransaction,
+  updateTransaction,
+  createInstallmentPurchase,
+  type FiltrosListagemTransacoes,
+} from "@/lib/repo";
+import { ehStatusFiltro, ehTipoFiltro, filtrosValidos } from "@/lib/filtrosExtrato";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -10,14 +18,47 @@ export async function GET(req: NextRequest) {
     const limitParam = Number(searchParams.get("limit"));
     const offsetParam = Number(searchParams.get("offset"));
 
-    return listTransactions(householdId, {
+    // Busca/filtros do Extrato: valores fora da lista branca sao
+    // ignorados (nunca viram SQL nem erro para a pessoa).
+    const centsParam = (nome: string) => {
+      const v = Number(searchParams.get(nome));
+      return Number.isFinite(v) && v >= 0 ? Math.trunc(v) : null;
+    };
+    const faixa = filtrosValidos({
+      busca: "",
+      accountId: "",
+      categoryId: "",
+      tipo: "",
+      status: "",
+      valorMinCents: centsParam("valorMin"),
+      valorMaxCents: centsParam("valorMax"),
+    });
+    const tipo = searchParams.get("tipo");
+    const status = searchParams.get("status");
+    const filtros: FiltrosListagemTransacoes = {
       entityId: searchParams.get("entityId"),
       accountId: searchParams.get("accountId"),
       categoryId: searchParams.get("categoryId"),
       month: searchParams.get("mes"),
       limit: Number.isFinite(limitParam) && limitParam > 0 ? limitParam : undefined,
       offset: Number.isFinite(offsetParam) && offsetParam > 0 ? offsetParam : undefined,
-    });
+      busca: searchParams.get("q"),
+      tipo: ehTipoFiltro(tipo) ? tipo : null,
+      status: ehStatusFiltro(status) ? status : null,
+      valorMinCents: faixa.valorMinCents,
+      valorMaxCents: faixa.valorMaxCents,
+    };
+    // resumo=1 (Extrato): pagina + total do recorte inteiro, para o
+    // total conferir com a busca mesmo com paginacao. Sem o parametro,
+    // a resposta continua sendo a lista de sempre (outras telas).
+    if (searchParams.get("resumo") === "1") {
+      const [itens, resumo] = await Promise.all([
+        listTransactions(householdId, filtros),
+        resumirTransacoes(householdId, filtros),
+      ]);
+      return { itens, resumo };
+    }
+    return listTransactions(householdId, filtros);
   });
 }
 
