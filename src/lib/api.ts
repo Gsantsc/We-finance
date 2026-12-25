@@ -21,11 +21,11 @@ export async function requireSession() {
 }
 
 // Igual a requireSession, mas tambem resolve o household do usuario e barra
-// quem ainda esta na senha padrao (deve trocar antes de mexer nos dados).
+// quem ainda nao definiu a propria senha (deve definir antes de mexer nos dados).
 export async function requireHousehold() {
   const session = await requireSession();
   if (session.user.mustChangePassword) {
-    throw new ApiError("Troque a senha temporaria antes de continuar.", 403);
+    throw new ApiError("Defina sua senha antes de continuar.", 403);
   }
   // Casa apagada (2.2.0 Fatia 3a): o callback JWT ja resolveu a casa
   // como inexistente e marcou casaApagada - aqui vira 404 em tudo. O

@@ -65,7 +65,7 @@ describe("@critical partesPorParcela", () => {
   });
 
   it("parte fixa do total e' rateada e a soma bate com o combinado", () => {
-    const parcelas = splitInstallmentCents(10000, 3); // 3333, 3333, 3334
+    const parcelas = splitInstallmentCents(10000, 3); // 3334, 3333, 3333
     const resultado = partesPorParcela(parcelas, [{ nome: "Ana", valorCents: 5000 }]);
     const somaAna = resultado.reduce((s, r) => s + r.partes[0].shareCents, 0);
     expect(somaAna).toBe(5000);

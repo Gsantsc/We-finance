@@ -108,9 +108,9 @@ describe("interpretarFrase — parcelas", () => {
     expect(previaParcelasFrase(f)).toEqual([10000, 10000, 10000]);
   });
 
-  it("resto da divisão vai para a última parcela", () => {
+  it("resto da divisão vai nas primeiras parcelas", () => {
     const f = interpretarFrase("curso 100 em 3x", ctx);
-    expect(previaParcelasFrase(f)).toEqual([3333, 3333, 3334]);
+    expect(previaParcelasFrase(f)).toEqual([3334, 3333, 3333]);
   });
 });
 

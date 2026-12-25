@@ -67,6 +67,32 @@ describe("@critical POST /api/orcamentos", () => {
   });
 });
 
+describe("@critical POST /api/orcamentos edicao (Pacote 1)", () => {
+  it("com id, repassa o id para o repo mover o limite", async () => {
+    vi.mocked(getServerSession).mockResolvedValue(session as any);
+    vi.mocked(upsertBudget).mockReturnValue({ id: "b1" } as any);
+    const res = await POST(
+      new NextRequest(URL, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: "b1",
+          entityId: "e2",
+          categoryId: "c2",
+          month: 12,
+          year: 2026,
+          amount: 500,
+        }),
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(upsertBudget).toHaveBeenCalledWith(
+      "house-1",
+      expect.objectContaining({ id: "b1", entityId: "e2", categoryId: "c2" })
+    );
+  });
+});
+
 describe("@critical DELETE /api/orcamentos", () => {
   it("retorna 401 sem sessao", async () => {
     vi.mocked(getServerSession).mockResolvedValue(null);
