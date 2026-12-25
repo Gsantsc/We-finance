@@ -5,6 +5,9 @@
 // as mesmas funções antes de gravar.
 
 import { parseAmount, parseDateBR } from "./csv";
+import { ehCategoriaReceita, valorComSinalDoTipo } from "./inicioControle";
+
+export { valorComSinalDoTipo };
 
 export type TipoImportacao = "receita" | "despesa" | "transferencia" | "pagamento_fatura";
 
@@ -39,16 +42,23 @@ export function normalizarNome(s: string): string {
     .replace(/\s+/g, " ");
 }
 
-// Tipo da linha: o Tipo explícito vence; sem Tipo, o sinal decide
-// (negativo = despesa, positivo = receita). Transferência e pagamento
-// de fatura só existem com Tipo explícito — sinal sozinho nunca cria
+// Tipo da linha: o Tipo explícito vence o sinal; sem Tipo, categoria
+// de receita (Salário/vale/renda) é receita mesmo com valor negativo
+// — salário nunca entra negativo. Só então o sinal decide (negativo =
+// despesa, positivo = receita). Transferência e pagamento de fatura
+// só existem com Tipo explícito — sinal sozinho nunca cria
 // transferência.
-export function resolverTipo(tipoTexto: string | null | undefined, amount: number): { tipo: TipoImportacao; explicito: boolean } {
+export function resolverTipo(
+  tipoTexto: string | null | undefined,
+  amount: number,
+  categoriaTexto?: string | null
+): { tipo: TipoImportacao; explicito: boolean } {
   const t = normalizarNome(tipoTexto ?? "").replace(/_/g, " ");
   if (t === "transferencia") return { tipo: "transferencia", explicito: true };
   if (t === "pagamento de fatura" || t === "pagamento fatura" || t === "fatura") return { tipo: "pagamento_fatura", explicito: true };
   if (t === "receita" || t === "entrada") return { tipo: "receita", explicito: true };
   if (t === "despesa" || t === "gasto" || t === "saida") return { tipo: "despesa", explicito: true };
+  if (ehCategoriaReceita(categoriaTexto)) return { tipo: "receita", explicito: false };
   return { tipo: amount < 0 ? "despesa" : "receita", explicito: false };
 }
 
@@ -107,15 +117,18 @@ export function parseModeloMatriz(matriz: string[][]): { linhas: LinhaModelo[]; 
     const amount = parseAmount(cel(linha, iValor));
     if (!date) { erros.push({ indice, motivo: "data não reconhecida (use DD/MM/YYYY)" }); return; }
     if (amount === null || amount === 0) { erros.push({ indice, motivo: "valor não reconhecido ou zero" }); return; }
-    const { tipo, explicito } = resolverTipo(cel(linha, iTipo), amount);
+    const categoria = cel(linha, iCat) || null;
+    const { tipo, explicito } = resolverTipo(cel(linha, iTipo), amount, categoria);
     linhas.push({
       indice,
       date,
       description: cel(linha, iDesc) || "Sem descrição",
-      amount,
+      // Sinal pelo tipo ja na leitura: receita/salario positivo na
+      // previa e no envio, despesa negativa, venha o arquivo como vier.
+      amount: valorComSinalDoTipo(tipo, amount),
       tipo,
       tipoVeioDoArquivo: explicito,
-      categoryName: cel(linha, iCat) || null,
+      categoryName: categoria,
       contaNome: cel(linha, iConta),
       contaDestinoNome: cel(linha, iDestino) || null,
       pago: parsePago(cel(linha, iPago)),
