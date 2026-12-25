@@ -1,12 +1,41 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import CampoMoeda from "./CampoMoeda";
 import { getJson, postJson, patchJson, mensagemDeErro } from "@/lib/http";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
 import { dataTransferenciaAntesDoVencimento } from "@/lib/divisao";
 import ErroBanner from "./ErroBanner";
+import OpcoesContasAgrupadas from "./OpcoesContas";
+import { formatarDinheiro } from "@/lib/dinheiro";
+import { previaSaldosTransferencia } from "@/lib/previaTransferencia";
 
-type Account = { id: string; name: string; entity?: { id: string; name: string } | null };
+type Account = { id: string; name: string; balance?: number; type?: string; entity?: { id: string; name: string } | null };
+
+export type ContaComSaldo = Account;
+
+// Saldo atual -> como ficará, origem e destino, na moeda escolhida.
+// Edição: saldos já incluem o valor antigo; só a diferença mexe.
+export function PreviaSaldosTransferencia({ origem, destino, valor, valorAnterior = null, programada = false }: { origem?: Account | null; destino?: Account | null; valor: number; valorAnterior?: number | null; programada?: boolean }) {
+  if (!origem || !destino || origem.balance == null || destino.balance == null) return null;
+  const p = previaSaldosTransferencia({ saldoOrigem: origem.balance, saldoDestino: destino.balance, valor, valorAnterior });
+  const linha = (rotulo: string, conta: Account, atual: number, ficara: number) => (
+    <div className="flex items-baseline justify-between gap-3">
+      <span className="min-w-0 truncate text-ink/75">{rotulo} · {conta.name}</span>
+      <span className="shrink-0 text-right tabular-nums"><span className="text-sage">{formatarDinheiro(atual / 100)}</span> <span aria-hidden="true">→</span> <strong className={ficara < 0 ? "text-clay" : "text-ink"}>{formatarDinheiro(ficara / 100)}</strong></span>
+    </div>
+  );
+  return (
+    <div className="space-y-1.5 rounded-xl border border-pine/15 bg-pine/[0.03] px-4 py-3 text-sm" aria-live="polite">
+      <p className="eyebrow">Saldos{programada ? " na data programada (pelo saldo de hoje)" : ""}: atual → como ficará</p>
+      {linha("Sai de", origem, p.origemAtualCents, p.origemFicaraCents)}
+      {linha("Vai para", destino, p.destinoAtualCents, p.destinoFicaraCents)}
+      {p.insuficiente && (
+        <p role="alert" className="rounded-lg bg-clay/10 px-3 py-2 font-medium text-clay">⚠️ Saldo insuficiente em {origem.name}: faltam {formatarDinheiro(p.faltaCents / 100)} e ela ficaria negativa.</p>
+      )}
+    </div>
+  );
+}
 type Bill = { id: string; name: string; dueDay: number };
 
 export type TransferenciaEditavel = {
@@ -71,7 +100,9 @@ export default function TransferirForm({
     if (salvando) return;
     setErro("");
     const valor = lerValorBR(form.valor);
-    if (valor == null || valor <= 0) {
+    // Em centavos exatos: 0,001 nao pode virar transferencia de R$ 0,00.
+    const cents = valor == null ? 0 : Math.round(valor * 100);
+    if (valor == null || cents < 1) {
       setErro("Informe um valor maior que zero.");
       return;
     }
@@ -79,12 +110,25 @@ export default function TransferirForm({
       setErro("Escolha duas contas diferentes.");
       return;
     }
+    if (form.agendar && !editando) {
+      const dias = Number(form.diasAntes);
+      if (!Number.isInteger(dias) || dias < 0 || dias > 30) {
+        setErro("Dias antes: informe um número inteiro de 0 a 30.");
+        return;
+      }
+      // Programada para hoje/passado executa na hora no servidor; a
+      // tela nao pode prometer "ate la, nenhum saldo muda".
+      if (dataProgramada <= dataDeHojeSP()) {
+        setErro("A data programada precisa ser futura. Para transferir agora, desmarque a programação.");
+        return;
+      }
+    }
     setSalvando(true);
     try {
       if (editando) {
         await patchJson("/api/transferencias", {
           groupId: editando.groupId,
-          amount: valor,
+          amount: cents / 100,
           date: form.data,
           description: form.descricao.trim() || "Transferência",
         });
@@ -92,7 +136,7 @@ export default function TransferirForm({
         await postJson("/api/transferencias", {
           fromAccountId: form.deContaId,
           toAccountId: form.paraContaId,
-          amount: valor,
+          amount: cents / 100,
           description: form.descricao.trim() || null,
           date: dataProgramada,
           scheduledDate: dataProgramada,
@@ -102,7 +146,7 @@ export default function TransferirForm({
         await postJson("/api/transferencias", {
           fromAccountId: form.deContaId,
           toAccountId: form.paraContaId,
-          amount: valor,
+          amount: cents / 100,
           description: form.descricao.trim() || null,
           date: form.data,
         });
@@ -132,9 +176,7 @@ export default function TransferirForm({
             className="input"
           >
             <option value="" disabled>Conta de origem</option>
-            {contas.map((a) => (
-              <option key={a.id} value={a.id}>{rotuloConta(a)}</option>
-            ))}
+            <OpcoesContasAgrupadas contas={contas} rotulo={rotuloConta} />
           </select>
         </div>
         <div className="space-y-1.5">
@@ -148,22 +190,16 @@ export default function TransferirForm({
             className="input"
           >
             <option value="" disabled>Conta de destino</option>
-            {contas
-              .filter((a) => a.id !== form.deContaId)
-              .map((a) => (
-                <option key={a.id} value={a.id}>{rotuloConta(a)}</option>
-              ))}
+            <OpcoesContasAgrupadas contas={contas.filter((a) => a.id !== form.deContaId)} rotulo={rotuloConta} />
           </select>
         </div>
         <div className="space-y-1.5">
           <label htmlFor="valorTransf" className="eyebrow">Valor</label>
-          <input
+          <CampoMoeda
             id="valorTransf"
             required
-            inputMode="decimal"
-            placeholder="0,00"
-            value={form.valor}
-            onChange={(e) => setForm({ ...form, valor: e.target.value })}
+            valor={form.valor}
+            aoMudar={(v) => setForm({ ...form, valor: v })}
             className="input"
           />
         </div>
@@ -180,6 +216,13 @@ export default function TransferirForm({
           />
         </div>
       </div>
+      <PreviaSaldosTransferencia
+        origem={contas.find((a) => a.id === form.deContaId)}
+        destino={contas.find((a) => a.id === form.paraContaId)}
+        valor={lerValorBR(form.valor) ?? 0}
+        valorAnterior={editando?.valor ?? null}
+        programada={form.agendar && !editando}
+      />
       <div className="space-y-1.5">
         <label htmlFor="descTransf" className="eyebrow">Descrição (opcional)</label>
         <input
