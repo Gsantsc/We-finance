@@ -4,19 +4,23 @@ import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { signIn, getSession } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
+import LogoWe from "@/components/LogoWe";
 
 const avisosConfirmacao: Record<string, { texto: string; ok: boolean }> = {
-  ok: { texto: "Email confirmado! Entre com a senha temporaria Muda@123.", ok: true },
+  ok: {
+    texto: "Email confirmado! Agora defina sua senha pelo link que enviamos — ou peça um novo em \"Esqueci minha senha\".",
+    ok: true,
+  },
   "ok-casal": {
-    texto: "Emails de vocês dois confirmados! Cada um entra com a senha temporaria Muda@123 e cria a sua.",
+    texto: "Emails confirmados! Cada um define a sua senha pelo link único enviado ao próprio e-mail.",
     ok: true,
   },
   expirada: {
-    texto: "Link de confirmação inválido ou expirado. Use \"Reenviar e-mail de confirmação\" abaixo para receber um novo.",
+    texto: "Link inválido ou expirado. Use \"Reenviar link para definir a senha\" abaixo para receber um novo.",
     ok: false,
   },
   invalida: {
-    texto: "Link de confirmação inválido. Use \"Reenviar e-mail de confirmação\" abaixo para receber um novo.",
+    texto: "Link inválido. Use \"Reenviar link para definir a senha\" abaixo para receber um novo.",
     ok: false,
   },
 };
@@ -99,7 +103,7 @@ function LoginForm() {
       setNaoVerificado(res.error === "EMAIL_NAO_VERIFICADO");
       setError(
         res.error === "EMAIL_NAO_VERIFICADO"
-          ? "Confirme seu email antes de entrar (veja sua caixa de entrada)."
+          ? "Defina sua senha pelo link que enviamos ao seu e-mail antes de entrar."
           : res.error === "MUITAS_TENTATIVAS"
           ? "Muitas tentativas. Aguarde 15 minutos e tente de novo."
           : "E-mail ou senha inválidos."
@@ -120,7 +124,7 @@ function LoginForm() {
   // envio, link expirado): pede um link novo sem refazer o cadastro.
   async function handleReenviar() {
     if (!email.trim()) {
-      setError("Informe seu email acima para reenviar a confirmação.");
+      setError("Informe seu email acima para reenviar o link.");
       return;
     }
     setReenviando(true);
@@ -134,11 +138,11 @@ function LoginForm() {
       const data = await res.json().catch(() => null);
       setReenvioOk(
         data?.message ??
-          "Se este e-mail tiver uma conta aguardando confirmação, um novo link foi enviado."
+          "Se este e-mail tiver uma conta aguardando a definição de senha, um novo link foi enviado."
       );
     } catch {
       setReenvioOk(
-        "Se este e-mail tiver uma conta aguardando confirmação, um novo link foi enviado."
+        "Se este e-mail tiver uma conta aguardando a definição de senha, um novo link foi enviado."
       );
     } finally {
       setReenviando(false);
@@ -252,7 +256,7 @@ function LoginForm() {
               disabled={reenviando}
               className="btn-ghost w-full"
             >
-              {reenviando ? "Reenviando..." : "Reenviar e-mail de confirmação"}
+              {reenviando ? "Reenviando..." : "Reenviar link para definir a senha"}
             </button>
             {reenvioOk && <p className="text-sm font-medium text-pine">{reenvioOk}</p>}
           </div>
@@ -267,6 +271,11 @@ function LoginForm() {
         Ainda não tem conta?{" "}
         <Link href="/registrar" className="link-honey">
           Criar a de vocês
+        </Link>
+      </p>
+      <p className="mt-3 text-center text-xs text-sage">
+        <Link href="/privacidade" className="link-honey">
+          Privacidade
         </Link>
       </p>
     </div>
@@ -296,9 +305,8 @@ function BrandPanel() {
         className="pointer-events-none absolute -right-24 -top-24 h-96 w-96 rounded-full"
         style={{ background: "radial-gradient(circle, rgba(231,183,90,0.16), transparent 70%)" }}
       />
-      <Link href="/" className="flex items-baseline gap-1.5 leading-none">
-        <span className="font-serif text-3xl italic text-honey-soft">We</span>
-        <span className="font-serif text-3xl">Finance</span>
+      <Link href="/" className="leading-none" aria-label="We Finance — início">
+        <LogoWe variante="fundo-escuro" className="h-9 w-auto" />
       </Link>
 
       <div className="relative hidden max-w-md lg:block">

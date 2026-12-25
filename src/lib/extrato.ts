@@ -73,6 +73,8 @@ export type FiltrosExtrato = {
   status?: StatusExtrato | null;
   categoriaId?: string | null;
   busca?: string | null;
+  valorMinCents?: number | null;
+  valorMaxCents?: number | null;
 };
 
 function semAcento(s: string): string {
@@ -105,6 +107,8 @@ export function aplicarFiltrosExtrato(itens: ItemExtrato[], f: FiltrosExtrato): 
     if (f.natureza && i.natureza !== f.natureza) return false;
     if (f.status && i.status !== f.status) return false;
     if (f.categoriaId && i.categoriaId !== f.categoriaId) return false;
+    if (f.valorMinCents != null && Math.abs(i.valorCents) < f.valorMinCents) return false;
+    if (f.valorMaxCents != null && Math.abs(i.valorCents) > f.valorMaxCents) return false;
     if (busca) {
       const alvo = semAcento(`${i.descricao} ${i.categoriaNome ?? ""}`);
       if (!alvo.includes(busca)) return false;

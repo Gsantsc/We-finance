@@ -16,8 +16,10 @@ import {
   type TotaisExtrato,
 } from "@/lib/extrato";
 import { gerarPdfExtrato, type FaturaPdf } from "@/lib/extratoPdf";
+import { centsDoParametro } from "@/lib/filtrosExtrato";
 import { dataDeHojeSP } from "@/lib/rules";
 import { formatDateBR } from "@/lib/formato";
+import { MOEDAS } from "@/lib/dinheiro";
 
 // Extrato para exportar (1.4.0): o mesmo recorte em tres formatos -
 // JSON (previa da tela), PDF (o documento) e CSV (a planilha). Os
@@ -92,6 +94,8 @@ export async function GET(req: NextRequest) {
       status: umDe(p.get("status"), STATUS, "Status"),
       categoriaId: p.get("categoriaId"),
       busca: p.get("busca"),
+      valorMinCents: centsDoParametro(p.get("valorMin")),
+      valorMaxCents: centsDoParametro(p.get("valorMax")),
     };
 
     const dados = await extratoParaExportacao(householdId, filtros);
@@ -129,6 +133,10 @@ export async function GET(req: NextRequest) {
     if (filtros.status) partesFiltro.push(`Status: ${filtros.status === "pago" ? "Pago" : "Pendente"}`);
     if (filtros.busca) partesFiltro.push(`Busca: "${filtros.busca}"`);
 
+    const moedaParam = p.get("moeda") ?? "BRL";
+    const moeda = (MOEDAS as readonly string[]).includes(moedaParam) ? moedaParam : "BRL";
+    const idiomaParam = p.get("idioma") ?? "pt-BR";
+    const idioma = ["pt-BR", "en-US", "es-ES"].includes(idiomaParam) ? idiomaParam : "pt-BR";
     const casa = await getHousehold(householdId);
     const pdf = gerarPdfExtrato({
       casaNome: casa?.name ?? "Minha casa",
@@ -139,12 +147,18 @@ export async function GET(req: NextRequest) {
       itens,
       totais,
       fatura,
+      moeda,
+      idioma,
     });
 
     return new NextResponse(new Uint8Array(pdf), {
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename="${nomeBase}.pdf"`,
+        // Inline abre no visualizador do celular (compartilhar/imprimir);
+        // o botao Baixar da tela usa download para forcar salvar.
+        "Content-Disposition": `inline; filename="${nomeBase}.pdf"`,
+        "Content-Length": String(pdf.length),
+        "Cache-Control": "private, no-store",
       },
     });
   } catch (err) {
