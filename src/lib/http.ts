@@ -35,8 +35,22 @@ async function unwrap(res: Response) {
   return data;
 }
 
+// GET identico ja em voo e compartilhado, nao duplicado: foco +
+// visibilitychange disparam a revalidacao do Inicio duas vezes, e
+// sino/tela pedem a mesma rota na mesma montagem. So deduplica o
+// voo - terminou, a proxima chamada busca de novo (sem cache aqui).
+const getEmVoo = new Map<string, Promise<unknown>>();
+
 export function getJson<T>(url: string): Promise<T> {
-  return fetch(url).then(unwrap);
+  const existente = getEmVoo.get(url);
+  if (existente) return existente as Promise<T>;
+  const pedido = fetch(url, { signal: AbortSignal.timeout(20000), cache: "no-store" })
+    .then(unwrap)
+    .finally(() => {
+      if (getEmVoo.get(url) === pedido) getEmVoo.delete(url);
+    });
+  getEmVoo.set(url, pedido);
+  return pedido as Promise<T>;
 }
 
 export function postJson<T>(url: string, body: unknown): Promise<T> {
@@ -89,6 +103,7 @@ export function deleteJsonComCorpo<T>(url: string, body: unknown): Promise<T> {
 // de conexao em vez de "Failed to fetch".
 export function mensagemDeErro(err: unknown): string {
   if (err instanceof ApiRequestError) return err.message;
+  if (err instanceof DOMException && err.name === "TimeoutError") return "Demorou demais para carregar. Toque em Tentar de novo.";
   if (err instanceof TypeError) return "Sem conexão com o servidor. Tente de novo.";
   if (err instanceof Error && err.message) return err.message;
   return "Não foi possível completar a ação.";

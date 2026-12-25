@@ -11,17 +11,22 @@
 // Status gravado a mao vira mentira no dia seguinte.
 
 import { Suspense, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import CampoMoeda from "@/components/CampoMoeda";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import Money from "@/components/Money";
+import OpcoesContasAgrupadas from "@/components/OpcoesContas";
 import { SkeletonLinha } from "@/components/Skeleton";
 import { deleteJson, getJson, postJson, mensagemDeErro } from "@/lib/http";
 import Modal from "@/components/Modal";
 import { avisarApagado } from "@/components/AvisoDesfazer";
 import { formatDateBR, nomesMeses, rotuloMesCurto } from "@/lib/formato";
-import { addMonthKey, dataDeHojeSP, mesDeHojeSP } from "@/lib/rules";
+import { addMonthKey, dataDeHojeSP, lerValorBR, mesDeHojeSP } from "@/lib/rules";
 import { divisaoPadraoFixa } from "@/lib/divisoes";
-import { editarOtimista } from "@/lib/salvo";
+import { FolhaItem } from "@/components/DetalheLancamento";
+import { avisarSemAcao } from "@/components/AvisoSemAcao";
 
 type Status = "pago" | "atrasado" | "em_aberto";
 type Origem = "recorrente" | "emprestimo" | "parcela" | "avulsa" | "fatura";
@@ -93,31 +98,9 @@ function tituloMes(chave: string) {
   return `${nomesMeses[Number(mes) - 1]} de ${ano}`;
 }
 
-// Otimista (F5c): o resumo anda por delta espelhando a formula do
-// servidor (pago/emAberto/atrasado por status), arredondado ao centavo;
-// a confirmacao recarrega e o numero final e' sempre o do servidor.
-const centavos = (v: number) => Math.round(v * 100) / 100;
-function resumoAoAlternarPago(
-  resumo: Dados["resumo"],
-  item: Item,
-  pago: boolean,
-  hoje: string,
-  statusAntes: Status
-) {
-  const r = { ...resumo };
-  if (pago) {
-    r.pago = centavos(r.pago + item.valor);
-    if (statusAntes === "atrasado") r.atrasado = centavos(r.atrasado - item.valor);
-    else r.emAberto = centavos(r.emAberto - item.valor);
-  } else {
-    r.pago = centavos(r.pago - item.valor);
-    if (item.vencimento < hoje) r.atrasado = centavos(r.atrasado + item.valor);
-    else r.emAberto = centavos(r.emAberto + item.valor);
-  }
-  return r;
-}
-
 function ContasAPagar() {
+  const pathname = usePathname();
+  const focoRecorrencias = pathname === "/recorrencias";
   const [mes, setMes] = useState(mesDeHojeSP);
   const [dados, setDados] = useState<Dados | null>(null);
   const [carregando, setCarregando] = useState(true);
@@ -133,6 +116,8 @@ function ContasAPagar() {
   const [dividirCom, setDividirCom] = useState("");
   const [editandoItem, setEditandoItem] = useState<Item | null>(null);
   const [edicao, setEdicao] = useState({ description: "", amount: "", escopo: "so_esta" as "so_esta" | "esta_e_futuras" | "todas" });
+  const [detalheItem, setDetalheItem] = useState<Item | null>(null);
+  const [detalheReceita, setDetalheReceita] = useState<Receita | null>(null);
 
   const carregar = useCallback(async (chave: string) => {
     setCarregando(true);
@@ -161,42 +146,20 @@ function ContasAPagar() {
 
   async function alternarRecebida(r: Receita, comDivisao = false) {
     setOcupado(r.id);
-    // Otimista (F5c): status e resumo refletem na hora; erro reverte.
-    const recebida = r.status !== "recebida";
-    const hoje = dataDeHojeSP();
-    const aplicar = (alvo: boolean) =>
-      setDados((d) =>
-        d
-          ? {
-              ...d,
-              receitas: editarOtimista(d.receitas, r.id, {
-                status: alvo ? "recebida" : r.vencimento < hoje ? "atrasada" : "a_receber",
-                recebidoEm: alvo ? hoje : null,
-              }).lista,
-              resumoReceitas: {
-                ...d.resumoReceitas,
-                recebido: centavos(d.resumoReceitas.recebido + (alvo ? r.valor : -r.valor)),
-                aReceber: centavos(d.resumoReceitas.aReceber + (alvo ? -r.valor : r.valor)),
-              },
-            }
-          : d
-      );
-    aplicar(recebida);
-    setRecebendo(null);
     try {
       await postJson("/api/contas-a-pagar/lista", {
         id: r.id,
-        pago: recebida,
-        data: recebida ? hoje : null,
+        pago: r.status !== "recebida",
+        data: r.status !== "recebida" ? dataDeHojeSP() : null,
         divisao:
           comDivisao && dividirCom.trim()
             ? { participantes: [{ nome: dividirCom.trim() }] }
             : null,
       });
+      setRecebendo(null);
       setDividirCom("");
       await carregar(mes);
     } catch (e) {
-      aplicar(!recebida);
       setErro(mensagemDeErro(e));
     } finally {
       setOcupado(null);
@@ -216,42 +179,16 @@ function ContasAPagar() {
     const item = editandoItem;
     if (!item) return;
     setOcupado(item.id);
-    const novoValor = parseFloat(edicao.amount.replace(",", "."));
-    // Otimista (F5c) so no escopo "so esta": "esta e futuras"/"todas"
-    // mexem em linhas que a tela nao ve - selo apenas, sem chutar numero.
-    const otimista = edicao.escopo === "so_esta" && Number.isFinite(novoValor);
-    const delta = otimista ? centavos(novoValor - item.valor) : 0;
-    const aplicar = (descricao: string, valor: number, dlt: number) =>
-      setDados((d) => {
-        if (!d) return d;
-        const resumo = { ...d.resumo, total: centavos(d.resumo.total + dlt) };
-        if (item.status === "pago") resumo.pago = centavos(resumo.pago + dlt);
-        else if (item.status === "atrasado") resumo.atrasado = centavos(resumo.atrasado + dlt);
-        else resumo.emAberto = centavos(resumo.emAberto + dlt);
-        return {
-          ...d,
-          itens: editarOtimista(d.itens, item.id, { descricao, valor }).lista,
-          resumo,
-        };
-      });
-    if (otimista) {
-      aplicar(edicao.description, novoValor, delta);
-      setEditandoItem(null);
-    }
     try {
       await postJson("/api/contas-a-pagar/lancamento", {
         id: item.id,
         escopo: edicao.escopo,
         description: edicao.description,
-        amount: novoValor,
+        amount: lerValorBR(edicao.amount) ?? 0,
       });
       setEditandoItem(null);
       await carregar(mes);
     } catch (e) {
-      if (otimista) {
-        aplicar(item.descricao, item.valor, -delta);
-        setEditandoItem(item);
-      }
       setErro(mensagemDeErro(e));
     } finally {
       setOcupado(null);
@@ -260,33 +197,14 @@ function ContasAPagar() {
 
   async function alternarPago(item: Item) {
     setOcupado(item.id);
-    // Otimista (F5c): chip, data e resumo mudam na hora; o servidor
-    // confirma em segundo plano e, em erro, tudo volta e o aviso aparece.
-    const pago = item.status !== "pago";
-    const hoje = dataDeHojeSP();
-    const aplicar = (alvo: boolean) =>
-      setDados((d) =>
-        d
-          ? {
-              ...d,
-              itens: editarOtimista(d.itens, item.id, {
-                status: alvo ? "pago" : item.vencimento < hoje ? "atrasado" : "em_aberto",
-                pagoEm: alvo ? hoje : null,
-              }).lista,
-              resumo: resumoAoAlternarPago(d.resumo, item, alvo, hoje, alvo ? (pago ? item.status : item.vencimento < hoje ? "atrasado" : "em_aberto") : "pago"),
-            }
-          : d
-      );
-    aplicar(pago);
     try {
       await postJson("/api/contas-a-pagar/lista", {
         id: item.id,
-        pago,
-        data: pago ? hoje : null,
+        pago: item.status !== "pago",
+        data: item.status !== "pago" ? dataDeHojeSP() : null,
       });
       await carregar(mes);
     } catch (e) {
-      aplicar(!pago);
       setErro(mensagemDeErro(e));
     } finally {
       setOcupado(null);
@@ -338,13 +256,20 @@ function ContasAPagar() {
   return (
     <div>
       <NavBar />
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
+      <main className="mx-auto max-w-6xl space-y-5 px-3 py-5 sm:space-y-6 sm:px-4 sm:py-8">
         <div>
-          <h1 className="font-serif text-3xl text-ink">A pagar</h1>
+          <h1 className="font-serif text-3xl text-ink">A pagar / Fixos e Recorrentes</h1>
           <p className="mt-1 text-sm text-sage">
-            Tudo que sai neste mês: contas fixas, parcelas, empréstimos e gastos avulsos.
+            O que vence no mês e os cadastros que se repetem: salário, aluguel,
+            assinaturas, parcelas e gastos avulsos — tudo numa tela só.
           </p>
+          <nav aria-label="Seções" className="mt-3 flex flex-wrap gap-2">
+            <a href="#vencimentos" className="btn-ghost text-sm">Vencimentos do mês</a>
+            <a href="#recorrencias" className="btn-ghost text-sm">🔁 Recorrências cadastradas</a>
+          </nav>
         </div>
+
+        {focoRecorrencias && <Recorrencias aoMudar={() => carregar(mes)} abrirInicial />}
 
         <ErroBanner mensagem={erro} />
 
@@ -365,7 +290,7 @@ function ContasAPagar() {
           </div>
         )}
 
-        <section className="flex flex-wrap items-center gap-2">
+        <section id="vencimentos" className="flex scroll-mt-24 flex-wrap items-center gap-2">
           <button onClick={() => setMes((m) => addMonthKey(m, -1))} className="btn-ghost" aria-label="Mês anterior">‹</button>
           <span className="min-w-[150px] text-center font-medium text-ink">{tituloMes(mes)}</span>
           <button onClick={() => setMes((m) => addMonthKey(m, 1))} className="btn-ghost" aria-label="Próximo mês">›</button>
@@ -376,7 +301,7 @@ function ContasAPagar() {
           )}
         </section>
 
-        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <section className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
           <Resumo rotulo="Total do mês" valor={dados?.resumo.total ?? 0} fluxo="saida" />
           <Resumo rotulo="Já pago" valor={dados?.resumo.pago ?? 0} fluxo="saida" semCor />
           <Resumo rotulo="Em aberto" valor={dados?.resumo.emAberto ?? 0} fluxo="saida" />
@@ -384,17 +309,17 @@ function ContasAPagar() {
         </section>
 
         <section className="flex flex-wrap items-center gap-2">
-          <select value={filtroStatus} onChange={(e) => setFiltroStatus(e.target.value as "" | Status)} className="input w-auto text-sm" aria-label="Filtrar por status">
+          <select value={filtroStatus} onChange={(e) => setFiltroStatus(e.target.value as "" | Status)} className="input min-w-0 flex-1 text-sm sm:flex-none" aria-label="Filtrar por status">
             <option value="">Todos os status</option>
             <option value="em_aberto">Em aberto</option>
             <option value="atrasado">Atrasado</option>
             <option value="pago">Pago</option>
           </select>
-          <select value={filtroCategoria} onChange={(e) => setFiltroCategoria(e.target.value)} className="input w-auto text-sm" aria-label="Filtrar por categoria">
+          <select value={filtroCategoria} onChange={(e) => setFiltroCategoria(e.target.value)} className="input min-w-0 flex-1 text-sm sm:flex-none" aria-label="Filtrar por categoria">
             <option value="">Todas as categorias</option>
             {categorias.map(([id, nome]) => <option key={id} value={id}>{nome}</option>)}
           </select>
-          <select value={filtroDono} onChange={(e) => setFiltroDono(e.target.value)} className="input w-auto text-sm" aria-label="Filtrar por responsável">
+          <select value={filtroDono} onChange={(e) => setFiltroDono(e.target.value)} className="input min-w-0 flex-1 text-sm sm:flex-none" aria-label="Filtrar por responsável">
             <option value="">Todos</option>
             {donos.map(([id, nome]) => <option key={id} value={id}>{nome}</option>)}
             <option value="compartilhado">Do casal</option>
@@ -409,7 +334,7 @@ function ContasAPagar() {
           </span>
         </section>
 
-        <div className="card overflow-x-auto">
+        <div className="card hidden overflow-x-auto md:block">
           <table className="w-full min-w-[820px] text-sm">
             <thead className="bg-pine/[0.04] text-left text-sage">
               <tr>
@@ -431,7 +356,11 @@ function ContasAPagar() {
                 ))}
 
               {!carregando && itens.map((i) => (
-                <tr key={i.id} className={`border-t border-pine/8 ${i.status === "pago" ? "opacity-60" : ""}`}>
+                <tr
+                  key={i.id}
+                  onClick={() => setDetalheItem(i)}
+                  className={`cursor-pointer border-t border-pine/8 transition-colors hover:bg-pine/[0.03] ${i.status === "pago" ? "opacity-60" : ""}`}
+                >
                   <td className="px-4 py-2 whitespace-nowrap">
                     {formatDateBR(i.vencimento)}
                     {i.status === "atrasado" && (
@@ -464,7 +393,10 @@ function ContasAPagar() {
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-2 text-right whitespace-nowrap">
+                  <td
+                    className="px-4 py-2 text-right whitespace-nowrap"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     {i.origem === "fatura" ? (
                       <a href="/contas#cartoes" className="link-honey">
                         {i.status === "pago" ? "Ver fatura" : "Pagar fatura"}
@@ -513,6 +445,67 @@ function ContasAPagar() {
           </table>
         </div>
 
+        {/* Celular: cards empilhados em grade fixa — tabela larga cortava e
+            cada celula empilhada virava uma linha alta e baguncada. */}
+        <div className="space-y-2 md:hidden">
+          {carregando && Array.from({ length: 4 }, (_, i) => (
+            <div key={i} className="card p-3"><SkeletonLinha className="h-16 w-full" /></div>
+          ))}
+          {!carregando && itens.map((i) => (
+            <article
+              key={i.id}
+              onClick={() => setDetalheItem(i)}
+              className={`card cursor-pointer p-3 ${i.status === "pago" ? "opacity-70" : ""}`}
+            >
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
+                <div className="min-w-0">
+                  <p className="break-words font-medium leading-snug text-ink">{i.descricao}</p>
+                  <p className="mt-1 text-xs text-sage">
+                    {formatDateBR(i.vencimento)}
+                    {i.status === "atrasado" ? ` · ${diasDeAtraso(i.vencimento, hoje)}d de atraso` : ""}
+                    {" · "}
+                    {i.origem === "parcela" || i.origem === "emprestimo"
+                      ? `${ROTULO_ORIGEM[i.origem]} ${i.parcela}/${i.parcelaTotal}`
+                      : ROTULO_ORIGEM[i.origem]}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <Money valor={i.valor} fluxo="saida" />
+                  {i.fatura && i.fatura.pago > 0 && i.fatura.restante > 0 && (
+                    <span className="block text-xs text-sage">falta <Money valor={i.fatura.restante} fluxo="neutro" semCor /></span>
+                  )}
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-sage">
+                <span className={`chip ${CHIP_STATUS[i.status]}`}>{ROTULO_STATUS[i.status]}{i.pagoEm ? ` em ${formatDateBR(i.pagoEm)}` : ""}</span>
+                {i.categoria && <span className="break-words">{i.categoriaIcone ?? ""} {i.categoria}</span>}
+                {i.conta && <span className="break-words">· {i.conta}</span>}
+                <span>· {i.dono ?? "Do casal"}</span>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 border-t border-pine/8 pt-2 text-sm" onClick={(e) => e.stopPropagation()}>
+                {i.origem === "fatura" ? (
+                  <a href="/contas#cartoes" className="link-honey">{i.status === "pago" ? "Ver fatura" : "Pagar fatura"}</a>
+                ) : (
+                  <>
+                    <button onClick={() => alternarPago(i)} disabled={ocupado === i.id} className="link-honey disabled:opacity-50">
+                      {i.status === "pago" ? "Desmarcar" : "Marcar pago"}
+                    </button>
+                    {(i.billId || i.groupId) && (
+                      <button onClick={() => abrirEdicaoItem(i)} disabled={ocupado === i.id} className="link-honey disabled:opacity-50">editar</button>
+                    )}
+                    <button onClick={() => excluir(i)} disabled={ocupado === i.id} className="text-sage disabled:opacity-50">apagar</button>
+                  </>
+                )}
+              </div>
+            </article>
+          ))}
+          {!carregando && itens.length === 0 && (
+            <div className="card px-4 py-8 text-center text-sage">
+              {dados?.resumo.quantidade ? "Nenhuma conta com esses filtros." : "Nada a pagar neste mês."}
+            </div>
+          )}
+        </div>
+
         {(dados?.receitas ?? []).length > 0 && (
           <section className="space-y-3">
             <div>
@@ -523,7 +516,7 @@ function ContasAPagar() {
                 ainda não entrou.
               </p>
             </div>
-            <div className="card overflow-x-auto">
+            <div className="card hidden overflow-x-auto md:block">
               <table className="w-full min-w-[640px] text-sm">
                 <thead className="bg-pine/[0.04] text-left text-sage">
                   <tr>
@@ -536,7 +529,11 @@ function ContasAPagar() {
                 </thead>
                 <tbody>
                   {(dados?.receitas ?? []).map((r) => (
-                    <tr key={r.id} className={`border-t border-pine/8 ${r.status === "recebida" ? "opacity-60" : ""}`}>
+                    <tr
+                      key={r.id}
+                      onClick={() => setDetalheReceita(r)}
+                      className={`cursor-pointer border-t border-pine/8 transition-colors hover:bg-pine/[0.03] ${r.status === "recebida" ? "opacity-60" : ""}`}
+                    >
                       <td className="px-4 py-2 whitespace-nowrap">{formatDateBR(r.vencimento)}</td>
                       <td className="px-4 py-2">
                         {r.descricao}
@@ -550,7 +547,10 @@ function ContasAPagar() {
                         {r.recebidoEm && <span className="block text-xs text-sage">em {formatDateBR(r.recebidoEm)}</span>}
                       </td>
                       <td className="px-4 py-2 text-right"><Money valor={r.valor} fluxo="entrada" /></td>
-                      <td className="px-4 py-2 text-right whitespace-nowrap">
+                      <td
+                        className="px-4 py-2 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         {r.status === "recebida" ? (
                           <button onClick={() => alternarRecebida(r)} disabled={ocupado === r.id} className="link-honey disabled:opacity-50">
                             Desmarcar
@@ -566,10 +566,164 @@ function ContasAPagar() {
                 </tbody>
               </table>
             </div>
+
+            <div className="space-y-2 md:hidden">
+              {(dados?.receitas ?? []).map((r) => (
+                <article
+                  key={r.id}
+                  onClick={() => setDetalheReceita(r)}
+                  className={`card cursor-pointer p-3 ${r.status === "recebida" ? "opacity-70" : ""}`}
+                >
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
+                    <div className="min-w-0">
+                      <p className="break-words font-medium leading-snug text-ink">{r.descricao}</p>
+                      <p className="mt-1 text-xs text-sage">{formatDateBR(r.vencimento)} · Receita fixa{r.conta ? ` · ${r.conta}` : ""}</p>
+                    </div>
+                    <div className="shrink-0 text-right"><Money valor={r.valor} fluxo="entrada" /></div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-pine/8 pt-2">
+                    <span className={`chip text-xs ${r.status === "recebida" ? "bg-pine/10 text-pine" : r.status === "atrasada" ? "bg-clay/15 text-clay" : "bg-honey/15 text-honey-deep"}`}>
+                      {r.status === "recebida" ? "Recebida" : r.status === "atrasada" ? "Atrasada" : "A receber"}
+                      {r.recebidoEm ? ` em ${formatDateBR(r.recebidoEm)}` : ""}
+                    </span>
+                    <span onClick={(e) => e.stopPropagation()}>
+                      {r.status === "recebida" ? (
+                        <button onClick={() => alternarRecebida(r)} disabled={ocupado === r.id} className="link-honey text-sm disabled:opacity-50">Desmarcar</button>
+                      ) : (
+                        <button onClick={() => setRecebendo(r)} disabled={ocupado === r.id} className="link-honey text-sm disabled:opacity-50">Marcar recebida</button>
+                      )}
+                    </span>
+                  </div>
+                </article>
+              ))}
+            </div>
           </section>
         )}
 
-        <Recorrencias aoMudar={() => carregar(mes)} />
+        {detalheItem && (
+          <FolhaItem
+            eyebrow={ROTULO_ORIGEM[detalheItem.origem]}
+            titulo={detalheItem.descricao}
+            explicacao={
+              detalheItem.origem === "fatura"
+                ? "É a fatura do cartão vencendo neste mês. As compras já entraram quando foram lançadas; pagar aqui quita a fatura, sem virar gasto novo. Fixa lançada no cartão entra na fatura, não vira conta separada."
+                : detalheItem.status === "pago"
+                ? "Já está pago: o dinheiro já saiu e conta no mês. Marcou errado? Desmarque aqui que volta a ficar em aberto."
+                : detalheItem.status === "atrasado"
+                ? "Venceu e ainda não foi pago: continua contando como pendente até marcar pago."
+                : "Ainda em aberto: entra no pendente do mês e só sai da conta quando marcar pago."
+            }
+            campos={[
+              { rotulo: "Valor", valor: <Money valor={detalheItem.valor} fluxo="saida" /> },
+              { rotulo: "Vencimento", valor: formatDateBR(detalheItem.vencimento) },
+              { rotulo: "Status", valor: ROTULO_STATUS[detalheItem.status] },
+              ...(detalheItem.pagoEm ? [{ rotulo: "Pago em", valor: formatDateBR(detalheItem.pagoEm) }] : []),
+              ...(detalheItem.conta ? [{ rotulo: "Conta/cartão", valor: detalheItem.conta }] : []),
+              ...(detalheItem.categoria ? [{ rotulo: "Categoria", valor: `${detalheItem.categoriaIcone ?? ""} ${detalheItem.categoria}` }] : []),
+              { rotulo: "De quem", valor: detalheItem.dono ?? "Do casal" },
+              ...(detalheItem.parcelaTotal && detalheItem.parcelaTotal > 1
+                ? [{ rotulo: "Parcela", valor: `${detalheItem.parcela}/${detalheItem.parcelaTotal}` }]
+                : []),
+            ]}
+            aoFechar={() => setDetalheItem(null)}
+            acoes={
+              detalheItem.origem === "fatura" ? (
+                <a href="/contas#cartoes" className="btn-primary">
+                  {detalheItem.status === "pago" ? "Ver fatura" : "Pagar fatura"}
+                </a>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn-primary disabled:opacity-60"
+                    disabled={ocupado === detalheItem.id}
+                    onClick={async () => {
+                      await alternarPago(detalheItem);
+                      setDetalheItem(null);
+                    }}
+                  >
+                    {detalheItem.status === "pago" ? "Desmarcar pago" : "Marcar pago"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost disabled:opacity-60"
+                    disabled={ocupado === detalheItem.id}
+                    onClick={() => {
+                      if (detalheItem.billId || detalheItem.groupId) {
+                        abrirEdicaoItem(detalheItem);
+                        setDetalheItem(null);
+                      } else {
+                        avisarSemAcao("Este lançamento avulso se edita no Extrato, tocando na linha dele.");
+                      }
+                    }}
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost text-clay disabled:opacity-60"
+                    disabled={ocupado === detalheItem.id}
+                    onClick={() => {
+                      excluir(detalheItem);
+                      setDetalheItem(null);
+                    }}
+                  >
+                    Apagar
+                  </button>
+                </>
+              )
+            }
+          />
+        )}
+        {detalheReceita && (
+          <FolhaItem
+            eyebrow="Receita fixa"
+            titulo={detalheReceita.descricao}
+            explicacao={
+              detalheReceita.status === "recebida"
+                ? "Já foi recebida: o valor já entrou na conta. Marcou errado? Desmarque aqui que volta a ficar a receber."
+                : "Receita fixa nasce pendente e só credita a conta ao marcar recebida — acerto de divisão não nasce de dinheiro que ainda não entrou."
+            }
+            campos={[
+              { rotulo: "Valor", valor: <Money valor={detalheReceita.valor} fluxo="entrada" /> },
+              { rotulo: "Data", valor: formatDateBR(detalheReceita.vencimento) },
+              { rotulo: "Status", valor: detalheReceita.status === "recebida" ? "Recebida" : detalheReceita.status === "atrasada" ? "Atrasada" : "A receber" },
+              ...(detalheReceita.recebidoEm ? [{ rotulo: "Recebido em", valor: formatDateBR(detalheReceita.recebidoEm) }] : []),
+              ...(detalheReceita.conta ? [{ rotulo: "Conta", valor: detalheReceita.conta }] : []),
+              ...(detalheReceita.categoria ? [{ rotulo: "Categoria", valor: detalheReceita.categoria }] : []),
+            ]}
+            aoFechar={() => setDetalheReceita(null)}
+            acoes={
+              detalheReceita.status === "recebida" ? (
+                <button
+                  type="button"
+                  className="btn-primary disabled:opacity-60"
+                  disabled={ocupado === detalheReceita.id}
+                  onClick={async () => {
+                    await alternarRecebida(detalheReceita);
+                    setDetalheReceita(null);
+                  }}
+                >
+                  Desmarcar recebida
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-primary disabled:opacity-60"
+                  disabled={ocupado === detalheReceita.id}
+                  onClick={() => {
+                    setRecebendo(detalheReceita);
+                    setDetalheReceita(null);
+                  }}
+                >
+                  Marcar recebida
+                </button>
+              )
+            }
+          />
+        )}
+
+        {!focoRecorrencias && <Recorrencias aoMudar={() => carregar(mes)} />}
 
         <Modal
           aberto={editandoItem !== null}
@@ -583,12 +737,9 @@ function ContasAPagar() {
               className="input w-full"
               aria-label="Descrição"
             />
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              value={edicao.amount}
-              onChange={(e) => setEdicao({ ...edicao, amount: e.target.value })}
+            <CampoMoeda
+              valor={edicao.amount}
+              aoMudar={(v) => setEdicao({ ...edicao, amount: v })}
               className="input w-full"
               aria-label="Valor"
             />
@@ -716,8 +867,8 @@ function ContasAPagar() {
               em linha própria: a projeção soma o molde conhecido, sem chutar receita nova.
             </p>
           </div>
-          <div className="card overflow-x-auto">
-            <table className="w-full min-w-[420px] text-sm">
+          <div className="card hidden overflow-x-auto md:block">
+            <table className="w-full min-w-[640px] text-sm">
               <thead className="bg-pine/[0.04] text-left text-sage">
                 <tr>
                   <th className="px-4 py-2 font-medium">Mês</th>
@@ -745,6 +896,26 @@ function ContasAPagar() {
               </tbody>
             </table>
           </div>
+
+          <div className="space-y-2 md:hidden">
+            {(dados?.projecao ?? []).map((p) => (
+              <article key={p.month} className="card p-3">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h3 className="font-medium text-ink">{rotuloMesCurto(p.month)}</h3>
+                  <p className="text-right text-xs text-sage">Líquido<br /><span className="text-sm"><Money valor={p.liquido ?? 0} fluxo="neutro" /></span></p>
+                </div>
+                <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-pine/8 pt-2 text-sm">
+                  <div className="min-w-0"><dt className="text-xs text-sage">Receita fixa</dt><dd className="break-words"><Money valor={p.receitasFixas ?? 0} fluxo="entrada" semCor /></dd></div>
+                  <div className="min-w-0 text-right"><dt className="text-xs text-sage">Total a pagar</dt><dd className="break-words font-medium"><Money valor={p.total} fluxo="saida" /></dd></div>
+                  <div className="min-w-0"><dt className="text-xs text-sage">Contas fixas</dt><dd className="break-words"><Money valor={p.fixas} fluxo="saida" semCor /></dd></div>
+                  <div className="min-w-0 text-right"><dt className="text-xs text-sage">Parcelas</dt><dd className="break-words"><Money valor={p.parcelas} fluxo="saida" semCor /></dd></div>
+                </dl>
+              </article>
+            ))}
+            {(dados?.projecao ?? []).length === 0 && !carregando && (
+              <div className="card px-4 py-8 text-center text-sage">Nada previsto.</div>
+            )}
+          </div>
         </section>
       </main>
     </div>
@@ -754,7 +925,7 @@ function ContasAPagar() {
 // As RECORRENCIAS sao o molde: cada uma vira um lancamento por mes na lista de
 // cima. Editar aqui muda os meses que ainda nao foram gerados; o que ja virou
 // lancamento se edita na propria lista.
-function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
+function Recorrencias({ aoMudar, abrirInicial = false }: { aoMudar: () => void; abrirInicial?: boolean }) {
   type ContaRef = { id: string; name: string; type: string };
   type Bill = {
     id: string;
@@ -785,7 +956,7 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
   const [entidades, setEntidades] = useState<Entity[]>([]);
   const [contas, setContas] = useState<Conta[]>([]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
-  const [aberto, setAberto] = useState(false);
+  const [aberto, setAberto] = useState(abrirInicial);
   const [erro, setErro] = useState("");
   const [salvando, setSalvando] = useState(false);
   const formVazio = {
@@ -822,9 +993,11 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
     }
   }, []);
 
+  // Carrega sempre: o cabecalho mostra quantas recorrencias existem mesmo
+  // com a secao recolhida, para a pessoa saber que o cadastro esta aqui.
   useEffect(() => {
-    if (aberto) carregar();
-  }, [aberto, carregar]);
+    carregar();
+  }, [carregar]);
 
   // Formulario novo ja abre na divisao Casa (Fatia 6), com a primeira
   // conta dela pre-selecionada - visivel e trocavel, nunca trava.
@@ -859,7 +1032,8 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
       accountId: f.accountId || null,
       categoryId: f.categoryId || null,
       name: f.name,
-      amount: parseFloat(f.amount.replace(",", ".")),
+      // Tipo define o sinal: magnitude sempre positiva (salario receita +).
+      amount: Math.abs(lerValorBR(f.amount) ?? 0),
       dueDay: parseInt(f.dueDay, 10),
       inicio: f.inicio || null,
       fim: f.fim || null,
@@ -914,7 +1088,7 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
       accountId: b.accountId ?? b.contaFallback?.id ?? "",
       categoryId: b.categoryId ?? "",
       name: b.name,
-      amount: String(b.amount).replace(".", ","),
+      amount: String(Math.abs(b.amount)).replace(".", ","),
       dueDay: String(b.dueDay),
       inicio: b.inicio ?? "",
       fim: b.fim ?? "",
@@ -966,16 +1140,14 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
       </select>
       <select required value={form.accountId} onChange={(e) => setForm({ ...form, accountId: e.target.value })} className="input" aria-label="Cai em">
         <option value="" disabled>{form.tipo === "receita" ? "Cai em (conta)" : "Cai em (conta ou cartão)"}</option>
-        {contasElegiveis.map((c) => (
-          <option key={c.id} value={c.id}>{c.type === "CARTAO" ? `Cartão ${c.name}` : c.name}</option>
-        ))}
+        <OpcoesContasAgrupadas contas={contasElegiveis} />
       </select>
       <select value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })} className="input" aria-label="Categoria">
         <option value="">Sem categoria</option>
         {categorias.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
       </select>
-      <input required type="number" step="0.01" min="0" placeholder="Valor" value={form.amount}
-        onChange={(e) => setForm({ ...form, amount: e.target.value })} className="input" />
+      <CampoMoeda required placeholder="Valor" valor={form.amount}
+        aoMudar={(v) => setForm({ ...form, amount: v })} className="input" />
       <input required type="number" min="1" max="31" placeholder="Dia" value={form.dueDay}
         onChange={(e) => setForm({ ...form, dueDay: e.target.value })} className="input" />
       <label className="text-xs text-sage">
@@ -990,9 +1162,23 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
   );
 
   return (
-    <section className="space-y-3">
-      <button onClick={() => setAberto((v) => !v)} aria-expanded={aberto} className="eyebrow flex items-center gap-1.5">
-        Contas fixas e receitas que se repetem {aberto ? "▲" : "▼"}
+    <section id="recorrencias" className="scroll-mt-24 space-y-3">
+      <button
+        onClick={() => setAberto((v) => !v)}
+        aria-expanded={aberto}
+        className="card flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-pine/[0.03]"
+      >
+        <span>
+          <span className="block font-serif text-xl text-ink">
+            🔁 Recorrências / fixas cadastradas{bills.length > 0 ? ` (${bills.length})` : ""}
+          </span>
+          <span className="mt-0.5 block text-sm text-sage">
+            Despesas e receitas que se repetem todo mês — salário, aluguel, assinaturas. Toque para {aberto ? "ocultar" : "ver, editar ou cadastrar"}.
+          </span>
+        </span>
+        <span aria-hidden className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pine/8 text-lg font-semibold text-pine">
+          {aberto ? "−" : "+"}
+        </span>
       </button>
 
       {aberto && (
@@ -1014,7 +1200,7 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
 
           <ul className="divide-y divide-pine/8">
             {bills.map((b) => (
-              <li key={b.id} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
+              <li key={b.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 py-3 text-sm sm:flex sm:flex-wrap sm:items-center sm:justify-between sm:py-2">
                 <span className="min-w-0 flex-1">
                   {b.name}
                   <span className={`ml-2 chip text-xs ${b.tipo === "receita" ? "bg-pine/10 text-pine" : "bg-pine/8 text-pine/70"}`}>
@@ -1040,7 +1226,7 @@ function Recorrencias({ aoMudar }: { aoMudar: () => void }) {
                   </span>
                 </span>
                 <Money valor={b.amount} fluxo={b.tipo === "receita" ? "entrada" : "saida"} />
-                <span className="flex flex-wrap gap-2 text-xs">
+                <span className="col-span-2 flex flex-wrap gap-x-4 gap-y-1 text-xs sm:col-auto sm:gap-2">
                   <button onClick={() => abrirEdicao(b)} className="link-honey">editar</button>
                   {b.estado === "ativa" && (
                     <button onClick={() => acaoMolde(b, { ativa: false })} className="link-honey">pausar</button>
@@ -1148,9 +1334,9 @@ function Resumo({
   semCor?: boolean;
 }) {
   return (
-    <div className="card p-4">
+    <div className="card min-w-0 p-3 sm:p-4">
       <p className="eyebrow">{rotulo}</p>
-      <p className="mt-1.5 font-serif text-2xl">
+      <p className="mt-1 break-words font-serif text-xl leading-tight sm:mt-1.5 sm:text-2xl">
         <Money valor={valor} fluxo={fluxo} semCor={semCor} />
       </p>
     </div>

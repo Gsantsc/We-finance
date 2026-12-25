@@ -60,6 +60,9 @@ export const config = {
     "/api/reparo/:path*",
     // 2.2.0 Fatia 3a: Desfazer das exclusoes do dia a dia.
     "/api/exclusoes/:path*",
+    // Paridade: cofrinho CDI persistido.
+    "/api/cofrinho/:path*",
+    "/api/sino/:path*",
     "/reparar/:path*",
   ],
 };
