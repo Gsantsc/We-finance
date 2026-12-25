@@ -6,9 +6,24 @@
 // pelo verificar:migrations. Nada real é tocado: a casa é fictícia
 // e criada neste banco descartável.
 //
-// Régua: receita 9.000 · despesa 4.660 · resultado 4.340 ·
-// a pagar dez 370 · fatura (vence jan) 1.050 · disponível 4.080 ·
-// patrimônio 6.080 · limite restante 8.350 · Acerto Ana 120.
+// Régua: receita 9.000 · despesa 5.030 · resultado 3.970 ·
+// a pagar dez 370 · fatura (vence jan) 850 · fatura seguinte (vence
+// fev) 200 · disponível 4.080 · patrimônio 6.080 · limite restante
+// 8.350 · Acerto Ana 120.
+//
+// DECISÃO DO CLEYTON (2026-12-25): MANTER a regra da paridade com o
+// Meu Controle Financeiro nos 2 pontos em que esta régua divergia da
+// 3.0. A régua foi atualizada para a regra mantida — o código da
+// regra NÃO mudou:
+//  1. Fixa pendente do mês ENTRA na despesa e no resultado do mês
+//     (Luz 250 + Internet 120 = 370): despesa 4.660 → 5.030 e
+//     resultado 4.340 → 3.970. É o comportamento do Meu Controle:
+//     a despesa do mês mostra o mês inteiro, pago ou ainda pendente.
+//  2. Compra no DIA do fechamento vai para a fatura SEGUINTE
+//     (Streaming 200 em 15/12, fechamento dia 15): fatura que vence
+//     em jan 1.050 → 850, e os 200 aparecem na fatura seguinte
+//     (vence fev). É a regra do Meu Controle desde a paridade:
+//     compra no dia do fechamento já entra no ciclo seguinte.
 const repo = await import("../src/lib/repo.ts");
 const {
   createHousehold, createEntity, createAccount, createTransaction,
@@ -60,8 +75,8 @@ await gerarContasFixasDoMes(casaId, "2026-12");
 const dash = await dashboardMonth(casaId, "2026-12");
 const total = (dash.colunas as any[]).find((c) => c.isTotal);
 item("receitaMes", 900000, cents(total.entrou));
-item("despesaMes", 466000, cents(total.saiu), "(só minha parte, pendentes fora)");
-item("resultadoMes", 434000, cents(total.sobra));
+item("despesaMes", 503000, cents(total.saiu), "(só minha parte; fixas pendentes do mês entram — decisão 2026-12-25)");
+item("resultadoMes", 397000, cents(total.sobra));
 
 const ap = await contasAPagarDoMes(casaId, "2026-12");
 const pendentesDez = (ap.itens as any[]).filter((i) => i.status !== "pago").reduce((s, i) => s + cents(i.valor), 0);
@@ -72,7 +87,9 @@ item("comprasCartaoSoltasNoAPagar", 0, soltasCartao, "(quem vence é a fatura)")
 const cartoes = await listCartoes(casaId);
 const cx = (cartoes as any[]).find((c) => c.id === cartaoId);
 const faturaJan = (cx.faturas as any[]).find((f) => f.mesFatura === "2027-01");
-item("faturaAberta", 105000, faturaJan ? cents(faturaJan.total) : -1);
+item("faturaAberta", 85000, faturaJan ? cents(faturaJan.total) : -1, "(compra no dia do fechamento fora — decisão 2026-12-25)");
+const faturaFevRegua = (cx.faturas as any[]).find((f) => f.mesFatura === "2027-02");
+item("faturaSeguinteDiaFechamento", 20000, faturaFevRegua ? cents(faturaFevRegua.total) : -1, "(Streaming 15/12 cai na seguinte)");
 item("limiteRestante", 835000, cents(cx.resumo?.limiteDisponivel));
 
 const saldo = await saldoComprometidoDaCasa(casaId);
@@ -103,7 +120,7 @@ item("ajusteMoveSaldo", 560000, cents(cc2.balance));
 item("ajusteIdentificado", 10000, cents(cc2.composicao.ajustes));
 const dashAjuste = await dashboardMonth(casaId, "2026-12");
 const totalAjuste = (dashAjuste.colunas as any[]).find((c) => c.isTotal);
-item("ajusteForaDoResultado", 434000, cents(totalAjuste.sobra), "(ajuste não é receita)");
+item("ajusteForaDoResultado", 397000, cents(totalAjuste.sobra), "(ajuste não é receita)");
 
 // ---------- Nada nasce pago no futuro ----------
 const hoje = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
