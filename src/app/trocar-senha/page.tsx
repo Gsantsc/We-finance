@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { postJson, mensagemDeErro } from "@/lib/http";
+import { limparCacheSino } from "@/components/SinoNotificacoes";
 
 export default function TrocarSenhaPage() {
   const router = useRouter();
@@ -24,6 +25,7 @@ export default function TrocarSenhaPage() {
       // Trocar a senha derruba TODAS as sessoes (inclusive esta): e a
       // protecao contra alguem com a senha antiga continuar dentro.
       // A pessoa entra de novo, ja com a senha nova.
+      limparCacheSino();
       await signOut({ redirect: false });
       router.push("/login?senha=alterada");
     } catch (err) {

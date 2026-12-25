@@ -73,6 +73,8 @@ export type FiltrosExtrato = {
   status?: StatusExtrato | null;
   categoriaId?: string | null;
   busca?: string | null;
+  valorMinCents?: number | null;
+  valorMaxCents?: number | null;
 };
 
 function semAcento(s: string): string {
@@ -90,21 +92,23 @@ export function aplicarFiltrosExtrato(itens: ItemExtrato[], f: FiltrosExtrato): 
       if (i.contaId !== f.contaId) return false;
     }
     if (f.escopo === "fatura") {
-      if (i.contaId !== f.contaId || i.mesFatura !== f.mesFatura) return false;
+      // Fatura COMPLETA, sempre: quem manda e' a fatura. Periodo,
+      // busca, categoria, tipo, status e faixa de valor NAO cortam
+      // itens dela - senao o PDF sai com total oficial maior que a
+      // soma dos itens exibidos (reclamacao real de 2026-12-23).
+      return i.contaId === f.contaId && i.mesFatura === f.mesFatura;
     }
     if (f.escopo === "divisao") {
       if (i.divisaoId !== f.divisaoId) return false;
     }
-    // No escopo fatura, quem manda e' a fatura: o periodo nao corta
-    // itens dela (uma compra do mes passado pode ser desta fatura).
-    if (f.escopo !== "fatura") {
-      if (f.de && i.data < f.de) return false;
-      if (f.ate && i.data > f.ate) return false;
-    }
+    if (f.de && i.data < f.de) return false;
+    if (f.ate && i.data > f.ate) return false;
     if (f.tipo && i.tipo !== f.tipo) return false;
     if (f.natureza && i.natureza !== f.natureza) return false;
     if (f.status && i.status !== f.status) return false;
     if (f.categoriaId && i.categoriaId !== f.categoriaId) return false;
+    if (f.valorMinCents != null && Math.abs(i.valorCents) < f.valorMinCents) return false;
+    if (f.valorMaxCents != null && Math.abs(i.valorCents) > f.valorMaxCents) return false;
     if (busca) {
       const alvo = semAcento(`${i.descricao} ${i.categoriaNome ?? ""}`);
       if (!alvo.includes(busca)) return false;

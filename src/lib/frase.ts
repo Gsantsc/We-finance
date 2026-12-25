@@ -240,7 +240,7 @@ function acharParcelas(
   if (m && m.index != null) {
     const n = Number(m[1]);
     const v = lerValorBR(m[2]);
-    if (n >= 2 && n <= 360 && v != null && v > 0) {
+    if (n >= 2 && n <= 420 && v != null && v > 0) {
       return {
         n,
         modo: "fixed",
@@ -253,7 +253,7 @@ function acharParcelas(
   m = norm.match(/\b(?:em\s+)?(\d{1,3})\s*(?:x|parcelas?|vezes)\b/);
   if (m && m.index != null) {
     const n = Number(m[1]);
-    if (n >= 2 && n <= 360) {
+    if (n >= 2 && n <= 420) {
       return {
         n,
         modo: "split",
@@ -536,9 +536,8 @@ export function previaParcelasFrase(f: FraseInterpretada): number[] {
   if (f.valorCents == null || f.parcelas <= 1) return f.valorCents != null ? [f.valorCents] : [];
   if (f.modoParcelas === "fixed") return new Array(f.parcelas).fill(f.valorCents);
   const base = Math.floor(f.valorCents / f.parcelas);
-  const partes = new Array(f.parcelas).fill(base);
-  partes[f.parcelas - 1] += f.valorCents - base * f.parcelas;
-  return partes;
+  const resto = f.valorCents - base * f.parcelas;
+  return Array.from({length:f.parcelas},(_,i)=>base+(i<resto?1:0));
 }
 
 export { addMonths };

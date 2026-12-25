@@ -90,6 +90,7 @@ vi.mock("@/lib/repo", () => ({
   excluirLancamento: vi.fn(),
   contasAPagarDoMes: vi.fn(),
   marcarPagamento: vi.fn(),
+  receitasFixasParaSino: vi.fn(),
   projecaoContasAPagar: vi.fn(),
   getHousehold: vi.fn(),
   listHouseholdMembers: vi.fn(),
@@ -121,6 +122,17 @@ vi.mock("@/lib/repo", () => ({
   recusarCandidatoReparo: vi.fn(),
   desfazerReparo: vi.fn(),
   ajustarSaldo: vi.fn(),
+  salvarContatoPessoa: vi.fn(),
+}));
+vi.mock("@/lib/dashboardVisoes", () => ({ visoesDashboard: vi.fn().mockResolvedValue({}) }));
+vi.mock("@/lib/cofrinhoRepo", () => ({
+  estadoCofrinhos: vi.fn(),
+  salvarConfigCofrinho: vi.fn(),
+  sincronizarCofrinhos: vi.fn(),
+}));
+vi.mock("@/lib/backupRestoreDb", () => ({
+  previaRestauracaoBackup: vi.fn(),
+  restaurarBackup: vi.fn(),
 }));
 
 import { getServerSession } from "next-auth";
@@ -146,6 +158,7 @@ import {
   DELETE as DELETE_LANCAMENTO,
 } from "@/app/api/contas-a-pagar/lancamento/route";
 import { GET as GET_LISTA, POST as POST_LISTA } from "@/app/api/contas-a-pagar/lista/route";
+import { POST as POST_SINO_RECEITAS } from "@/app/api/sino/receitas/route";
 import {
   GET as GET_CONTAS,
   POST as POST_CONTAS,
@@ -188,6 +201,8 @@ import {
   DELETE as DELETE_REGRAS,
 } from "@/app/api/regras/route";
 import { GET as GET_RELATORIOS } from "@/app/api/relatorios/route";
+import { GET as GET_VISOES } from "@/app/api/visoes/route";
+import { visoesDashboard } from "@/lib/dashboardVisoes";
 import { POST as POST_SYNC } from "@/app/api/sync/route";
 import { POST as POST_IMPORTAR } from "@/app/api/transacoes/importar/route";
 import { POST as POST_PREVIEW } from "@/app/api/transacoes/importar/preview/route";
@@ -199,6 +214,12 @@ import {
   DELETE as DELETE_TRANSFERENCIAS,
 } from "@/app/api/transferencias/route";
 import { GET as GET_REPARO, POST as POST_REPARO } from "@/app/api/reparo/route";
+import { GET as GET_COFRINHO, POST as POST_COFRINHO } from "@/app/api/cofrinho/route";
+import { POST as POST_DIVIDIR_CONTATO } from "@/app/api/dividir/contato/route";
+import { POST as POST_BACKUP_PREVIEW } from "@/app/api/casa/backup/preview/route";
+import { POST as POST_BACKUP_RESTAURAR } from "@/app/api/casa/backup/restaurar/route";
+import * as cofrinhoRepo from "@/lib/cofrinhoRepo";
+import * as backupRestoreDb from "@/lib/backupRestoreDb";
 
 const CASA_A = "house-a";
 const RECURSO_B = "recurso-da-casa-b";
@@ -219,6 +240,8 @@ const ROTAS_PUBLICAS = [
   // Coletor de violacoes CSP: recebe relatorios do navegador sem sessao e
   // nao le nem escreve dado de casa (so registra a violacao).
   "csp-report",
+  // Contador anonimo agregado: sem sessao, sem dado de casa.
+  "contador",
 ];
 
 // A matriz: rota de dados -> operacoes cobertas pelas sondas abaixo.
@@ -248,12 +271,18 @@ const MATRIZ: Record<string, string[]> = {
   orcamentos: ["ler", "criar/editar (upsert)", "apagar"],
   regras: ["ler", "criar", "editar", "apagar"],
   relatorios: ["ler"],
+  visoes: ["ler (dashboard, casa da sessao)"],
+  "sino/receitas": ["ler (receitas fixas a receber da propria casa)"],
   sync: ["criar (sync Pluggy, allowlist)"],
   transacoes: ["ler", "criar", "editar"],
   "transacoes/importar": ["criar"],
   "transacoes/importar/preview": ["ler (previa)"],
   transferencias: ["ler", "criar", "editar", "apagar"],
   reparo: ["ler", "criar (aplicar/recusar)", "editar (desfazer)"],
+  cofrinho: ["ler (sincroniza)", "editar (config da propria casa)"],
+  "dividir/contato": ["criar/editar (telefone e Pix da pessoa)"],
+  "casa/backup/preview": ["ler (previa da restauracao)"],
+  "casa/backup/restaurar": ["criar (restaurar na propria casa, com confirmacao)"],
 };
 
 function rotasDoDisco(): string[] {
@@ -647,6 +676,8 @@ describe("@security matriz cross-household: escopo sempre e' a casa da sessao", 
     expect(repo.monthlySummary).toHaveBeenCalledWith(CASA_A, expect.anything(), RECURSO_B);
     expect((await GET_MEMBROS()).status).toBe(200);
     expect(repo.listHouseholdMembers).toHaveBeenCalledWith(CASA_A);
+    expect((await GET_VISOES(req("GET", "visoes?mes=2026-12&meses=6"))).status).toBe(200);
+    expect(visoesDashboard).toHaveBeenCalledWith(CASA_A, "2026-12", 6);
   });
 
   it("GET /api/casa e POST /api/casa (setup/pix) so mexem na casa da sessao", async () => {
@@ -726,8 +757,64 @@ describe("@security matriz cross-household: escopo sempre e' a casa da sessao", 
     expect(repo.contasAPagarDoMes).toHaveBeenCalledWith(CASA_A, "2026-12", expect.anything());
     expect((await POST_GERAR(req("POST", "contas-a-pagar/gerar?mes=2026-12"))).status).toBe(200);
     expect(repo.gerarContasFixasDoMes).toHaveBeenCalledWith(CASA_A, "2026-12");
+    expect((await POST_SINO_RECEITAS()).status).toBe(200);
+    expect(repo.receitasFixasParaSino).toHaveBeenCalledWith(CASA_A);
     expect((await GET_TRANSFERENCIAS(req("GET", "transferencias?mes=2026-12"))).status).toBe(200);
     expect(repo.listTransfers).toHaveBeenCalledWith(CASA_A, expect.anything());
+  });
+
+  it("cofrinho, contato da divisao e backup so mexem na casa da sessao", async () => {
+    vi.mocked(cofrinhoRepo.estadoCofrinhos).mockResolvedValue({ contas: [] } as any);
+    vi.mocked(cofrinhoRepo.salvarConfigCofrinho).mockResolvedValue({} as any);
+    vi.mocked(backupRestoreDb.previaRestauracaoBackup).mockResolvedValue({} as any);
+    vi.mocked(backupRestoreDb.restaurarBackup).mockResolvedValue({} as any);
+    expect((await GET_COFRINHO()).status).toBe(200);
+    expect(cofrinhoRepo.estadoCofrinhos).toHaveBeenCalledWith(CASA_A, "user-a");
+    const cfg = await POST_COFRINHO(
+      req("POST", "cofrinho", { accountId: RECURSO_B, pctCdi: 130 })
+    );
+    expect(cfg.status).toBe(200);
+    expect(cofrinhoRepo.salvarConfigCofrinho).toHaveBeenCalledWith(
+      CASA_A,
+      "user-a",
+      expect.objectContaining({ accountId: RECURSO_B })
+    );
+    const contato = await POST_DIVIDIR_CONTATO(
+      req("POST", "dividir/contato", { nome: "Ana Exemplo", telefone: "11 99999-0000" })
+    );
+    expect(contato.status).toBe(200);
+    expect(repo.salvarContatoPessoa).toHaveBeenCalledWith(
+      CASA_A,
+      expect.objectContaining({ nome: "Ana Exemplo" })
+    );
+    const backup = {
+      formato: "we-finance/v1",
+      entidades: [
+        { id: "e1", household_id: "casa-b", name: "Casa", type: "CASA", created_at: "2026-12-01T00:00:00.000Z" },
+      ],
+    };
+    const previa = await POST_BACKUP_PREVIEW(req("POST", "casa/backup/preview", { backup }));
+    expect(previa.status).toBe(200);
+    expect(backupRestoreDb.previaRestauracaoBackup).toHaveBeenCalledWith(
+      CASA_A,
+      "user-a",
+      expect.anything()
+    );
+    // Sem confirmar: true nada restaura.
+    const semConfirmar = await POST_BACKUP_RESTAURAR(
+      req("POST", "casa/backup/restaurar", { backup })
+    );
+    expect(semConfirmar.status).toBe(400);
+    expect(backupRestoreDb.restaurarBackup).not.toHaveBeenCalled();
+    const restaurado = await POST_BACKUP_RESTAURAR(
+      req("POST", "casa/backup/restaurar", { backup, confirmar: true })
+    );
+    expect(restaurado.status).toBe(200);
+    expect(backupRestoreDb.restaurarBackup).toHaveBeenCalledWith(
+      CASA_A,
+      "user-a",
+      expect.anything()
+    );
   });
 
   it("POST /api/sync sem e-mail na allowlist -> 403 (credenciais Pluggy sao globais)", async () => {
