@@ -65,8 +65,11 @@ describe("@regression billCreateSchema", () => {
     expect(billCreateSchema.safeParse({ ...base, dueDay: 32 }).success).toBe(false);
   });
 
-  it("rejeita amount negativo", () => {
-    expect(billCreateSchema.safeParse({ ...base, amount: -1 }).success).toBe(false);
+  it("amount negativo vira magnitude (tipo define o sinal; salario receita +)", () => {
+    const r = billCreateSchema.safeParse({ ...base, tipo: "receita", name: "Salário", amount: -4000 });
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.amount).toBe(4000);
+    expect(billCreateSchema.safeParse({ ...base, amount: 0 }).success).toBe(false);
   });
 
   it("rejeita amount nao finito (NaN/Infinity)", () => {
@@ -219,5 +222,44 @@ describe("importSchema (OFX, 1.3.0)", () => {
     expect(
       importSchema.safeParse({ accountId: "a1", format: "ofx", rows: [{ ...linha, fitid: " " }] }).success
     ).toBe(false);
+  });
+});
+
+import {
+  transactionCreateSchema,
+  transferCreateSchema,
+  transferUpdateSchema,
+} from "@/lib/schemas";
+
+describe("@regression valores de lancamento/transferencia", () => {
+  const tx = { accountId: "a1", description: "Mercado", date: "2026-12-23" };
+  it("lancamento zero ou sub-centavo e' recusado", () => {
+    expect(transactionCreateSchema.safeParse({ ...tx, amount: 0 }).success).toBe(false);
+    expect(transactionCreateSchema.safeParse({ ...tx, amount: -0.001 }).success).toBe(false);
+    expect(transactionCreateSchema.safeParse({ ...tx, amount: -0.01 }).success).toBe(true);
+  });
+  it("receita parcelada nao vira despesa: parcelado so' com amount negativo", () => {
+    expect(
+      transactionCreateSchema.safeParse({ ...tx, amount: 1200, installments: 12, installmentMode: "split" }).success
+    ).toBe(false);
+    expect(
+      transactionCreateSchema.safeParse({ ...tx, amount: -1200, installments: 12, installmentMode: "split" }).success
+    ).toBe(true);
+  });
+  it("split menor que o numero de parcelas nao gera parcela de R$ 0,00", () => {
+    expect(
+      transactionCreateSchema.safeParse({ ...tx, amount: -0.02, installments: 3, installmentMode: "split" }).success
+    ).toBe(false);
+    expect(
+      transactionCreateSchema.safeParse({ ...tx, amount: -0.03, installments: 3, installmentMode: "split" }).success
+    ).toBe(true);
+  });
+  it("transferencia exige pelo menos 1 centavo", () => {
+    const tr = { fromAccountId: "a1", toAccountId: "a2", date: "2026-12-23" };
+    expect(transferCreateSchema.safeParse({ ...tr, amount: 0 }).success).toBe(false);
+    expect(transferCreateSchema.safeParse({ ...tr, amount: 0.001 }).success).toBe(false);
+    expect(transferCreateSchema.safeParse({ ...tr, amount: -10 }).success).toBe(false);
+    expect(transferCreateSchema.safeParse({ ...tr, amount: 0.01 }).success).toBe(true);
+    expect(transferUpdateSchema.safeParse({ groupId: "g1", amount: 0 }).success).toBe(false);
   });
 });

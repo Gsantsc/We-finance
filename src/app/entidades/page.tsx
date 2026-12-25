@@ -3,10 +3,9 @@
 import { useEffect, useState } from "react";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
-import { SkeletonDivisoes } from "@/components/Skeleton";
-import { estadoLista } from "@/lib/carregamento";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
+import FolhaDetalhe from "@/components/FolhaDetalhe";
 
 type Entity = {
   id: string;
@@ -32,10 +31,6 @@ export default function EntidadesPage() {
   const [form, setForm] = useState(formVazio);
   const [editandoId, setEditandoId] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState<string | null>(null);
-  // F5a: esqueleto na primeira carga; "Nenhuma divisao ainda" so depois
-  // que a resposta chega (casa recem-nascida com Casa + Pessoal nao pode
-  // piscar vazio).
-  const [carregandoInicial, setCarregandoInicial] = useState(true);
 
   async function load() {
     try {
@@ -48,8 +43,6 @@ export default function EntidadesPage() {
       setErro("");
     } catch (e) {
       setErro(mensagemDeErro(e));
-    } finally {
-      setCarregandoInicial(false);
     }
   }
 
@@ -91,7 +84,6 @@ export default function EntidadesPage() {
     setEditandoId(ent.id);
     setForm({ name: ent.name, type: ent.type, color: ent.color, ownerId: ent.ownerId ?? "" });
     setShowForm(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function cancelarEdicao() {
@@ -115,35 +107,10 @@ export default function EntidadesPage() {
     }
   }
 
-  return (
-    <div>
-      <NavBar />
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
-        <div className="flex items-center justify-between">
-          <h1 className="font-serif text-3xl text-ink">Casa e pessoas</h1>
-          <button
-            onClick={() => (showForm ? cancelarEdicao() : setShowForm(true))}
-            className="btn-primary"
-          >
-            {showForm ? "Cancelar" : "Nova divisão"}
-          </button>
-        </div>
-        <p className="text-sm text-sage">
-          Cada divisão agrupa contas pela origem do dinheiro: <strong>Casa</strong> (o que é dos
-          dois), <strong>Pessoal</strong> (o que é de um só) ou <strong>PJ</strong> (a empresa).
-          Crie quantas precisar — por exemplo, uma PJ para cada um.
-        </p>
-        <p className="text-sm text-sage">
-          O <strong>dono</strong> decide em que coluna do painel o valor aparece: com dono, entra na
-          coluna daquela pessoa; sem dono, entra na do casal.
-        </p>
-
-        <ErroBanner mensagem={erro} />
-
-        {showForm && (
-          <form
+  const formularioDivisao = (
+    <form
             onSubmit={handleSalvar}
-            className="grid gap-3 card p-5 sm:grid-cols-3"
+            className={editandoId ? "grid gap-3 sm:grid-cols-2" : "grid gap-3 card p-5 sm:grid-cols-3"}
           >
             <input
               required
@@ -179,16 +146,47 @@ export default function EntidadesPage() {
               onChange={(e) => setForm({ ...form, color: e.target.value })}
               className="h-10 w-full rounded-xl border border-pine/15"
             />
-            <button type="submit" className="btn-primary sm:col-span-3">
+            <button type="submit" className={`btn-primary ${editandoId ? "sm:col-span-2" : "sm:col-span-3"}}`}>
               {editandoId ? "Salvar alterações" : "Criar divisão"}
             </button>
           </form>
-        )}
+  );
 
-        {estadoLista(carregandoInicial, entities.length) === "esqueleto" ? (
-          <SkeletonDivisoes />
+  return (
+    <div>
+      <NavBar />
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
+        <div className="flex items-center justify-between">
+          <h1 className="font-serif text-3xl text-ink">Casa e pessoas</h1>
+          <button
+            onClick={() => (showForm ? cancelarEdicao() : setShowForm(true))}
+            className="btn-primary"
+          >
+            {showForm ? "Cancelar" : "Nova divisão"}
+          </button>
+        </div>
+        <p className="text-sm text-sage">
+          Cada divisão agrupa contas pela origem do dinheiro: <strong>Casa</strong> (o que é dos
+          dois), <strong>Pessoal</strong> (o que é de um só) ou <strong>PJ</strong> (a empresa).
+          Crie quantas precisar — por exemplo, uma PJ para cada um.
+        </p>
+        <p className="text-sm text-sage">
+          O <strong>dono</strong> decide em que coluna do painel o valor aparece: com dono, entra na
+          coluna daquela pessoa; sem dono, entra na do casal.
+        </p>
+
+        <ErroBanner mensagem={erro} />
+
+        {showForm && (
+          (editandoId) ? (
+          <FolhaDetalhe tamanho="media" eyebrow="Divisão" titulo="Editar divisão" aoFechar={cancelarEdicao}>
+            {formularioDivisao}
+          </FolhaDetalhe>
         ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          formularioDivisao
+        ))}
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {entities.map((e) => (
             <div key={e.id} className="card p-5">
               <div className="flex items-center gap-2">
@@ -223,13 +221,12 @@ export default function EntidadesPage() {
               </div>
             </div>
           ))}
-          {estadoLista(carregandoInicial, entities.length) === "vazio" && (
+          {entities.length === 0 && (
             <p className="text-sm text-sage">
               Nenhuma divisão ainda. Crie uma em &ldquo;Nova divisão&rdquo;.
             </p>
           )}
         </div>
-        )}
       </main>
     </div>
   );

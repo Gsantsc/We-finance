@@ -23,7 +23,7 @@ export async function DELETE(req: NextRequest) {
     return excluirLancamento(
       householdId,
       id,
-      escopo === "esta_e_futuras" ? "esta_e_futuras" : "so_esta",
+      escopo === "esta_e_futuras" || escopo === "todas" ? escopo : "so_esta",
       session.user.id
     );
   });
