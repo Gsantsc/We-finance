@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { postJson, mensagemDeErro } from "@/lib/http";
+import LogoWe from "@/components/LogoWe";
 
 export default function EsqueciSenhaPage() {
   const [email, setEmail] = useState("");
@@ -28,8 +29,8 @@ export default function EsqueciSenhaPage() {
   return (
     <div className="flex min-h-dvh items-center justify-center px-6 py-14">
       <div className="w-full max-w-sm animate-rise">
-        <Link href="/" className="font-serif text-2xl text-pine">
-          <span className="text-honey">We</span> Finance
+        <Link href="/" className="inline-block leading-none" aria-label="We Finance — início">
+          <LogoWe variante="fundo-claro" className="h-8 w-auto" />
         </Link>
 
         <h1 className="mt-8 font-serif text-3xl text-ink">Esqueci minha senha</h1>

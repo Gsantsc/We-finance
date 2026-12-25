@@ -9,7 +9,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { postJson, mensagemDeErro } from "@/lib/http";
 import { gerarModeloCSV, gerarModeloXLSX, lerCSVParaMatriz, lerXLSXParaMatriz, LIMITE_LINHAS_IMPORTACAO } from "@/lib/modeloImportacao";
-import { parseModeloMatriz, type LinhaModelo, type TipoImportacao } from "@/lib/importacao";
+import { parseModeloMatriz, valorComSinalDoTipo, type LinhaModelo, type TipoImportacao } from "@/lib/importacao";
 import Money from "@/components/Money";
 
 interface LinhaPrevia {
@@ -360,8 +360,9 @@ export default function ImportarModelo() {
                         ))}
                       </select>
                     </td>
-                    <td className={`px-3 py-2 text-right font-semibold tnum ${l.amount < 0 ? "text-clay" : "text-pine-600"}`}>
-                      <Money valor={l.amount} fluxo="auto" />
+                    <td className={`px-3 py-2 text-right font-semibold tnum ${(tiposAjustados[l.indice] ?? l.tipo) === "receita" ? "text-pine-600" : "text-clay"}`}>
+                      {/* Sinal pelo tipo: salario/receita positivo na previa. */}
+                      <Money valor={valorComSinalDoTipo(tiposAjustados[l.indice] ?? l.tipo, l.amount)} fluxo="auto" />
                     </td>
                   </tr>
                 ))}

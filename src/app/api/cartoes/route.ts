@@ -10,6 +10,12 @@ export async function GET(req: NextRequest) {
     const { householdId } = await requireHousehold();
     const accountId = new URL(req.url).searchParams.get("accountId");
     if (accountId) return getFaturasCartao(householdId, accountId);
+    // ?leve=1 (sino): sem composicao de saldo nem itens de fatura -
+    // o payload cai de dezenas de KB para poucos e some a varredura
+    // de historico por cartao. Resumo/faturas identicos.
+    if (new URL(req.url).searchParams.get("leve") === "1") {
+      return { cartoes: await listCartoes(householdId, { leve: true }) };
+    }
     return { cartoes: await listCartoes(householdId) };
   });
 }
