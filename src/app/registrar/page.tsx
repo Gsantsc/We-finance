@@ -4,12 +4,12 @@ import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { postJson, mensagemDeErro } from "@/lib/http";
+import LogoWe from "@/components/LogoWe";
 
 function Wordmark() {
   return (
-    <Link href="/" className="flex items-baseline justify-center gap-1.5 leading-none">
-      <span className="font-serif text-3xl italic text-honey-deep">We</span>
-      <span className="font-serif text-3xl text-pine">Finance</span>
+    <Link href="/" className="flex justify-center leading-none" aria-label="We Finance — início">
+      <LogoWe variante="fundo-claro" className="h-9 w-auto" />
     </Link>
   );
 }

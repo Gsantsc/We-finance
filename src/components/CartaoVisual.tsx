@@ -1,12 +1,15 @@
 "use client";
 
 import { useState } from "react";
+import CampoMoeda from "./CampoMoeda";
 import Link from "next/link";
 import { postJson, mensagemDeErro } from "@/lib/http";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
 import { formatDateBR } from "@/lib/formato";
 import Money from "./Money";
 import ErroBanner from "./ErroBanner";
+import OpcoesContasAgrupadas from "./OpcoesContas";
+import { avisarSemAcao } from "./AvisoSemAcao";
 
 export type ItemFatura = {
   id: string;
@@ -19,6 +22,8 @@ export type ItemFatura = {
   estornoDeId?: string | null;
   categoria?: string | null;
   categoriaIcone?: string | null;
+  /** Legado importado futuro/pré-D0: some ao restaurar o backup de novo. */
+  legado?: boolean;
 };
 
 export type Fatura = {
@@ -28,6 +33,10 @@ export type Fatura = {
   total: number;
   pago: number;
   restante: number;
+  /** Parte do total que é legado importado aguardando limpeza do restore. */
+  legado?: number;
+  /** Restante sem o legado: decide vencida/alerta do sino. */
+  restanteReal?: number;
   status: "aberta" | "fechada" | "vencida" | "parcial" | "paga" | "futura";
   itens: ItemFatura[];
 };
@@ -102,6 +111,8 @@ export default function CartaoVisual({
   const [erro, setErro] = useState("");
   const [pagandoFatura, setPagandoFatura] = useState<string | null>(null);
   const [estornando, setEstornando] = useState<ItemFatura | null>(null);
+  const [filtroFatura, setFiltroFatura] = useState<"a_pagar"|"pagos"|"todas">("a_pagar");
+  const [mesSel, setMesSel] = useState<string>("");
 
   const resumo = cartao.resumo;
   const faturaAtual = resumo?.faturaAberta ?? resumo?.faturaAPagar ?? null;
@@ -270,7 +281,15 @@ export default function CartaoVisual({
               Nenhuma compra neste cartão ainda. As faturas aparecem aqui conforme você lança.
             </p>
           )}
-          {cartao.faturas.map((f) => (
+          <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Filtrar faturas">
+            {([["a_pagar","A pagar"],["pagos","Pagos"],["todas","Todas"]] as const).map(([v,r])=>(
+              <button key={v} role="tab" aria-selected={filtroFatura===v} onClick={()=>setFiltroFatura(v)} className={`chip px-3 py-1.5 ${filtroFatura===v?"bg-pine text-cream":"bg-pine/[0.06] text-ink/75"}`}>{r}</button>))}
+            <select aria-label="Mês da fatura" value={mesSel} onChange={e=>setMesSel(e.target.value)} className="input w-auto py-1.5">
+              <option value="">Todos os meses</option>
+              {cartao.faturas.map(f=><option key={f.mesFatura} value={f.mesFatura}>{nomeMes(f.mesFatura)}</option>)}
+            </select>
+          </div>
+          {cartao.faturas.filter(f=>(!mesSel||f.mesFatura===mesSel)&&(filtroFatura==="todas"||(filtroFatura==="pagos"?f.status==="paga":f.restante>0))).map((f) => (
             <div key={f.mesFatura} className="card overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
                 <div>
@@ -307,19 +326,49 @@ export default function CartaoVisual({
                     <span className={`font-medium tabular-nums ${item.tipo === "estorno" ? "text-pine-600" : ""}`}>
                       <Money valor={item.tipo === "estorno" ? Math.abs(item.valor) : item.valor} fluxo={item.tipo === "estorno" ? "entrada" : "neutro"} semCor={item.tipo !== "estorno"} />
                     </span>
-                    {item.tipo === "compra" && (
+                    {item.tipo === "estorno" ? (
                       <button
                         type="button"
-                        onClick={() => {
-                          setEstornando(item);
-                          setPagandoFatura(null);
-                          setErro("");
-                        }}
+                        onClick={() =>
+                          avisarSemAcao(
+                            "Isso já é o estorno — o dinheiro já voltou para a fatura. Para desfazer, apague este estorno no Extrato."
+                          )
+                        }
                         className="btn-ghost text-xs"
                       >
                         Estornar
                       </button>
-                    )}
+                    ) : (() => {
+                      const jaEstornado = f.itens
+                        .filter((i) => i.tipo === "estorno" && i.estornoDeId === item.id)
+                        .reduce((soma, i) => soma + Math.abs(i.valor), 0);
+                      const faltaEstornar = item.valor - jaEstornado;
+                      return faltaEstornar <= 0.001 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            avisarSemAcao(
+                              "Esta compra já foi estornada por completo — não há mais valor para devolver."
+                            )
+                          }
+                          className="btn-ghost text-xs"
+                        >
+                          Estornar
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEstornando(item);
+                            setPagandoFatura(null);
+                            setErro("");
+                          }}
+                          className="btn-ghost text-xs"
+                        >
+                          Estornar
+                        </button>
+                      );
+                    })()}
                   </li>
                 ))}
                 {f.itens.length === 0 && (
@@ -359,7 +408,7 @@ export default function CartaoVisual({
                   >
                     PDF da fatura
                   </a>
-                  {f.restante > 0 && (
+                  {f.restante > 0 ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -370,6 +419,20 @@ export default function CartaoVisual({
                       className="btn-primary"
                     >
                       {pagandoFatura === f.mesFatura ? "Cancelar" : "Pagar fatura"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        avisarSemAcao(
+                          f.total > 0
+                            ? "Esta fatura já está paga — não há nada para pagar aqui."
+                            : "Esta fatura não tem compras — não há nada para pagar aqui."
+                        )
+                      }
+                      className="btn-ghost text-sm"
+                    >
+                      Fatura já paga
                     </button>
                   )}
                 </span>
@@ -396,7 +459,7 @@ export default function CartaoVisual({
   );
 }
 
-function PagarFaturaForm({
+export function PagarFaturaForm({
   cartao,
   fatura,
   contas,
@@ -452,16 +515,12 @@ function PagarFaturaForm({
         <span className="mb-1 block text-sage">Pagar com</span>
         <select value={deContaId} onChange={(e) => setDeContaId(e.target.value)} className="input w-full">
           <option value="">Escolha a conta</option>
-          {origens.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
+          <OpcoesContasAgrupadas contas={origens} />
         </select>
       </label>
       <label className="text-sm">
         <span className="mb-1 block text-sage">Valor (pode ser parte da fatura)</span>
-        <input value={valor} onChange={(e) => setValor(e.target.value)} inputMode="decimal" className="input w-full" />
+        <CampoMoeda valor={valor} aoMudar={setValor} className="input w-full" />
       </label>
       <label className="text-sm">
         <span className="mb-1 block text-sage">Data do pagamento</span>
@@ -483,7 +542,7 @@ function PagarFaturaForm({
   );
 }
 
-function EstornoForm({
+export function EstornoForm({
   item,
   fatura,
   aoSalvar,
@@ -544,7 +603,7 @@ function EstornoForm({
       </p>
       <label className="text-sm">
         <span className="mb-1 block text-sage">Valor devolvido</span>
-        <input value={valor} onChange={(e) => setValor(e.target.value)} inputMode="decimal" className="input w-full" />
+        <CampoMoeda valor={valor} aoMudar={setValor} className="input w-full" />
       </label>
       <label className="text-sm">
         <span className="mb-1 block text-sage">Data do estorno</span>

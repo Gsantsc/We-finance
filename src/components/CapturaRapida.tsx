@@ -1,6 +1,8 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { formatarDinheiro } from "@/lib/dinheiro";
+import CampoMoeda from "./CampoMoeda";
 import ErroBanner from "./ErroBanner";
 import DivisaoForm, { payloadDivisao, type ParticipanteForm } from "./DivisaoForm";
 import { postJson, mensagemDeErro } from "@/lib/http";
@@ -14,11 +16,16 @@ import {
 import { formatDateBR } from "@/lib/formato";
 import { divisaoPadraoFixa, type DivisaoResumo } from "@/lib/divisoes";
 import Money from "./Money";
+import { PreviaSaldosTransferencia } from "./TransferirForm";
+import OpcoesContasAgrupadas from "./OpcoesContas";
+import PopupCobrancaDivisao, { type CobrancaDivisao } from "./PopupCobrancaDivisao";
+import { dividirValorCents } from "@/lib/divisao";
 
 type Account = {
   id: string;
   name: string;
   type?: string;
+  balance?: number;
   entity?: { id: string; name: string } | null;
 };
 type Category = { id: string; name: string; icon: string; isIncome?: boolean };
@@ -91,6 +98,7 @@ export default function CapturaRapida({
     entityId: "",
   });
   const [dividir, setDividir] = useState(false);
+  const [cobranca, setCobranca] = useState<CobrancaDivisao | null>(null);
   const [participantes, setParticipantes] = useState<ParticipanteForm[]>([]);
 
   // Divisoes da casa (Fatia 6): vem da pagina; as derivadas das contas
@@ -200,7 +208,7 @@ export default function CapturaRapida({
   const resumoEntendi = useMemo(() => {
     if (!previa) return "";
     const partes: string[] = [ROTULO_TIPO[form.tipo]];
-    if (totalCents > 0) partes.push(`de ${(totalCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}`);
+    if (totalCents > 0) partes.push(`de ${formatarDinheiro(totalCents / 100, "neutro")}`);
     if (form.descricao) partes.push(`“${form.descricao}”`);
     partes.push(`em ${formatDateBR(form.data)}`);
     const conta = contas.find((c) => c.id === form.accountId);
@@ -279,7 +287,15 @@ export default function CapturaRapida({
           installmentMode: form.tipo === "gasto" && form.parcelas > 1 ? form.modoParcelas : undefined,
           divisao: payloadDivisao(dividir, participantes),
         });
-        aoSalvar(form.tipo === "gasto" ? "Gasto lançado. ✓" : "Receita lançada. ✓");
+        const payloadDiv = form.tipo === "gasto" ? payloadDivisao(dividir, participantes) : null;
+        if (payloadDiv) {
+          try {
+            const { partes } = dividirValorCents(totalCents, payloadDiv.participantes.map((x) => ({ nome: x.nome, valorCents: x.valor == null ? null : Math.round(x.valor * 100) })));
+            setCobranca({ descricao: form.descricao.trim(), data: form.data, totalCents, parcelas: form.parcelas, partes });
+          } catch { aoSalvar("Gasto lançado. ✓"); }
+        } else {
+          aoSalvar(form.tipo === "gasto" ? "Gasto lançado. ✓" : "Receita lançada. ✓");
+        }
       }
       setFrase("");
       setPrevia(null);
@@ -375,12 +391,11 @@ export default function CapturaRapida({
               </select>
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="cap-valor" className="eyebrow">Valor (R$)</label>
-              <input
+              <label htmlFor="cap-valor" className="eyebrow">Valor</label>
+              <CampoMoeda
                 id="cap-valor"
-                inputMode="decimal"
-                value={form.valor}
-                onChange={(e) => setForm({ ...form, valor: e.target.value })}
+                valor={form.valor}
+                aoMudar={(v) => setForm({ ...form, valor: v })}
                 className="input"
               />
             </div>
@@ -415,9 +430,7 @@ export default function CapturaRapida({
                   className="input"
                 >
                   <option value="" disabled>Escolher conta</option>
-                  {contas.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}{c.entity ? ` (${c.entity.name})` : ""}</option>
-                  ))}
+                  <OpcoesContasAgrupadas contas={contas} />
                 </select>
               </div>
             )}
@@ -431,10 +444,17 @@ export default function CapturaRapida({
                   className="input"
                 >
                   <option value="" disabled>Conta de destino</option>
-                  {contas.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}{c.entity ? ` (${c.entity.name})` : ""}</option>
-                  ))}
+                  <OpcoesContasAgrupadas contas={contas} />
                 </select>
+              </div>
+            )}
+            {form.tipo === "transferencia" && (
+              <div className="sm:col-span-2">
+                <PreviaSaldosTransferencia
+                  origem={contas.find((c) => c.id === form.accountId)}
+                  destino={contas.find((c) => c.id === form.toAccountId)}
+                  valor={lerValorBR(form.valor) ?? 0}
+                />
               </div>
             )}
             {form.tipo === "conta_fixa" && entidades.length === 0 && (
@@ -531,7 +551,7 @@ export default function CapturaRapida({
                   <p className="text-xs text-sage">
                     {form.parcelas}x de <Money valor={parcelasPrevia[0] / 100} fluxo="neutro" semCor />
                     {parcelasPrevia[parcelasPrevia.length - 1] !== parcelasPrevia[0] &&
-                      ` (última de ${(parcelasPrevia[parcelasPrevia.length - 1] / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })})`}
+                      ` (última de ${formatarDinheiro(parcelasPrevia[parcelasPrevia.length - 1] / 100, "neutro")})`}
                   </p>
                 )}
               </div>
@@ -565,6 +585,12 @@ export default function CapturaRapida({
             Nada foi salvo ainda — o lançamento só entra quando você confirma.
           </p>
         </div>
+      )}
+      {cobranca && (
+        <PopupCobrancaDivisao
+          cobranca={cobranca}
+          aoFechar={() => { setCobranca(null); aoSalvar("Gasto lançado. ✓"); }}
+        />
       )}
     </section>
   );
