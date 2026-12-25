@@ -1,14 +1,12 @@
 // Regras de negocio puras (sem I/O), extraidas de repo.ts e das telas para
 // poderem ser testadas isoladamente do banco e do React.
 
-// Divide um total (em CENTAVOS) em n parcelas inteiras. O resto da divisao vai
-// para a ULTIMA parcela, entao a soma das parcelas bate exatamente com o total
-// (1000,00 em 3x -> 33333, 33333, 33334). Nunca deixa o float resolver.
+// Divide um total (em CENTAVOS) em n parcelas inteiras. O resto vai nas
+// PRIMEIRAS parcelas (paridade Meu Controle): 1000,00 em 3x -> 33334, 33333, 33333.
 export function splitInstallmentCents(totalCents: number, n: number): number[] {
   const base = Math.floor(totalCents / n);
-  const parts = new Array(n).fill(base);
-  parts[n - 1] += totalCents - base * n;
-  return parts;
+  const resto = totalCents - base * n;
+  return Array.from({ length: n }, (_, i) => base + (i < resto ? 1 : 0));
 }
 
 // Repete o valor informado em cada parcela. Usado quando o usuario ja esta
@@ -98,7 +96,8 @@ export function addMonths(dateOnly: string, k: number): string {
 // 1.5, porque ele para no primeiro caractere invalido. Como o app EXIBE dinheiro
 // em pt-BR, o usuario digita do jeito que le na tela.
 export function lerValorBR(entrada: string): number | null {
-  const limpo = entrada.trim().replace(/\s/g, "").replace(/R\$/gi, "");
+  // Simbolo de moeda colado ("R$ 2.000,00", "-R$ 20", "$20") nao e' numero.
+  const limpo = entrada.trim().replace(/\s/g, "").replace(/R\$|[$€£]/gi, "");
   if (!limpo) return null;
 
   // "10.000" e' dez mil em pt-BR e dez em en - o ponto e' ambiguo. Regra:
@@ -107,14 +106,35 @@ export function lerValorBR(entrada: string): number | null {
   //   3) qualquer outra  -> o ponto e' decimal ("1500.50")
   // O app exibe dinheiro em pt-BR, entao o caso 2 tem que ganhar do 3: quem
   // digita "10.000" esta copiando o que le na tela.
-  const normalizado = limpo.includes(",")
-    ? limpo.replace(/\./g, "").replace(",", ".")
-    : /^-?\d{1,3}(\.\d{3})+$/.test(limpo)
-    ? limpo.replace(/\./g, "")
-    : limpo;
+  // Grupo de milhar malformado ("12.34,56", "1.234,56.78", "1,234.56")
+  // devolve null em vez de virar outro numero calado.
+  let normalizado: string;
+  if (limpo.includes(",")) {
+    if (!/^[+-]?(\d{1,3}(\.\d{3})+|\d+)?,\d*$/.test(limpo)) return null;
+    normalizado = limpo.replace(/\./g, "").replace(",", ".");
+  } else if (/^[+-]?\d{1,3}(\.\d{3})+$/.test(limpo)) {
+    normalizado = limpo.replace(/\./g, "");
+  } else {
+    if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(limpo)) return null;
+    normalizado = limpo;
+  }
 
-  if (!/^-?\d*\.?\d+$/.test(normalizado)) return null;
   const n = Number(normalizado);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Le percentual/taxa digitado ("110", "110,5", "0,0508", "0.050").
+ * Diferente de dinheiro, aqui um ponto so' e' SEMPRE decimal: a regra
+ * de milhar do lerValorBR transformava a taxa "0.050" em 50 (% ao dia).
+ * Com virgula, vale a grafia pt-BR ("1.234,56" = 1234.56).
+ */
+export function lerValorDecimal(entrada: string): number | null {
+  const limpo = entrada.trim().replace(/\s/g, "").replace(/%$/, "");
+  if (!limpo) return null;
+  if (limpo.includes(",")) return lerValorBR(limpo);
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(limpo)) return null;
+  const n = Number(limpo);
   return Number.isFinite(n) ? n : null;
 }
 
@@ -186,7 +206,7 @@ export function resumoDoMes(e: ResumoEntrada) {
   const saiu = e.parcelas + e.contasFixas + outrosGastos; // === e.despesas
   const guardado = e.aportes;
 
-  return { outrasEntradas, outrosGastos, entrou, saiu, guardado, sobra: entrou - saiu - guardado };
+  return { outrasEntradas, outrosGastos, entrou, saiu, guardado, sobra: entrou - saiu }; // guardado é linha separada, não reduz resultado
 }
 
 export type BillStatus = {
@@ -220,6 +240,26 @@ export function billStatus(dueDay: number, lastPaidAt: string | null, hoje = new
     diasAteVencer: pagoEsteMes ? null : dia - diaHoje,
     vencimentoISO: vencimento.toISOString().slice(0, 10),
   };
+}
+
+export type VigenciaFixa = {
+  ativa?: boolean | null;
+  inicio?: string | null; // 'YYYY-MM'
+  fim?: string | null;
+  gerarAPartirDe?: string | null;
+};
+
+/**
+ * A fixa vale neste mes? Fixa que ainda nao comecou (inicio/gerar a
+ * partir de no futuro, ex.: importada pre-D0/futura), ja encerrou ou
+ * esta pausada nunca aparece como vencida no sino/contas.
+ */
+export function fixaVigenteNoMes(fixa: VigenciaFixa, mes: string): boolean {
+  if (fixa.ativa === false) return false;
+  if (fixa.inicio && fixa.inicio > mes) return false;
+  if (fixa.gerarAPartirDe && fixa.gerarAPartirDe > mes) return false;
+  if (fixa.fim && fixa.fim < mes) return false;
+  return true;
 }
 
 // Vencidas primeiro, depois pendentes, pagas por ultimo; dentro de cada grupo, por dia.

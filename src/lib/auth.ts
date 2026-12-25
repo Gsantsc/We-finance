@@ -1,12 +1,7 @@
 import { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
-import {
-  getUserByEmail,
-  getUserById,
-  getHouseholdIdForUser,
-  usuarioTemCasaApagada,
-} from "./repo";
+import { getUserByEmail, sessaoDoUsuario } from "./repo";
 import { rateLimitExcedido, rateLimitLimpar, rateLimitRegistrarFalha } from "./ratelimit";
 
 // Hash de senha inexistente: comparado quando o email nao esta cadastrado,
@@ -99,18 +94,19 @@ export const authOptions: NextAuthOptions = {
         token.id = (user as any).id;
         token.mustChangePassword = (user as any).mustChangePassword;
         token.sv = (user as any).sessionVersion;
-        token.householdId = await getHouseholdIdForUser((user as any).id);
         // Casa apagada na graca (2.2.0 Fatia 3a): sem householdId, mas
         // com a marca que faz o requireHousehold responder 404 e a
         // tela de entrada oferecer o Restaurar.
-        token.casaApagada =
-          !token.householdId &&
-          (await usuarioTemCasaApagada((user as any).id));
+        const sessao = await sessaoDoUsuario((user as any).id);
+        token.householdId = sessao?.householdId ?? null;
+        token.casaApagada = sessao?.casaApagada ?? false;
         return token;
       }
       if (!token.id) return token;
 
-      const fresh = await getUserById(token.id as string);
+      // Uma consulta so (usuario + casa + casa apagada): eram 2-3
+      // sequenciais em toda leitura de sessao.
+      const fresh = await sessaoDoUsuario(token.id as string);
       // Usuario sumiu ou a versao da sessao mudou: token revogado.
       // Devolver claims vazios (nunca null: o NextAuth v4 lanca
       // JWT_SESSION_ERROR com null) faz o cookie ser regravado sem
@@ -120,10 +116,8 @@ export const authOptions: NextAuthOptions = {
         return {};
       }
       token.mustChangePassword = !!fresh.mustChangePassword;
-      token.householdId = await getHouseholdIdForUser(token.id as string);
-      token.casaApagada =
-        !token.householdId &&
-        (await usuarioTemCasaApagada(token.id as string));
+      token.householdId = fresh.householdId;
+      token.casaApagada = fresh.casaApagada;
       return token;
     },
     async session({ session, token }) {
