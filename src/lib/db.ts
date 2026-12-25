@@ -32,13 +32,22 @@ export const sql: postgres.Sql =
     // espalhar. Foi exatamente o que aconteceu ao somar mais consultas
     // paralelas ao painel, e derrubou /api/dashboard com 500.
     prepare: false,
-    // Tamanho do pool por instancia. Sem a variavel, vale o padrao do
-    // postgres.js (10). DATABASE_POOL_MAX=1 e usado na validacao com
-    // banco descartavel de conexao unica (PGlite); em producao, quem
-    // limita conexoes de verdade e o pooler do Supabase.
+    // Tamanho do pool por instancia. A onda do Inicio dispara ~15
+    // consultas em paralelo (dashboard + sino + acerto disputando a
+    // mesma instancia): com max=5 elas faziam fila atras do pool e o
+    // tempo virava (consultas/5) x RTT do banco. 10 e o padrao do
+    // postgres.js e quem limita conexoes de verdade e o pooler de
+    // transacao do Supabase, que multiplexa. DATABASE_POOL_MAX=1 e
+    // usado na validacao com banco descartavel de conexao unica
+    // (PGlite).
     max: process.env.DATABASE_POOL_MAX
       ? Number(process.env.DATABASE_POOL_MAX)
-      : undefined,
+      : 10,
+    // 60s (era 20s): voltar ao app depois de ~1 min nao paga handshake
+    // TLS novo em cada conexao da onda. Socket morto no freeze
+    // serverless e detectado e reconectado pelo postgres.js.
+    idle_timeout: 60,
+    connect_timeout: 10,
   });
 if (!globalForDb._sql) globalForDb._sql = sql;
 

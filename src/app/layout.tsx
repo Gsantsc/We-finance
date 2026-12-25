@@ -3,6 +3,7 @@ import { Instrument_Serif, Hanken_Grotesk } from "next/font/google";
 import "./globals.css";
 import Providers from "./providers";
 import RegistrarSW from "@/components/RegistrarSW";
+import AvisoSemAcao from "@/components/AvisoSemAcao";
 
 // Serifa editorial: assina a marca e veste os numeros (dinheiro como manchete).
 const serif = Instrument_Serif({
@@ -20,17 +21,59 @@ const sans = Hanken_Grotesk({
   display: "swap",
 });
 
+// Splash do app instalado no iPhone/iPad: o "We" dourado sobre o
+// verde-pinho, um arquivo por tamanho de tela (public/splash, gerados por
+// `npm run icones`). No Android o splash sai do manifest (icone + fundo).
+const SPLASH_IOS: { arquivo: string; largura: number; altura: number; dpr: number }[] = [
+  { arquivo: "splash-1290x2796.png", largura: 430, altura: 932, dpr: 3 },
+  { arquivo: "splash-1179x2556.png", largura: 393, altura: 852, dpr: 3 },
+  { arquivo: "splash-1284x2778.png", largura: 428, altura: 926, dpr: 3 },
+  { arquivo: "splash-1170x2532.png", largura: 390, altura: 844, dpr: 3 },
+  { arquivo: "splash-1242x2688.png", largura: 414, altura: 896, dpr: 3 },
+  { arquivo: "splash-1125x2436.png", largura: 375, altura: 812, dpr: 3 },
+  { arquivo: "splash-828x1792.png", largura: 414, altura: 896, dpr: 2 },
+  { arquivo: "splash-750x1334.png", largura: 375, altura: 667, dpr: 2 },
+  { arquivo: "splash-640x1136.png", largura: 320, altura: 568, dpr: 2 },
+  { arquivo: "splash-1536x2048.png", largura: 768, altura: 1024, dpr: 2 },
+  { arquivo: "splash-1668x2388.png", largura: 834, altura: 1194, dpr: 2 },
+  { arquivo: "splash-2048x2732.png", largura: 1024, altura: 1366, dpr: 2 },
+];
+
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXTAUTH_URL || "https://wefinance-clone-cleyton.vercel.app"),
   title: "We Finance",
   description: "As finanças da casa, do casal e de cada um - no mesmo lugar.",
-  manifest: "/manifest.webmanifest",
+  manifest: "/manifest-we-v2.webmanifest",
   applicationName: "We Finance",
   icons: {
     icon: [
-      { url: "/icone-192.png", sizes: "192x192", type: "image/png" },
-      { url: "/icone-512.png", sizes: "512x512", type: "image/png" },
+      { url: "/favicon-we-v2.svg", type: "image/svg+xml" },
+      { url: "/favicon-we-v2-32.png", sizes: "32x32", type: "image/png" },
+      { url: "/favicon-we-v2-16.png", sizes: "16x16", type: "image/png" },
+      { url: "/icone-we-v2-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icone-we-v2-512.png", sizes: "512x512", type: "image/png" },
     ],
-    apple: "/apple-touch-icon.png",
+    shortcut: "/favicon-we-v2.ico",
+    apple: [{ url: "/apple-touch-icon-we-v2.png", sizes: "180x180", type: "image/png" }],
+  },
+  openGraph: {
+    title: "We Finance",
+    description: "As finanças da casa, do casal e de cada um - no mesmo lugar.",
+    type: "website",
+    images: [
+      {
+        url: "/logo-we-simbolo-escuro.png",
+        width: 1024,
+        height: 1024,
+        alt: "We Finance",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary",
+    title: "We Finance",
+    description: "As finanças da casa, do casal e de cada um - no mesmo lugar.",
+    images: ["/logo-we-simbolo-escuro.png"],
   },
   appleWebApp: {
     // "default": barra de status com texto escuro legivel sobre o marfim do app
@@ -38,6 +81,12 @@ export const metadata: Metadata = {
     capable: true,
     title: "We Finance",
     statusBarStyle: "default",
+    startupImage: SPLASH_IOS.map(({ arquivo, largura, altura, dpr }) => ({
+      url: `/splash/${arquivo}`,
+      media:
+        `(device-width: ${largura}px) and (device-height: ${altura}px) ` +
+        `and (-webkit-device-pixel-ratio: ${dpr}) and (orientation: portrait)`,
+    })),
   },
   formatDetection: { telephone: false },
   other: {
@@ -49,7 +98,12 @@ export const viewport: Viewport = {
   themeColor: "#1C3A31",
   width: "device-width",
   initialScale: 1,
+  // Sem maximumScale/userScalable: pinca de zoom livre (acessibilidade).
+  // O zoom acidental de toque duplo some via touch-action no CSS.
   viewportFit: "cover",
+  // Teclado aberto encolhe a area visivel (dvh) em vez de cobrir o
+  // formulario/folha; no iOS a folha acompanha o visualViewport.
+  interactiveWidget: "resizes-content",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -58,6 +112,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-dvh bg-ivory text-ink antialiased">
         <Providers>{children}</Providers>
         <RegistrarSW />
+        <AvisoSemAcao />
       </body>
     </html>
   );
