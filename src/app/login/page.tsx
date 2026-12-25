@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { signIn, getSession } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
+import LogoWe from "@/components/LogoWe";
 
 const avisosConfirmacao: Record<string, { texto: string; ok: boolean }> = {
   ok: { texto: "Email confirmado! Entre com a senha temporaria Muda@123.", ok: true },
@@ -296,9 +297,8 @@ function BrandPanel() {
         className="pointer-events-none absolute -right-24 -top-24 h-96 w-96 rounded-full"
         style={{ background: "radial-gradient(circle, rgba(231,183,90,0.16), transparent 70%)" }}
       />
-      <Link href="/" className="flex items-baseline gap-1.5 leading-none">
-        <span className="font-serif text-3xl italic text-honey-soft">We</span>
-        <span className="font-serif text-3xl">Finance</span>
+      <Link href="/" className="leading-none" aria-label="We Finance — início">
+        <LogoWe variante="fundo-escuro" className="h-9 w-auto" />
       </Link>
 
       <div className="relative hidden max-w-md lg:block">

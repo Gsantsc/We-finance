@@ -9,7 +9,7 @@
 // focavel) e volta para quem abriu ao fechar, Esc fecha SEM executar
 // a acao, clique no fundo fecha. Tab fica preso dentro do modal.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export default function Modal({
   aberto,
@@ -24,10 +24,25 @@ export default function Modal({
 }) {
   const caixaRef = useRef<HTMLDivElement>(null);
   const focoAnteriorRef = useRef<Element | null>(null);
+  // aoFechar inline muda a cada render do pai; depender dele no efeito
+  // roubava o foco (e fechava o teclado) a cada tecla digitada.
+  const aoFecharRef = useRef(aoFechar);
+  aoFecharRef.current = aoFechar;
+  // Area visivel de verdade (teclado aberto encolhe; ver FolhaDetalhe).
+  const [visivel, setVisivel] = useState<{ altura: number; topo: number } | null>(null);
 
   useEffect(() => {
     if (!aberto) return;
     focoAnteriorRef.current = document.activeElement;
+    const overflowAnterior = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const vv = window.visualViewport;
+    const medir = () => {
+      if (vv) setVisivel({ altura: vv.height, topo: vv.offsetTop });
+    };
+    medir();
+    vv?.addEventListener("resize", medir);
+    vv?.addEventListener("scroll", medir);
     const caixa = caixaRef.current;
     const focaveis = caixa?.querySelectorAll<HTMLElement>(
       'button:not([disabled]), input:not([disabled]), [href], select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -37,7 +52,7 @@ export default function Modal({
     function aoTeclar(e: KeyboardEvent) {
       if (e.key === "Escape") {
         e.preventDefault();
-        aoFechar();
+        aoFecharRef.current();
         return;
       }
       if (e.key !== "Tab" || !caixa) return;
@@ -60,17 +75,25 @@ export default function Modal({
     document.addEventListener("keydown", aoTeclar);
     return () => {
       document.removeEventListener("keydown", aoTeclar);
+      vv?.removeEventListener("resize", medir);
+      vv?.removeEventListener("scroll", medir);
+      document.body.style.overflow = overflowAnterior;
       if (focoAnteriorRef.current instanceof HTMLElement) {
         focoAnteriorRef.current.focus();
       }
     };
-  }, [aberto, aoFechar]);
+  }, [aberto]);
 
   if (!aberto) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-4 sm:items-center"
+      className="fixed inset-x-0 top-0 z-50 flex h-dvh items-end justify-center bg-ink/40 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center"
+      style={
+        visivel
+          ? { height: `${visivel.altura}px`, transform: `translateY(${visivel.topo}px)` }
+          : undefined
+      }
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) aoFechar();
       }}
@@ -81,7 +104,7 @@ export default function Modal({
         aria-modal="true"
         aria-labelledby="modal-titulo"
         tabIndex={-1}
-        className="card w-full max-w-md p-5 shadow-xl outline-none"
+        className="card max-h-full w-full max-w-md overflow-y-auto overscroll-contain p-5 shadow-xl outline-none"
       >
         <h2 id="modal-titulo" className="font-serif text-xl text-ink">
           {titulo}

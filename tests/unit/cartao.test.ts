@@ -25,8 +25,8 @@ describe("faturaDoLancamento", () => {
     expect(f.vencimento).toBe("2026-12-17");
   });
 
-  it("compra no dia do fechamento ainda entra na fatura do mes", () => {
-    expect(faturaDoLancamento("2026-12-10", cfg).mesFatura).toBe("2026-12");
+  it("compra no dia do fechamento vai para a fatura seguinte", () => {
+    expect(faturaDoLancamento("2026-12-10", cfg).mesFatura).toBe("2027-01");
   });
 
   it("compra depois do fechamento cai na fatura seguinte", () => {
@@ -234,5 +234,22 @@ describe("reduzirSplitsPorEstorno", () => {
     );
     const soma = r.reduce((s, x) => s + x.novaParteCents, 0);
     expect(soma).toBe(Math.floor((6666 * 6667) / 10000));
+  });
+});
+
+describe("paridade fatura/limite", () => {
+  it("fatura antiga com itens pagos nasce paga, sem vencida", () => {
+    const f = montarFaturas([compra("a", "2026-08-05", 38900, { pago: true })], [], cfg, "2026-12-22");
+    expect(f[0]).toMatchObject({ status: "paga", restanteCents: 0 });
+  });
+  it("fixa futura consumirLimite=false nao consome limite ate abrir", () => {
+    const fats = montarFaturas([
+      compra("atual", "2026-12-05", 10000),
+      compra("fixa", "2027-03-05", 3000, { consumirLimite: false }),
+      compra("parc", "2027-03-05", 14162),
+    ], [], cfg, "2026-12-22");
+    const r = resumirCartao(fats, cfg, "2026-12-22");
+    expect(r.devidoCents).toBe(10000 + 3000 + 14162);
+    expect(r.limiteDisponivelCents).toBe(100000 - (10000 + 14162));
   });
 });

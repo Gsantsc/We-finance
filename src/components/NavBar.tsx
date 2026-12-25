@@ -6,62 +6,62 @@ import { usePathname, useRouter } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import SinoNotificacoes from "./SinoNotificacoes";
 import AvisoDesfazer from "./AvisoDesfazer";
-import SeloSalvo from "./SeloSalvo";
+import AdicionarApp from "./AdicionarApp";
+import TemaToggle from "./TemaToggle";
+import NavIcon from "./NavIcons";
+import LogoWe from "./LogoWe";
+import { t } from "@/lib/i18n";
+import {
+  ABAS_MOBILE,
+  GRUPOS_MAIS,
+  GRUPOS_SIDEBAR,
+  ITEM_LANCAR,
+  ITENS_MAIS,
+  ROTAS_PREFETCH_IDLE,
+  filtrarGruposNav,
+  type GrupoNav,
+  type ItemNav,
+} from "@/lib/navegacao";
 
-// Menus da 1.1.0: nomes em linguagem do dia a dia, orientados a acao.
-// A barra principal tem no maximo 5 itens (Início, Extrato, A pagar,
-// Dividir gastos, Mais) e o "+ Lançar" fica sempre visivel - lancar e'
-// a acao mais frequente do app, nao pode morar dentro de menu nenhum.
-// Cada item carrega um subtitulo curto dizendo para que serve.
+// Navegacao (somente layout):
+// - Celular: abas inferiores Inicio | Extrato | + Lancar (central, destacado)
+//   | Contas e cartoes | Mais. Nomes simples, icones lineares originais.
+// - "Mais": painel flutuante acima da barra (NAO folha cobrindo a tela),
+//   agrupado, com busca, rolavel e respeitando a safe-area.
+// - Desktop: sidebar com os mesmos grupos e icones, tudo aberto.
+// - Troca instantanea sem pesar no servidor: prefetch so das abas em idle
+//   (uma vez por sessao, escalonado) e do resto no hover/foco/toque.
+//   Pre-carregar o menu inteiro disputaria rede com os dados da tela atual.
+// - Casa/divisao preservados: "Dividir gastos", "Casa e pessoas" e
+//   "Minha casa" continuam no menu, nos grupos Dia a dia / Organizacao.
 
-const principais = [
-  { href: "/inicio", label: "Início", desc: "Como está seu mês: o que entrou, o que saiu e quanto sobra." },
-  { href: "/extrato", label: "Extrato", desc: "Cada gasto e cada entrada, um por um." },
-  { href: "/a-pagar", label: "A pagar", desc: "O que vence e quando: contas fixas, parcelas e avulsas." },
-  { href: "/dividir", label: "Dividir gastos", desc: "Quem deve quem: divisão e acerto do mês." },
-];
+type Roteador = ReturnType<typeof useRouter>;
 
-// O resto vive no "Mais": o que se olha de vez em quando e o que se
-// configura uma vez so.
-const mais = [
-  { href: "/limites", label: "Limites", desc: "Quanto posso gastar em cada coisa." },
-  { href: "/metas", label: "Metas", desc: "Guardar para um objetivo: viagem, reserva, um bem." },
-  { href: "/contas", label: "Contas e cartões", desc: "Onde o dinheiro fica: banco, cartão, VA, VR, investimento." },
-  { href: "/casa-e-pessoas", label: "Casa e pessoas", desc: "Separe o que é da casa, o que é de cada um e o que é da PJ." },
-  { href: "/categorias", label: "Categorias", desc: "Regras que organizam sozinhas: \"contém iFood\" vira Alimentação." },
-  { href: "/importar-extrato", label: "Importar extrato", desc: "Traga o extrato do banco em OFX ou CSV, sem duplicar." },
-  { href: "/reparar", label: "Reparar importações", desc: "Conserte transferências e faturas que entraram como gasto ou receita." },
-  { href: "/gerar-extrato", label: "Gerar extrato em PDF", desc: "Baixe o extrato do período ou a fatura do cartão." },
-  { href: "/minha-casa", label: "Minha casa", desc: "Membros, convite, chave Pix e seus dados." },
-];
+// Modulo (sobrevive a remontagem do NavBar a cada troca de tela, ja que ele
+// mora em cada pagina): garante prefetch uma unica vez por rota/sessao.
+const jaAquecidas = new Set<string>();
+let idleJaFeito = false;
+
+function aquecer(router: Roteador, href: string) {
+  if (jaAquecidas.has(href)) return;
+  jaAquecidas.add(href);
+  try {
+    router.prefetch(href);
+  } catch {
+    // Prefetch e' otimização: se falhar, a navegacao normal continua.
+  }
+}
 
 export default function NavBar() {
   const pathname = usePathname();
   const router = useRouter();
   const { data: session } = useSession();
   const [maisAberto, setMaisAberto] = useState(false);
-  const maisRef = useRef<HTMLDivElement>(null);
-
-  // Menu suspenso precisa fechar clicando fora e no Esc; sem isso ele fica
-  // preso aberto por cima do conteudo.
-  useEffect(() => {
-    if (!maisAberto) return;
-    function foraOuEsc(e: MouseEvent | KeyboardEvent) {
-      if (e instanceof KeyboardEvent) {
-        if (e.key === "Escape") setMaisAberto(false);
-        return;
-      }
-      if (maisRef.current && !maisRef.current.contains(e.target as Node)) {
-        setMaisAberto(false);
-      }
-    }
-    document.addEventListener("mousedown", foraOuEsc);
-    document.addEventListener("keydown", foraOuEsc);
-    return () => {
-      document.removeEventListener("mousedown", foraOuEsc);
-      document.removeEventListener("keydown", foraOuEsc);
-    };
-  }, [maisAberto]);
+  const [busca, setBusca] = useState("");
+  const [sidebarAberta, setSidebarAberta] = useState(true);
+  // Aba clicada acende na hora, antes de a rota trocar (sensacao instantanea).
+  const [pendente, setPendente] = useState<string | null>(null);
+  const caminhoInicial = useRef(pathname);
 
   // Senha temporaria ainda ativa: nada de navegar pelo app antes de trocar.
   useEffect(() => {
@@ -70,7 +70,56 @@ export default function NavBar() {
 
   useEffect(() => {
     setMaisAberto(false);
+    setBusca("");
+    setPendente(null);
   }, [pathname]);
+
+  // Esc fecha o "Mais".
+  useEffect(() => {
+    if (!maisAberto) return;
+    function esc(e: KeyboardEvent) {
+      if (e.key === "Escape") setMaisAberto(false);
+    }
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [maisAberto]);
+
+  // Prefetch em idle, so das abas + lancar, escalonado e uma vez por sessao:
+  // a proxima troca de aba sai do cache do roteador, sem rajada no servidor
+  // nem competir com a carga de dados da tela que a pessoa esta vendo.
+  useEffect(() => {
+    if (idleJaFeito) return;
+    idleJaFeito = true;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    // Economia de dados / conexao lenta: prefetch e luxo, nao gasta a
+    // banda de quem esta no 3G - a navegacao normal continua igual.
+    const conexao = (navigator as any)?.connection;
+    if (conexao?.saveData || /(^|-)2g$/.test(conexao?.effectiveType ?? "")) return;
+    const disparar = () => {
+      ROTAS_PREFETCH_IDLE.filter((href) => href !== caminhoInicial.current).forEach(
+        (href, i) => {
+          timers.push(setTimeout(() => aquecer(router, href), i * 700));
+        },
+      );
+    };
+    let idleId: number | undefined;
+    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+      // Timeout folgado: main thread fica ociosa esperando a API do
+      // Inicio, e idle com timeout curto disparava o prefetch bem no
+      // meio dessa espera, disputando rede com os dados.
+      idleId = window.requestIdleCallback(disparar, { timeout: 6000 });
+    } else {
+      timers.push(setTimeout(disparar, 3000));
+    }
+    return () => {
+      timers.forEach(clearTimeout);
+      if (idleId !== undefined && "cancelIdleCallback" in window) {
+        window.cancelIdleCallback(idleId);
+      }
+    };
+    // So na primeira montagem da sessao (idleJaFeito trava as remontagens).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function sair() {
     // redirect:false + push manual: no celular o retorno acompanha a origem
@@ -80,173 +129,279 @@ export default function NavBar() {
   }
 
   const primeiroNome = session?.user?.name?.split(" ")[0];
-  const maisAtivo = mais.some((a) => a.href === pathname);
+  const caminhoAtivo = pendente ?? pathname;
+  const maisAtivo = ITENS_MAIS.some((item) => item.href === caminhoAtivo);
+  const gruposMaisVisiveis = filtrarGruposNav(GRUPOS_MAIS, busca, t);
+
+  const aoNavegar = (href: string) => () => {
+    if (href !== pathname) setPendente(href);
+    setMaisAberto(false);
+  };
+  // Itens fora das abas: sem prefetch automatico (prefetch={false} no Link),
+  // aquece so quando a pessoa demonstra intencao (hover/foco/toque).
+  const aquecerAoApontar = (href: string) => ({
+    onPointerEnter: () => aquecer(router, href),
+    onFocus: () => aquecer(router, href),
+    onTouchStart: () => aquecer(router, href),
+  });
+
+  function itemMenu(item: ItemNav) {
+    const ativo = caminhoAtivo === item.href;
+    return (
+      <Link
+        key={item.href}
+        href={item.href}
+        prefetch={false}
+        {...aquecerAoApontar(item.href)}
+        onClick={aoNavegar(item.href)}
+        aria-current={ativo ? "page" : undefined}
+        className={`flex items-center gap-3 rounded-2xl px-3 py-2.5 transition-colors ${
+          ativo ? "bg-cream/10 text-honey-soft" : "text-cream/90 hover:bg-cream/5"
+        }`}
+      >
+        <span
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+            ativo ? "bg-honey/20 text-honey-soft" : "bg-cream/10 text-cream/80"
+          }`}
+        >
+          <NavIcon nome={item.icone} tamanho={21} />
+        </span>
+        <span className="min-w-0">
+          <span className="block text-sm font-medium leading-tight">{t(item.label)}</span>
+          <span className="mt-0.5 block text-xs leading-snug text-cream/55 line-clamp-2">
+            {t(item.desc)}
+          </span>
+        </span>
+      </Link>
+    );
+  }
+
+  function grupos(gruposNav: GrupoNav[]) {
+    return gruposNav.map((grupo) => (
+      <div key={grupo.titulo} className="mt-3 first:mt-1">
+        <p className="px-3 pb-1 text-[0.68rem] font-semibold uppercase tracking-[0.14em] text-cream/40">
+          {t(grupo.titulo)}
+        </p>
+        {grupo.itens.map(itemMenu)}
+      </div>
+    ));
+  }
+
+  function aba(item: ItemNav) {
+    const ativo = caminhoAtivo === item.href;
+    return (
+      <Link
+        key={item.href}
+        href={item.href}
+        prefetch
+        onClick={aoNavegar(item.href)}
+        aria-current={ativo ? "page" : undefined}
+        className={`flex min-h-[3.9rem] flex-col items-center justify-center gap-1 px-1 py-1.5 text-[11px] font-medium leading-[1.05] ${
+          ativo ? "text-honey-soft" : "text-cream/70"
+        }`}
+      >
+        <span
+          className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+            ativo ? "bg-cream/10" : ""
+          }`}
+        >
+          <NavIcon nome={item.icone} tamanho={22} />
+        </span>
+        <span className="max-w-full text-center">{t(item.label)}</span>
+      </Link>
+    );
+  }
+
+  const lancarAtivo = caminhoAtivo === ITEM_LANCAR.href;
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-pine text-cream shadow-hero">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3">
-          <Link href="/inicio" className="flex items-baseline gap-1 leading-none">
-            <span className="font-serif text-2xl italic text-honey-soft">We</span>
-            <span className="font-serif text-2xl text-cream">Finance</span>
+      <header className="sticky top-0 z-40 bg-pine pt-[env(safe-area-inset-top)] text-cream shadow-hero">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
+          <Link
+            href="/inicio"
+            prefetch
+            onClick={aoNavegar("/inicio")}
+            className="leading-none"
+            aria-label="We Finance — início"
+          >
+            <LogoWe variante="fundo-escuro" className="h-7 w-auto" />
           </Link>
 
-          <nav className="hidden items-center gap-1 lg:flex">
-            {principais.map((link) => {
-              const ativo = pathname === link.href;
-              return (
-                <Link
-                  key={link.href}
-                  href={link.href}
-                  title={link.desc}
-                  className={`relative rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                    ativo ? "text-honey-soft" : "text-cream/70 hover:text-cream"
-                  }`}
-                >
-                  {link.label}
-                  {ativo && (
-                    <span className="absolute inset-x-3 -bottom-0.5 h-0.5 rounded-full bg-honey-soft" />
-                  )}
-                </Link>
-              );
-            })}
-
-            <div className="relative" ref={maisRef}>
-              <button
-                onClick={() => setMaisAberto((v) => !v)}
-                aria-expanded={maisAberto}
-                aria-haspopup="true"
-                className={`relative flex items-center gap-1 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                  maisAtivo ? "text-honey-soft" : "text-cream/70 hover:text-cream"
-                }`}
-              >
-                Mais
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                {maisAtivo && (
-                  <span className="absolute inset-x-3 -bottom-0.5 h-0.5 rounded-full bg-honey-soft" />
-                )}
-              </button>
-
-              {maisAberto && (
-                <div className="absolute right-0 top-full z-50 mt-2 w-80 overflow-hidden rounded-xl border border-pine-700 bg-pine shadow-hero">
-                  {mais.map((a) => (
-                    <Link
-                      key={a.href}
-                      href={a.href}
-                      className={`block px-4 py-3 transition-colors hover:bg-cream/10 ${
-                        pathname === a.href ? "bg-cream/10" : ""
-                      }`}
-                    >
-                      <span
-                        className={`block text-sm font-medium ${
-                          pathname === a.href ? "text-honey-soft" : "text-cream"
-                        }`}
-                      >
-                        {a.label}
-                      </span>
-                      <span className="mt-0.5 block text-xs leading-snug text-cream/60">{a.desc}</span>
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </div>
-          </nav>
-
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
+            {/* No celular o "+ Lancar" e a aba central; aqui so no desktop. */}
             <Link
-              href="/novo"
-              className="inline-flex rounded-xl bg-honey px-3.5 py-2 text-sm font-semibold text-pine-deep transition-colors hover:bg-honey-soft"
+              href={ITEM_LANCAR.href}
+              prefetch
+              onClick={aoNavegar(ITEM_LANCAR.href)}
+              className="hidden items-center gap-1.5 rounded-xl bg-honey px-3.5 py-2 text-sm font-semibold text-pine-deep transition-colors hover:bg-honey-soft lg:inline-flex"
             >
-              + Lançar
+              <NavIcon nome="lancar" tamanho={16} />
+              {t("nav.lancarTab")}
             </Link>
+            <button
+              onClick={() => setSidebarAberta((v) => !v)}
+              aria-label={sidebarAberta ? t("nav.recolherMenu") : t("nav.abrirMenu")}
+              aria-expanded={sidebarAberta}
+              className="hidden rounded-lg p-1.5 text-cream/80 transition-colors hover:bg-cream/10 hover:text-cream lg:inline-flex"
+            >
+              <NavIcon nome="painel" tamanho={20} />
+            </button>
+            <TemaToggle />
             <SinoNotificacoes />
             {primeiroNome && (
-              <span className="hidden text-sm text-cream/70 md:inline">Olá, {primeiroNome}</span>
+              <span className="hidden text-sm text-cream/70 xl:inline">
+                {t("nav.ola", { nome: primeiroNome })}
+              </span>
             )}
             <button
               onClick={sair}
               className="hidden text-sm text-cream/60 transition-colors hover:text-cream lg:inline"
             >
-              Sair
+              {t("nav.sair")}
             </button>
           </div>
         </div>
       </header>
 
-      {/* Barra inferior do celular: os 5 itens principais sempre a mao.
-          O "Mais" abre a lista completa por cima, com subtitulo em cada
-          item - e' onde a duvida aparece. */}
+      {/* "Mais" do celular: painel flutuante acima da barra de abas, sem
+          cobrir a tela; cabecalho+busca fixos, lista rolavel por dentro. */}
       {maisAberto && (
-        <div className="fixed inset-0 z-50 bg-ink/40 lg:hidden" onClick={() => setMaisAberto(false)}>
+        <div className="fixed inset-0 z-50 lg:hidden">
+          <button
+            aria-label={t("comum.fechar")}
+            onClick={() => setMaisAberto(false)}
+            className="absolute inset-0 cursor-default bg-ink/35"
+          />
           <div
-            className="absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-pine px-4 pb-24 pt-4 text-cream"
-            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-label={t("nav.mais")}
+            className="absolute inset-x-3 bottom-[calc(5rem+env(safe-area-inset-bottom))] flex max-h-[min(68dvh,34rem)] flex-col overflow-hidden rounded-3xl border border-pine-700 bg-pine text-cream shadow-hero"
           >
-            <p className="px-3 text-xs font-semibold uppercase tracking-wider text-cream/40">Mais</p>
-            <div className="mt-1">
-              {mais.map((link) => (
-                <Link
-                  key={link.href}
-                  href={link.href}
-                  className={`block rounded-lg px-3 py-2.5 ${
-                    pathname === link.href ? "bg-cream/10" : "hover:bg-cream/5"
-                  }`}
+            <div className="shrink-0 px-4 pb-2 pt-4">
+              <div className="flex items-center justify-between">
+                <p className="text-base font-semibold">{t("nav.mais")}</p>
+                <button
+                  onClick={() => setMaisAberto(false)}
+                  aria-label={t("comum.fechar")}
+                  className="rounded-full p-1.5 text-cream/70 transition-colors hover:bg-cream/10 hover:text-cream"
                 >
-                  <span
-                    className={`block text-sm font-medium ${
-                      pathname === link.href ? "text-honey-soft" : "text-cream/90"
-                    }`}
-                  >
-                    {link.label}
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-snug text-cream/55">{link.desc}</span>
-                </Link>
-              ))}
+                  <NavIcon nome="fechar" tamanho={18} />
+                </button>
+              </div>
+              <div className="relative mt-3">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-cream/45">
+                  <NavIcon nome="buscar" tamanho={18} />
+                </span>
+                <input
+                  type="search"
+                  value={busca}
+                  onChange={(e) => setBusca(e.target.value)}
+                  placeholder={t("nav.buscarMenu")}
+                  aria-label={t("nav.buscarMenu")}
+                  autoComplete="off"
+                  className="w-full rounded-xl border border-cream/15 bg-cream/10 py-2.5 pl-10 pr-3 text-base text-cream placeholder:text-cream/45 focus:border-honey focus:outline-none"
+                />
+              </div>
             </div>
-            <button
-              onClick={sair}
-              className="mt-4 w-full rounded-lg px-3 py-2 text-left text-sm text-cream/60 hover:bg-cream/5"
-            >
-              Sair
-            </button>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+              {gruposMaisVisiveis.length === 0 ? (
+                <p className="px-3 py-6 text-center text-sm text-cream/60">
+                  {t("nav.nadaEncontrado")}
+                </p>
+              ) : (
+                grupos(gruposMaisVisiveis)
+              )}
+              {!busca && (
+                <div className="mt-3 border-t border-cream/10 pt-2">
+                  <AdicionarApp />
+                  <button
+                    onClick={sair}
+                    className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-sm text-cream/70 transition-colors hover:bg-cream/5"
+                  >
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-cream/10 text-cream/80">
+                      <NavIcon nome="sair" tamanho={20} />
+                    </span>
+                    {t("nav.sair")}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-pine-700 bg-pine text-cream shadow-hero lg:hidden">
-        <div className="grid grid-cols-5">
-          {principais.map((link) => {
-            const ativo = pathname === link.href;
-            return (
-              <Link
-                key={link.href}
-                href={link.href}
-                className={`flex flex-col items-center gap-0.5 px-1 py-2 text-[11px] font-medium ${
-                  ativo ? "text-honey-soft" : "text-cream/70"
-                }`}
-              >
-                <span className={`h-1 w-6 rounded-full ${ativo ? "bg-honey-soft" : "bg-transparent"}`} />
-                {link.label}
-              </Link>
-            );
-          })}
+      {/* Barra inferior do celular: Inicio, Extrato, + Lancar central
+          destacado, Contas e cartoes, Mais. */}
+      <nav
+        aria-label={t("nav.menuCompleto")}
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-pine-700 bg-pine pb-[env(safe-area-inset-bottom)] text-cream shadow-hero lg:hidden"
+      >
+        <div className="mx-auto grid max-w-xl grid-cols-5 items-stretch px-1">
+          {aba(ABAS_MOBILE[0])}
+          {aba(ABAS_MOBILE[1])}
+          <Link
+            href={ITEM_LANCAR.href}
+            prefetch
+            onClick={aoNavegar(ITEM_LANCAR.href)}
+            aria-current={lancarAtivo ? "page" : undefined}
+            className={`flex min-h-[3.9rem] flex-col items-center justify-end gap-0.5 px-1 pb-1.5 text-[11px] font-semibold leading-[1.05] ${
+              lancarAtivo ? "text-honey-soft" : "text-cream/85"
+            }`}
+          >
+            <span
+              className={`-mt-6 flex h-14 w-14 items-center justify-center rounded-full text-pine-deep shadow-hero ring-4 ring-pine transition-colors ${
+                lancarAtivo ? "bg-honey-soft" : "bg-honey"
+              }`}
+            >
+              <NavIcon nome="lancar" tamanho={27} />
+            </span>
+            <span>{t("nav.lancarTab")}</span>
+          </Link>
+          {aba(ABAS_MOBILE[2])}
           <button
             onClick={() => setMaisAberto((v) => !v)}
             aria-expanded={maisAberto}
-            className={`flex flex-col items-center gap-0.5 px-1 py-2 text-[11px] font-medium ${
+            aria-haspopup="dialog"
+            className={`flex min-h-[3.9rem] flex-col items-center justify-center gap-1 px-1 py-1.5 text-[11px] font-medium leading-[1.05] ${
               maisAtivo || maisAberto ? "text-honey-soft" : "text-cream/70"
             }`}
           >
-            <span className={`h-1 w-6 rounded-full ${maisAtivo || maisAberto ? "bg-honey-soft" : "bg-transparent"}`} />
-            Mais
+            <span
+              className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+                maisAtivo || maisAberto ? "bg-cream/10" : ""
+              }`}
+            >
+              <NavIcon nome="mais" tamanho={22} />
+            </span>
+            <span>{t("nav.mais")}</span>
           </button>
         </div>
       </nav>
 
+      {/* Sidebar do desktop: mesmos grupos do "Mais", tudo aberto, com icones. */}
+      {sidebarAberta && (
+        <aside
+          className="fixed bottom-0 left-0 top-[calc(3.5625rem+env(safe-area-inset-top))] z-30 hidden w-60 overflow-y-auto overscroll-contain bg-pine px-2 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 text-cream lg:block"
+          aria-label={t("nav.menuCompleto")}
+        >
+          {grupos(GRUPOS_SIDEBAR)}
+          <div className="mt-3 border-t border-cream/10 pt-2">
+            <AdicionarApp />
+            <button
+              onClick={sair}
+              className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-sm text-cream/70 transition-colors hover:bg-cream/5"
+            >
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-cream/10 text-cream/80">
+                <NavIcon nome="sair" tamanho={20} />
+              </span>
+              {t("nav.sair")}
+            </button>
+          </div>
+        </aside>
+      )}
+      <style>{`@media (min-width:1024px){ body{ padding-left:${sidebarAberta ? 15 : 0}rem; } }`}</style>
       <AvisoDesfazer />
-      <SeloSalvo />
     </>
   );
 }
