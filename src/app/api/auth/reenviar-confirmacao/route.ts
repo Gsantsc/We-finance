@@ -1,15 +1,11 @@
 import { NextRequest } from "next/server";
 import { handle, readJson, validate, ApiError } from "@/lib/api";
 import { reenviarConfirmacaoSchema } from "@/lib/schemas";
-import {
-  getUserByEmail,
-  createEmailVerificationToken,
-  invalidarTokensVerificacao,
-} from "@/lib/repo";
-import { sendVerificationEmail } from "@/lib/email";
+import { getUserByEmail, createPasswordResetToken } from "@/lib/repo";
+import { sendConviteDefinirSenhaEmail } from "@/lib/email";
 import { rateLimitGlobal } from "@/lib/ratelimit";
 
-// Reenvia o e-mail de confirmacao de cadastro.
+// Reenvia o convite de primeiro acesso (link unico para definir a senha).
 //
 // Existe porque o envio pode falhar (Resend fora do ar, chave invalida)
 // com a conta ja criada: sem reenvio, a pessoa ficava trancada fora -
@@ -33,11 +29,13 @@ export async function POST(req: NextRequest) {
     }
 
     const user = await getUserByEmail(body.email);
-    if (user && !user.emailVerifiedAt) {
+    // Quem ainda nao definiu a senha (must_change_password) recebe um
+    // convite novo - vale mesmo se o email ja foi confirmado pelo link
+    // antigo. createPasswordResetToken invalida os tokens anteriores.
+    if (user && user.mustChangePassword) {
       try {
-        await invalidarTokensVerificacao(user.id);
-        const token = await createEmailVerificationToken(user.id);
-        await sendVerificationEmail(user.email, user.name, token);
+        const token = await createPasswordResetToken(user.id, ip, 7 * 24 * 60 * 60 * 1000);
+        await sendConviteDefinirSenhaEmail(user.email, user.name, token);
       } catch (err) {
         console.error("[reenviar-confirmacao] falha ao enviar:", err);
       }
@@ -46,7 +44,7 @@ export async function POST(req: NextRequest) {
     return {
       ok: true,
       message:
-        "Se este e-mail tiver uma conta aguardando confirmação, um novo link foi enviado. Confira sua caixa de entrada.",
+        "Se este e-mail tiver uma conta aguardando a definição de senha, um novo link foi enviado. Confira sua caixa de entrada.",
     };
   });
 }

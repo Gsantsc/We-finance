@@ -7,6 +7,7 @@ import {
   regenerateInviteCode,
   countHouseholdMembers,
   updateHouseholdPixKey,
+  updateHouseholdContadorAnonimo,
   marcarSetup,
   criarDivisoesPadrao,
   estadoSetup,
@@ -30,6 +31,7 @@ export async function GET() {
       inviteCode: casa.inviteCode,
       inviteExpiresAt: casa.inviteExpiresAt ?? null,
       pixKey: casa.pixKey ?? null,
+      contadorAnonimoAtivo: casa.contadorAnonimoAtivo !== false,
       membros,
       vagas: Math.max(0, MAX_MEMBROS - membros.length),
     };
@@ -63,6 +65,16 @@ export async function POST(req: NextRequest) {
     if (raw?.acao === "criar-divisoes-padrao") {
       const { criadas, divisoes } = await criarDivisoesPadrao(householdId, session.user.id);
       return { criadas, divisoes, setup: await estadoSetup(householdId, session.user.id) };
+    }
+    // Interruptor do contador anonimo (Minha casa > Privacidade):
+    // persistido na casa, vale para os dois membros.
+    if (raw?.acao === "contador") {
+      const ativo = (raw as { ativo?: unknown }).ativo;
+      if (typeof ativo !== "boolean") {
+        throw new ApiError("Informe se o contador fica ligado ou desligado.", 400);
+      }
+      const casa = await updateHouseholdContadorAnonimo(householdId, ativo);
+      return { contadorAnonimoAtivo: casa.contadorAnonimoAtivo !== false };
     }
     if (raw?.acao !== "regenerar") {
       throw new ApiError("Ação desconhecida.", 400);

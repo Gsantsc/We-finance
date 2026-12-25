@@ -31,14 +31,15 @@ const data = z
 
 // ---------- Cadastro ----------
 
-// Senha inicial de todo cadastro novo; o primeiro login obriga a troca.
-export const SENHA_PADRAO = "Muda@123";
+// Senha compartilhada que o cadastro usava antes do Pacote 1: hoje ela e'
+// PROIBIDA como senha nova (ninguem nasce mais com ela - cada pessoa recebe
+// um link unico para definir a sua). O valor fica so para recusar a escolha.
+export const SENHA_PROIBIDA = "Muda@123";
 
 const email = z.string().trim().toLowerCase().email("email inválido");
 
-// Conta "CASAL" cadastra duas pessoas de uma vez (ambas recebem o email de
-// confirmacao); "UNICA" cadastra so o titular. Ninguem escolhe senha aqui -
-// todo mundo nasce com a senha padrao e troca no primeiro login.
+// Conta "CASAL" cadastra duas pessoas de uma vez (cada uma recebe o SEU
+// link unico para definir a senha); "UNICA" cadastra so o titular.
 export const registerSchema = z
   .object({
     tipo: z.enum(["CASAL", "UNICA"]),
@@ -174,7 +175,8 @@ export const divisaoSchema = z.object({
 export const transactionCreateSchema = z.object({
   accountId: id,
   description: nome,
-  amount: valor,
+  // Zero/sub-centavo viraria lancamento de R$ 0,00 (receita, pelo sinal).
+  amount: valor.refine((v) => Math.round(Math.abs(v) * 100) >= 1, "informe um valor maior que zero"),
   date: data,
   categoryId: id.nullish(),
   notes: z.string().trim().max(500).nullish(),
@@ -187,12 +189,33 @@ export const transactionCreateSchema = z.object({
   // ler o "amount": "split" (compra em Nx) = amount e' o TOTAL, dividido nas n
   // parcelas; "fixed" (parcela fixa / emprestimo) = amount e' o valor de CADA
   // parcela e o total e' amount x n. Ausente = "fixed".
-  installments: z.number().int().min(1).max(360).optional(),
+  installments: z.number().int().min(1).max(420).optional(),
   installmentMode: installmentModeSchema.optional(),
   // Só fazem sentido em empréstimo/financiamento; ficam no plano, não na parcela.
   // Juros em pontos-base para não guardar dinheiro/taxa em float: 1,99% a.m. = 199.
   interestRateBps: z.number().int().min(0).max(100000).nullish(),
   creditor: z.string().trim().max(120).nullish(),
+}).superRefine((v, ctx) => {
+  if (!v.installments || v.installments <= 1) return;
+  // Parcelamento e' compra/divida (despesa): receita parcelada caia no
+  // createInstallmentPurchase, que grava expense, e virava gasto.
+  if (v.amount >= 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["installments"],
+      message: "parcelado só vale para despesa",
+    });
+  }
+  // Split com total menor que o numero de parcelas gera parcela de
+  // R$ 0,00 (ex.: 0,02 em 3x -> 0,01/0,01/0,00).
+  if ((v.installmentMode ?? "fixed") === "split" &&
+      Math.round(Math.abs(v.amount) * 100) < v.installments) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["installments"],
+      message: "valor pequeno demais para tantas parcelas",
+    });
+  }
 });
 
 // ---------- Categorias (2.1.0: padrao global + por casa) ----------
@@ -247,7 +270,11 @@ export const transactionUpdateSchema = z.object({
 
 // ---------- Cartoes: estorno e pagamento de fatura (1.2.0) ----------
 
-const valorPositivoEstrito = valor.refine((v) => v > 0, "informe um valor maior que zero");
+// Pelo menos 1 centavo: 0,001 arredondava para R$ 0,00 no banco.
+const valorPositivoEstrito = valor.refine(
+  (v) => Math.round(v * 100) >= 1,
+  "informe um valor maior que zero"
+);
 
 export const estornoCreateSchema = z.object({
   transactionId: id,
@@ -271,6 +298,9 @@ const valorPositivo = valor.refine((v) => v >= 0, "não pode ser negativo");
 // ---------- Orcamentos (budgets) ----------
 
 export const budgetUpsertSchema = z.object({
+  // Com id, e' EDICAO daquele limite: trocar divisao/categoria MOVE o
+  // limite (nao duplica). Sem id, cria (ou atualiza o mesmo destino).
+  id: id.optional(),
   entityId: id,
   categoryId: id,
   month: mes,
@@ -291,6 +321,9 @@ export const goalCreateSchema = z.object({
 
 export const goalUpdateSchema = z.object({
   id,
+  // Divisao da meta: sem este campo o zod descartava a troca em silencio
+  // e a tela parecia salvar sem salvar (Pacote 1).
+  entityId: id.optional(),
   name: nome.optional(),
   targetAmount: valorPositivo.optional(),
   currentAmount: valorPositivo.optional(),
@@ -327,8 +360,8 @@ const importRowSchema = z.object({
   faturaMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "mês da fatura inválido (use AAAA-MM)").nullish(),
   pago: z.boolean().optional(),
   parcela: z.object({
-    atual: z.number().int().min(1).max(360),
-    total: z.number().int().min(2).max(360),
+    atual: z.number().int().min(1).max(420),
+    total: z.number().int().min(2).max(420),
   }).nullish(),
   divisaoNome: z.string().trim().max(120).nullish(),
 });
@@ -376,10 +409,17 @@ const mesChave = z
 
 const dia = z.number().int().min(1, "dia de 1 a 31").max(31, "dia de 1 a 31");
 
+// Fixa: o tipo (despesa/receita) define o sinal, o valor e' magnitude.
+// Salario digitado/importado negativo entra positivo como receita;
+// recusar o sinal so fazia a pessoa lancar de novo do outro jeito.
+const valorMagnitude = valor
+  .refine((v) => v !== 0, "informe um valor diferente de zero")
+  .transform((v) => Math.abs(v));
+
 export const billCreateSchema = z.object({
   entityId: id,
   name: nome,
-  amount: valorPositivo,
+  amount: valorMagnitude,
   dueDay: dia,
   recurring: z.boolean().optional(),
   // Fatia 4: molde unico com tipo (D-F4a). A origem e obrigatoria no
@@ -396,7 +436,7 @@ export const billCreateSchema = z.object({
 export const billUpdateSchema = z.object({
   id,
   name: nome.optional(),
-  amount: valorPositivo.optional(),
+  amount: valorMagnitude.optional(),
   dueDay: dia.optional(),
   recurring: z.boolean().optional(),
   tipo: z.enum(["despesa", "receita"]).optional(),
@@ -427,7 +467,7 @@ export const transferCreateSchema = z
   .object({
     fromAccountId: id,
     toAccountId: id,
-    amount: valorPositivo,
+    amount: valorPositivoEstrito,
     description: z.string().trim().max(120).nullish(),
     date: data,
     // Presente = programada para esta data (nao executa agora se futura).
@@ -441,12 +481,26 @@ export const transferCreateSchema = z
 
 export const transferUpdateSchema = z.object({
   groupId: id,
-  amount: valorPositivo.optional(),
+  amount: valorPositivoEstrito.optional(),
   date: data.optional(),
   description: z.string().trim().max(120).optional(),
 });
 
 export const pixKeySchema = z.object({
+  pixKey: z.string().trim().max(140).nullish(),
+});
+
+// Contato da pessoa da divisao: telefone (WhatsApp do acerto) e Pix
+// dela. Telefone aceita a mascara que a pessoa digitar; a normalizacao
+// para digitos+DDI acontece na lib (pessoasContato).
+export const contatoPessoaSchema = z.object({
+  nome: nome,
+  telefone: z
+    .string()
+    .trim()
+    .max(30)
+    .regex(/^[+()\-.\s\d]*$/, "telefone inválido")
+    .nullish(),
   pixKey: z.string().trim().max(140).nullish(),
 });
 

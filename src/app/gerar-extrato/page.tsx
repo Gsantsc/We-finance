@@ -11,10 +11,11 @@ import { useSearchParams } from "next/navigation";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import Money from "@/components/Money";
-import { SkeletonFormulario, SkeletonTabela } from "@/components/Skeleton";
+import { BotaoPreviaPdf } from "@/components/PreviaPdf";
 import { getJson, mensagemDeErro } from "@/lib/http";
 import { formatDateBR, rotuloMesCurto } from "@/lib/formato";
 import { dataDeHojeSP } from "@/lib/rules";
+import { idiomaAtual, moedaAtual } from "@/lib/dinheiro";
 import {
   ROTULO_NATUREZA,
   ROTULO_TIPO,
@@ -103,10 +104,7 @@ function GerarExtrato() {
   const [entidades, setEntidades] = useState<Entidade[]>([]);
   const [previa, setPrevia] = useState<Previa | null>(null);
   const [carregando, setCarregando] = useState(false);
-  // F5a: enquanto contas/cartoes/categorias/divisoes nao chegam, o
-  // formulario e a previa sao esqueletos - nenhum select vazio utilizavel
-  // e nenhum "Nenhuma previa ainda" antes da resposta.
-  const [carregandoBase, setCarregandoBase] = useState(true);
+  const [compartilhando, setCompartilhando] = useState(false);
   const [erro, setErro] = useState("");
 
   useEffect(() => {
@@ -124,8 +122,7 @@ function GerarExtrato() {
         setCategorias(cat);
         setEntidades(ent);
       })
-      .catch((e) => setErro(mensagemDeErro(e)))
-      .finally(() => setCarregandoBase(false));
+      .catch((e) => setErro(mensagemDeErro(e)));
   }, []);
 
   const cartoesConfigurados = cartoes.filter((c) => c.configurado);
@@ -155,6 +152,9 @@ function GerarExtrato() {
     if (status) p.set("status", status);
     if (categoriaId) p.set("categoriaId", categoriaId);
     if (busca.trim()) p.set("busca", busca.trim());
+    // PDF sai na moeda/idioma escolhidos, sem converter valores.
+    p.set("moeda", moedaAtual());
+    p.set("idioma", idiomaAtual());
     return p.toString();
   }, [escopo, contaId, divisaoId, mesFatura, atalho, de, ate, tipo, natureza, status, categoriaId, busca]);
 
@@ -192,6 +192,38 @@ function GerarExtrato() {
     };
   }, [qs, faltaEscolha]);
 
+  async function compartilharPdf() {
+    if (faltaEscolha || compartilhando) return;
+    setCompartilhando(true);
+    setErro("");
+    try {
+      const resp = await fetch(`/api/extrato/exportar?formato=pdf&${qs}`);
+      if (!resp.ok) throw new Error("Não foi possível gerar o PDF agora.");
+      const blob = await resp.blob();
+      const nome =
+        resp.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] ??
+        (escopo === "fatura" ? "fatura-wefinance.pdf" : "extrato-wefinance.pdf");
+      const arquivo = new File([blob], nome, { type: "application/pdf" });
+      const titulo = escopo === "fatura" ? "Fatura WeFinance" : "Extrato WeFinance";
+      if (navigator.canShare?.({ files: [arquivo] })) {
+        await navigator.share({ files: [arquivo], title: titulo, text: titulo });
+        return;
+      }
+      // Sem compartilhamento de arquivo: baixa direto, sem prender a
+      // pessoa no visualizador do navegador.
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = nome;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      if ((e as Error)?.name !== "AbortError") setErro(mensagemDeErro(e));
+    } finally {
+      setCompartilhando(false);
+    }
+  }
+
   return (
     <div>
       <NavBar />
@@ -223,13 +255,6 @@ function GerarExtrato() {
           ))}
         </section>
 
-        {carregandoBase ? (
-          <>
-            <SkeletonFormulario nome="gerar-extrato" campos={5} />
-            <SkeletonTabela linhas={4} />
-          </>
-        ) : (
-        <>
         {(escopo === "conta" || escopo === "cartao" || escopo === "fatura") && (
           <section className="card grid gap-3 p-4 sm:grid-cols-2">
             <label className="text-sm">
@@ -400,37 +425,44 @@ function GerarExtrato() {
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={compartilharPdf}
+                disabled={faltaEscolha || compartilhando}
+                data-motivo-sem-acao={faltaEscolha ? "Faça a escolha acima primeiro (conta, cartão, fatura ou divisão); aí o PDF libera para compartilhar." : undefined}
+                className={`btn-primary text-sm ${faltaEscolha || compartilhando ? "opacity-50" : ""}`}
+              >
+                {compartilhando ? "Gerando PDF…" : "Compartilhar PDF"}
+              </button>
               <a
                 href={faltaEscolha ? undefined : `/api/extrato/exportar?formato=pdf&${qs}`}
+                download
                 aria-disabled={faltaEscolha}
-                className={`btn-primary text-sm ${faltaEscolha ? "pointer-events-none opacity-50" : ""}`}
+                data-motivo-sem-acao={faltaEscolha ? "Faça a escolha acima primeiro (conta, cartão, fatura ou divisão); aí o PDF libera." : undefined}
+                tabIndex={faltaEscolha ? 0 : undefined}
+                className={`btn-ghost text-sm ${faltaEscolha ? "opacity-50" : ""}`}
               >
                 Baixar PDF
               </a>
               <a
                 href={faltaEscolha ? undefined : `/api/extrato/exportar?formato=csv&${qs}`}
                 aria-disabled={faltaEscolha}
-                className={`btn-ghost text-sm ${faltaEscolha ? "pointer-events-none opacity-50" : ""}`}
+                data-motivo-sem-acao={faltaEscolha ? "Faça a escolha acima primeiro (conta, cartão, fatura ou divisão); aí o arquivo libera." : undefined}
+                tabIndex={faltaEscolha ? 0 : undefined}
+                className={`btn-ghost text-sm ${faltaEscolha ? "opacity-50" : ""}`}
               >
                 Baixar CSV
               </a>
-              <a
-                href={faltaEscolha ? undefined : `/api/extrato/exportar?formato=pdf&${qs}`}
-                target="_blank"
-                rel="noreferrer"
-                aria-disabled={faltaEscolha}
-                className={`btn-ghost text-sm ${faltaEscolha ? "pointer-events-none opacity-50" : ""}`}
+              <BotaoPreviaPdf
+                href={`/api/extrato/exportar?formato=pdf&${qs}`}
+                titulo={escopo === "fatura" ? "Fatura WeFinance" : "Extrato WeFinance"}
+                disabled={faltaEscolha}
+                className={`btn-ghost text-sm ${faltaEscolha ? "opacity-50" : ""}`}
               >
-                Abrir para imprimir
-              </a>
+                Ver prévia do PDF
+              </BotaoPreviaPdf>
             </div>
           </div>
-
-          {carregando && !previa && !faltaEscolha && (
-            <div data-esqueleto="gerar-extrato-previa" role="status" aria-label="Carregando a prévia" className="space-y-3">
-              <SkeletonTabela linhas={3} />
-            </div>
-          )}
 
           {previa?.fatura && (
             <div className="grid gap-3 rounded-lg bg-pine/[0.04] px-4 py-3 text-sm sm:grid-cols-4">
@@ -530,8 +562,6 @@ function GerarExtrato() {
             </>
           )}
         </section>
-        </>
-        )}
       </main>
     </div>
   );

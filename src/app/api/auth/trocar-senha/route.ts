@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import bcrypt from "bcryptjs";
 import { handle, readJson, requireSession, validate, ApiError } from "@/lib/api";
-import { changePasswordSchema, SENHA_PADRAO } from "@/lib/schemas";
+import { changePasswordSchema, SENHA_PROIBIDA } from "@/lib/schemas";
 import { setUserPassword } from "@/lib/repo";
 import { rateLimitGlobal } from "@/lib/ratelimit";
 
@@ -15,8 +15,8 @@ export async function POST(req: NextRequest) {
     }
     const body = validate(changePasswordSchema, await readJson(req));
 
-    if (body.newPassword === SENHA_PADRAO) {
-      throw new ApiError("A nova senha não pode ser a senha padrao.");
+    if (body.newPassword === SENHA_PROIBIDA) {
+      throw new ApiError("Essa senha era a temporária antiga e não pode ser usada. Escolha outra.");
     }
 
     await setUserPassword(session.user.id, await bcrypt.hash(body.newPassword, 10));

@@ -6,13 +6,16 @@ import { useSearchParams } from "next/navigation";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import Money from "@/components/Money";
-import { Recarregando, SkeletonAcerto } from "@/components/Skeleton";
-import { ehPrimeiraCarga } from "@/lib/carregamento";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
 import Modal from "@/components/Modal";
 import { avisarApagado } from "@/components/AvisoDesfazer";
+import { avisarSemAcao } from "@/components/AvisoSemAcao";
+import { FolhaItem } from "@/components/DetalheLancamento";
+import CadastrarPixInline from "@/components/CadastrarPixInline";
+import { apagarLancamento } from "@/lib/apagarLancamento";
 import { formatDateBR, nomesMeses } from "@/lib/formato";
 import { addMonthKey, mesDeHojeSP } from "@/lib/rules";
+import { idiomaAtual, moedaAtual } from "@/lib/dinheiro";
 import {
   linkWhatsApp,
   mensagemAcertoItem,
@@ -23,6 +26,7 @@ import {
 
 type Item = {
   id: string;
+  transactionId: string;
   pessoa: string;
   descricao: string;
   data: string;
@@ -44,6 +48,8 @@ type Pessoa = {
   saldo: number;
   acertado: number;
   itens: Item[];
+  telefone?: string | null;
+  pixKey?: string | null;
 };
 
 function tituloMes(chave: string) {
@@ -93,11 +99,17 @@ function DividirConteudo() {
   const [pixKey, setPixKey] = useState<string | null>(null);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
-  // F5a: esqueleto com forma so na primeira carga; trocar de mes mantem
-  // o acerto anterior esmaecido (Recarregando), sem texto solto.
-  const [jaCarregou, setJaCarregou] = useState(false);
   const [ocupado, setOcupado] = useState<string | null>(null);
-  const [mensagem, setMensagem] = useState<{ pessoa: string; texto: string } | null>(null);
+  const [mensagem, setMensagem] = useState<{
+    pessoa: string;
+    texto: string;
+    telefone: string | null;
+    pixDaPessoa: string | null;
+    saldo: number;
+  } | null>(null);
+  const [editandoContato, setEditandoContato] = useState<Pessoa | null>(null);
+  const [contatoForm, setContatoForm] = useState({ telefone: "", pixKey: "" });
+  const [erroContato, setErroContato] = useState("");
   const [fonteMensagem, setFonteMensagem] = useState<
     { tipo: "mes"; pessoa: Pessoa } | { tipo: "item"; item: Item } | null
   >(null);
@@ -116,7 +128,6 @@ function DividirConteudo() {
       setErro(mensagemDeErro(e));
     } finally {
       setCarregando(false);
-      setJaCarregou(true);
     }
   }
 
@@ -126,52 +137,14 @@ function DividirConteudo() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mes]);
 
-  // Otimista (F5c): marcar acertado reflete na hora - status dos itens e
-  // totais da pessoa recomputados dos itens em centavos, a mesma conta
-  // do servidor (resumoAcerto). Erro reverte para o retrato anterior.
-  function aplicarMarcacao(alvo: { ids?: string[]; pessoa?: string }, acertado: boolean) {
-    setPessoas((atual) =>
-      atual.map((p) => {
-        if (alvo.pessoa && p.pessoa !== alvo.pessoa) return p;
-        const itens = p.itens.map((i) =>
-          !alvo.ids || alvo.ids.includes(i.id)
-            ? { ...i, status: (acertado ? "acertado" : "pendente") as Item["status"] }
-            : i
-        );
-        if (itens.every((i, idx) => i.status === p.itens[idx].status)) return p;
-        let receberCents = 0;
-        let pagarCents = 0;
-        let acertadoCents = 0;
-        for (const i of itens) {
-          if (i.status === "acertado") acertadoCents += i.parteCents;
-          else if (i.direcao === "a_receber") receberCents += i.parteCents;
-          else pagarCents += i.parteCents;
-        }
-        return {
-          ...p,
-          itens,
-          aReceber: receberCents / 100,
-          aPagar: pagarCents / 100,
-          saldo: (receberCents - pagarCents) / 100,
-          acertado: acertadoCents / 100,
-        };
-      })
-    );
-  }
-
   async function marcar(alvo: { ids?: string[]; pessoa?: string }, acertado: boolean) {
     const chave = alvo.ids?.join(",") ?? alvo.pessoa ?? "";
     setOcupado(chave);
-    // Retrato anterior: reverter "marcar tudo" nao pode desmarcar quem
-    // ja estava acertado antes do clique.
-    const anterior = pessoas;
-    aplicarMarcacao(alvo, acertado);
     try {
       await postJson("/api/dividir", { ...alvo, month: mes, acertado });
       await load();
       setErro("");
     } catch (e) {
-      setPessoas(anterior);
       setErro(mensagemDeErro(e));
     } finally {
       setOcupado(null);
@@ -179,6 +152,7 @@ function DividirConteudo() {
   }
 
   const [tirandoItem, setTirandoItem] = useState<Item | null>(null);
+  const [detalheItem, setDetalheItem] = useState<Item | null>(null);
 
   async function confirmarRemoverDivisao() {
     const item = tirandoItem;
@@ -197,28 +171,88 @@ function DividirConteudo() {
     }
   }
 
+  const [excluindoLancamento, setExcluindoLancamento] = useState<Item | null>(null);
+  const [excluindoAcerto, setExcluindoAcerto] = useState<Item | null>(null);
+  const [desfazerAcerto, setDesfazerAcerto] = useState<Item | null>(null);
+
+  // Excluir o lançamento dividido inteiro: sai do extrato/fatura e do
+  // acerto de todas as pessoas; Desfazer pelo retrato da API.
+  async function confirmarExcluirLancamento() {
+    const item = excluindoLancamento;
+    if (!item) return;
+    setOcupado(item.id);
+    try {
+      const exclusaoId = await apagarLancamento({
+        id: item.transactionId,
+        description: item.descricao,
+        amount: item.direcao === "a_receber" ? -item.total : item.total,
+        date: item.data,
+        type: item.direcao === "a_receber" ? "expense" : "income",
+        installmentNumber: item.parcela ?? null,
+        installmentTotal: item.parcelaTotal ?? null,
+      });
+      setExcluindoLancamento(null);
+      if (exclusaoId !== null) avisarApagado(exclusaoId);
+      await load();
+    } catch (e) {
+      setErro(mensagemDeErro(e));
+    } finally {
+      setOcupado(null);
+    }
+  }
+
+  // Excluir o acerto/pagamento: volta a pendente e recalcula o saldo;
+  // Desfazer marca acertado de novo.
+  async function confirmarExcluirAcerto() {
+    const item = excluindoAcerto;
+    if (!item) return;
+    setOcupado(item.id);
+    try {
+      await postJson("/api/dividir", { ids: [item.id], month: mes, acertado: false });
+      setExcluindoAcerto(null);
+      setDesfazerAcerto(item);
+      await load();
+    } catch (e) {
+      setErro(mensagemDeErro(e));
+    } finally {
+      setOcupado(null);
+    }
+  }
+
   function linkAcompanhamento() {
     if (typeof window === "undefined") return null;
     return `${window.location.origin}/dividir?mes=${mes}`;
   }
 
-  function abrirMensagemMes(p: Pessoa, comPix = incluirPix) {
+  function abrirMensagemMes(p: Pessoa, comPix = incluirPix, pix = pixKey) {
     setFonteMensagem({ tipo: "mes", pessoa: p });
     setMensagem({
       pessoa: p.pessoa,
+      telefone: p.telefone ?? null,
+      pixDaPessoa: p.pixKey ?? null,
+      saldo: p.saldo,
       texto: mensagemAcertoMes(paraResumo(p), mes, {
         incluirPix: comPix,
-        pixKey,
+        pixKey: pix,
+        pixKeyPessoa: p.pixKey ?? null,
         linkAcompanhamento: linkAcompanhamento(),
+        moeda: moedaAtual(),
+        idioma: idiomaAtual(),
       }),
     });
     setCopiado(false);
   }
 
-  function abrirMensagemItem(item: Item, comPix = incluirPix) {
+  function abrirMensagemItem(item: Item, comPix = incluirPix, pix = pixKey) {
+    const pessoa = pessoas.find(
+      (p) => p.pessoa.trim().toLowerCase() === item.pessoa.trim().toLowerCase()
+    );
     setFonteMensagem({ tipo: "item", item });
     setMensagem({
       pessoa: item.pessoa,
+      telefone: pessoa?.telefone ?? null,
+      pixDaPessoa: pessoa?.pixKey ?? null,
+      saldo: item.direcao === "a_receber" ? item.parte : -item.parte,
       texto: mensagemAcertoItem(
         {
           id: item.id,
@@ -230,10 +264,44 @@ function DividirConteudo() {
           status: item.status,
           direcao: item.direcao,
         },
-        { incluirPix: comPix, pixKey, linkAcompanhamento: linkAcompanhamento() }
+        {
+          incluirPix: comPix,
+          pixKey: pix,
+          pixKeyPessoa: pessoa?.pixKey ?? null,
+          linkAcompanhamento: linkAcompanhamento(),
+        moeda: moedaAtual(),
+        idioma: idiomaAtual(),
+        }
       ),
     });
     setCopiado(false);
+  }
+
+  function abrirContato(p: Pessoa) {
+    setErroContato("");
+    setEditandoContato(p);
+    setContatoForm({ telefone: p.telefone ?? "", pixKey: p.pixKey ?? "" });
+  }
+
+  async function salvarContato() {
+    if (!editandoContato) return;
+    setErroContato("");
+    setOcupado(`contato:${editandoContato.pessoa}`);
+    try {
+      await postJson("/api/dividir/contato", {
+        nome: editandoContato.pessoa,
+        telefone: contatoForm.telefone.trim() || null,
+        pixKey: contatoForm.pixKey.trim() || null,
+      });
+      setEditandoContato(null);
+      await load();
+      setErro("");
+    } catch (e) {
+      // Dentro do modal do contato, nao atras dele (Pacote 1).
+      setErroContato(mensagemDeErro(e));
+    } finally {
+      setOcupado(null);
+    }
   }
 
   function alternarPix(valor: boolean) {
@@ -265,7 +333,7 @@ function DividirConteudo() {
             <h1 className="font-serif text-3xl text-ink">Dividir gastos</h1>
             <p className="mt-1 text-sm text-sage">Quem deve quem — o acerto do mês, pessoa por pessoa.</p>
           </div>
-          <Link href="/novo" className="btn-primary">+ Lançar dividido</Link>
+          <Link href="/novo?dividir=1" className="btn-primary">+ Lançar dividido</Link>
         </div>
 
         <ErroBanner mensagem={erro} />
@@ -285,12 +353,8 @@ function DividirConteudo() {
           )}
         </section>
 
-        {ehPrimeiraCarga(carregando, jaCarregou) ? (
-          <SkeletonAcerto />
-        ) : (
-        <Recarregando ativo={carregando}>
-        {pessoas.length > 0 && (
-          <section className="grid gap-3 sm:grid-cols-3">
+        {!carregando && pessoas.length > 0 && (
+          <section className="grid gap-3 sm:grid-cols-3 xl:grid-cols-4">
             <div className="card p-4">
               <p className="eyebrow">A receber</p>
               <p className="mt-1 font-serif text-2xl text-pine"><Money valor={totalReceber} fluxo="neutro" semCor /></p>
@@ -306,6 +370,8 @@ function DividirConteudo() {
           </section>
         )}
 
+        {carregando && <p className="text-sm text-sage">Carregando o acerto...</p>}
+
         {!carregando && pessoas.length === 0 && (
           <section className="card p-6 text-center">
             <p className="font-medium text-ink">Nenhum gasto dividido em {tituloMes(mes)}.</p>
@@ -313,7 +379,7 @@ function DividirConteudo() {
               Ao lançar um gasto, escolha "Dividir com alguém" e a parte de cada pessoa aparece
               aqui para o acerto.
             </p>
-            <Link href="/novo" className="btn-primary mt-4 inline-block">Lançar um gasto dividido</Link>
+            <Link href="/novo?dividir=1" className="btn-primary mt-4 inline-block">Lançar um gasto dividido</Link>
           </section>
         )}
 
@@ -338,16 +404,30 @@ function DividirConteudo() {
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <button onClick={() => abrirContato(p)} className="btn-ghost text-sm">
+                    {p.telefone || p.pixKey ? "Telefone e Pix ✓" : "Telefone e Pix"}
+                  </button>
                   <button onClick={() => abrirMensagemMes(p)} className="btn-ghost text-sm">
                     Mensagem do mês
                   </button>
-                  {pendentes.length > 0 && (
+                  {pendentes.length > 0 ? (
                     <button
                       onClick={() => marcar({ pessoa: p.pessoa }, true)}
                       disabled={ocupado === p.pessoa}
                       className="btn-primary text-sm disabled:opacity-60"
                     >
                       Marcar tudo como acertado
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() =>
+                        avisarSemAcao(
+                          `Tudo já acertado com ${p.pessoa} neste mês — não há nada pendente para marcar.`
+                        )
+                      }
+                      className="btn-ghost text-sm"
+                    >
+                      Tudo acertado ✓
                     </button>
                   )}
                 </div>
@@ -366,7 +446,11 @@ function DividirConteudo() {
                   </thead>
                   <tbody>
                     {p.itens.map((item) => (
-                      <tr key={item.id} className="border-t border-pine/8">
+                      <tr
+                        key={item.id}
+                        onClick={() => setDetalheItem(item)}
+                        className="cursor-pointer border-t border-pine/8 transition-colors hover:bg-pine/[0.03]"
+                      >
                         <td className="px-4 py-2 text-sage">{formatDateBR(item.data)}</td>
                         <td className="px-4 py-2">
                           {item.descricao}
@@ -388,7 +472,7 @@ function DividirConteudo() {
                             <span className="chip bg-honey/15 text-honey-deep">pendente</span>
                           )}
                         </td>
-                        <td className="px-4 py-2 text-right">
+                        <td className="px-4 py-2 text-right" onClick={(e) => e.stopPropagation()}>
                           <div className="flex justify-end gap-2">
                             <button
                               onClick={() => abrirMensagemItem(item)}
@@ -409,6 +493,22 @@ function DividirConteudo() {
                               className="btn-ghost text-xs text-clay disabled:opacity-60"
                             >
                               Tirar da divisão
+                            </button>
+                            {item.status === "acertado" && (
+                              <button
+                                onClick={() => setExcluindoAcerto(item)}
+                                disabled={ocupado === item.id}
+                                className="btn-ghost text-xs text-clay disabled:opacity-60"
+                              >
+                                Excluir acerto
+                              </button>
+                            )}
+                            <button
+                              onClick={() => setExcluindoLancamento(item)}
+                              disabled={ocupado === item.id}
+                              className="btn-ghost text-xs text-clay disabled:opacity-60"
+                            >
+                              Excluir lançamento
                             </button>
                           </div>
                         </td>
@@ -433,13 +533,31 @@ function DividirConteudo() {
                 checked={incluirPix}
                 onChange={(e) => alternarPix(e.target.checked)}
               />
-              Incluir minha chave Pix
-              {!pixKey && (
+              {mensagem.saldo < 0
+                ? `Incluir o Pix de ${mensagem.pessoa}`
+                : "Incluir minha chave Pix"}
+              {mensagem.saldo >= 0 && !pixKey && (
+                <span className="text-sage">(nenhuma cadastrada ainda)</span>
+              )}
+              {mensagem.saldo < 0 && !mensagem.pixDaPessoa && (
                 <span className="text-sage">
-                  (nenhuma cadastrada — <Link href="/minha-casa" className="link-honey">cadastrar em Minha casa</Link>)
+                  (nenhum Pix cadastrado para {mensagem.pessoa} — use o botão “Telefone e Pix”)
                 </span>
               )}
             </label>
+            {incluirPix && mensagem.saldo >= 0 && !pixKey && (
+              <CadastrarPixInline
+                aoSalvar={(nova) => {
+                  setPixKey(nova);
+                  setIncluirPix(true);
+                  if (fonteMensagem?.tipo === "mes") {
+                    abrirMensagemMes(fonteMensagem.pessoa, true, nova);
+                  } else if (fonteMensagem?.tipo === "item") {
+                    abrirMensagemItem(fonteMensagem.item, true, nova);
+                  }
+                }}
+              />
+            )}
             <textarea
               value={mensagem.texto}
               onChange={(e) => setMensagem({ ...mensagem, texto: e.target.value })}
@@ -449,10 +567,13 @@ function DividirConteudo() {
             />
             <p className="text-xs text-sage">
               Confira e ajuste o texto antes de enviar. Nada é enviado sem você confirmar no WhatsApp.
+              {mensagem.telefone
+                ? ` Abre direto na conversa de ${mensagem.pessoa}.`
+                : ` Sem telefone cadastrado, o WhatsApp pede para escolher a conversa.`}
             </p>
             <div className="flex flex-wrap gap-2">
               <a
-                href={linkWhatsApp(mensagem.texto)}
+                href={linkWhatsApp(mensagem.texto, mensagem.telefone)}
                 target="_blank"
                 rel="noreferrer"
                 className="btn-primary"
@@ -465,7 +586,134 @@ function DividirConteudo() {
             </div>
           </section>
         )}
-        </Recarregando>
+
+        <Modal
+          aberto={editandoContato !== null}
+          titulo={`Telefone e Pix de ${editandoContato?.pessoa ?? ""}`}
+          aoFechar={() => !ocupado && setEditandoContato(null)}
+        >
+          <div className="space-y-3">
+            {erroContato && (
+              <ErroBanner mensagem={erroContato} aoTentarDeNovo={salvarContato} />
+            )}
+            <label className="block text-sm text-ink/80">
+              Telefone (WhatsApp)
+              <input
+                value={contatoForm.telefone}
+                onChange={(e) => setContatoForm({ ...contatoForm, telefone: e.target.value })}
+                placeholder="11 99999-0000"
+                inputMode="tel"
+                className="input mt-1 w-full"
+              />
+              <span className="mt-1 block text-xs text-sage">
+                Com telefone, o acerto abre direto na conversa da pessoa.
+              </span>
+            </label>
+            <label className="block text-sm text-ink/80">
+              Chave Pix da pessoa
+              <input
+                value={contatoForm.pixKey}
+                onChange={(e) => setContatoForm({ ...contatoForm, pixKey: e.target.value })}
+                placeholder="Pix para quando você deve para ela"
+                className="input mt-1 w-full"
+              />
+            </label>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <button
+                onClick={() => setEditandoContato(null)}
+                disabled={ocupado !== null}
+                className="btn-ghost text-sm disabled:opacity-60"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={salvarContato}
+                disabled={ocupado !== null}
+                className="btn-primary text-sm disabled:opacity-60"
+              >
+                {ocupado ? "Salvando..." : "Salvar"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+
+        {detalheItem && (
+          <FolhaItem
+            eyebrow="Gasto dividido"
+            titulo={detalheItem.descricao}
+            explicacao={
+              detalheItem.status === "acertado"
+                ? `Já foi acertado com ${detalheItem.pessoa}: não entra mais no que falta acertar. Marcou errado? Reabra aqui.`
+                : detalheItem.direcao === "a_receber"
+                ? `Você pagou e a parte de ${detalheItem.pessoa} ainda está pendente: entra no acerto do mês até marcar acertado.`
+                : `A parte sua neste gasto ainda está pendente com ${detalheItem.pessoa}: entra no acerto do mês até marcar acertado.`
+            }
+            campos={[
+              { rotulo: "Total do gasto", valor: <Money valor={detalheItem.total} fluxo="neutro" semCor /> },
+              { rotulo: `Parte de ${detalheItem.pessoa}`, valor: <Money valor={detalheItem.parte} fluxo="neutro" semCor /> },
+              { rotulo: "Data", valor: formatDateBR(detalheItem.data) },
+              { rotulo: "Direção", valor: detalheItem.direcao === "a_receber" ? "A receber" : "A pagar" },
+              { rotulo: "Status", valor: detalheItem.status === "acertado" ? "Acertado" : "Pendente" },
+              ...(detalheItem.parcelaTotal && detalheItem.parcelaTotal > 1
+                ? [{ rotulo: "Parcela", valor: `${detalheItem.parcela}/${detalheItem.parcelaTotal}` }]
+                : []),
+            ]}
+            aoFechar={() => setDetalheItem(null)}
+            acoes={
+              <>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => {
+                    abrirMensagemItem(detalheItem);
+                    setDetalheItem(null);
+                  }}
+                >
+                  Avisar no WhatsApp
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary disabled:opacity-60"
+                  disabled={ocupado === detalheItem.id}
+                  onClick={async () => {
+                    await marcar({ ids: [detalheItem.id] }, detalheItem.status !== "acertado");
+                    setDetalheItem(null);
+                  }}
+                >
+                  {detalheItem.status === "acertado" ? "Reabrir acerto" : "Marcar acertado"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost text-clay disabled:opacity-60"
+                  disabled={ocupado === detalheItem.id}
+                  onClick={() => {
+                    setTirandoItem(detalheItem);
+                    setDetalheItem(null);
+                  }}
+                >
+                  Tirar da divisão
+                </button>
+                {detalheItem.status === "acertado" && (
+                  <button
+                    type="button"
+                    className="btn-ghost text-clay disabled:opacity-60"
+                    disabled={ocupado === detalheItem.id}
+                    onClick={() => { setExcluindoAcerto(detalheItem); setDetalheItem(null); }}
+                  >
+                    Excluir acerto/pagamento
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-ghost text-clay disabled:opacity-60"
+                  disabled={ocupado === detalheItem.id}
+                  onClick={() => { setExcluindoLancamento(detalheItem); setDetalheItem(null); }}
+                >
+                  Excluir lançamento
+                </button>
+              </>
+            }
+          />
         )}
 
         <Modal
@@ -494,6 +742,57 @@ function DividirConteudo() {
             </button>
           </div>
         </Modal>
+
+        <Modal
+          aberto={excluindoLancamento !== null}
+          titulo={`Excluir o lançamento "${excluindoLancamento?.descricao ?? ""}"?`}
+          aoFechar={() => !ocupado && setExcluindoLancamento(null)}
+        >
+          <p className="text-sm text-ink/80">
+            Apaga o gasto inteiro: sai do extrato, da fatura e do acerto de todas as
+            pessoas, e os saldos recalculam. Dá para desfazer logo em seguida.
+          </p>
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <button onClick={() => setExcluindoLancamento(null)} disabled={ocupado !== null} className="btn-ghost text-sm disabled:opacity-60">Não excluir</button>
+            <button onClick={confirmarExcluirLancamento} disabled={ocupado !== null} className="btn-primary text-sm disabled:opacity-60">
+              {ocupado ? "Excluindo..." : "Excluir lançamento"}
+            </button>
+          </div>
+        </Modal>
+
+        <Modal
+          aberto={excluindoAcerto !== null}
+          titulo={`Excluir o acerto com ${excluindoAcerto?.pessoa ?? ""}?`}
+          aoFechar={() => !ocupado && setExcluindoAcerto(null)}
+        >
+          <p className="text-sm text-ink/80">
+            O pagamento/acerto de "{excluindoAcerto?.descricao}" é desfeito: a parte volta
+            a ficar pendente e o saldo do mês recalcula. Dá para desfazer logo em seguida.
+          </p>
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <button onClick={() => setExcluindoAcerto(null)} disabled={ocupado !== null} className="btn-ghost text-sm disabled:opacity-60">Não excluir</button>
+            <button onClick={confirmarExcluirAcerto} disabled={ocupado !== null} className="btn-primary text-sm disabled:opacity-60">
+              {ocupado ? "Excluindo..." : "Excluir acerto"}
+            </button>
+          </div>
+        </Modal>
+
+        {desfazerAcerto && (
+          <div role="status" className="fixed bottom-4 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-xl bg-ink px-4 py-3 text-sm text-white shadow-xl">
+            <span>Acerto excluído; voltou a pendente.</span>
+            <button
+              className="font-medium text-honey underline underline-offset-2"
+              onClick={async () => {
+                const item = desfazerAcerto;
+                setDesfazerAcerto(null);
+                await marcar({ ids: [item.id] }, true);
+              }}
+            >
+              Desfazer
+            </button>
+            <button onClick={() => setDesfazerAcerto(null)} aria-label="Fechar aviso" className="text-white/70 hover:text-white">×</button>
+          </div>
+        )}
       </main>
     </div>
   );
