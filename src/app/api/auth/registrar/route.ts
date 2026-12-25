@@ -1,12 +1,13 @@
 import { NextRequest } from "next/server";
 import bcrypt from "bcryptjs";
+import { randomBytes } from "node:crypto";
 import { handle, readJson, validate, ApiError } from "@/lib/api";
-import { registerSchema, SENHA_PADRAO } from "@/lib/schemas";
+import { registerSchema } from "@/lib/schemas";
 import {
   createPendingUser,
   createHousehold,
   addHouseholdMember,
-  createEmailVerificationToken,
+  createPasswordResetToken,
   getUserByEmail,
   findHouseholdByInviteCode,
   countHouseholdMembers,
@@ -15,7 +16,7 @@ import {
 // Teto de pessoas por casa. O produto e' para um casal; sem limite, um convite
 // vazado viraria porta aberta para entrar na casa de alguem.
 const MAX_MEMBROS = 2;
-import { sendVerificationEmail } from "@/lib/email";
+import { sendConviteDefinirSenhaEmail } from "@/lib/email";
 import { rateLimitGlobal } from "@/lib/ratelimit";
 
 // Allowlist opcional de admin: se ALLOWED_SIGNUP_EMAILS estiver definida
@@ -30,9 +31,11 @@ function emailPermitido(email: string): boolean {
   return lista.includes(email);
 }
 
-// Cadastro de conta CASAL (titular + parceiro(a), ambos recebem o email de
-// confirmacao) ou UNICA (so o titular). Todo mundo nasce com a senha padrao
-// e e' obrigado a trocar no primeiro login.
+// Cadastro de conta CASAL (titular + parceiro(a)) ou UNICA (so o titular).
+// Ninguem nasce com senha conhecida: cada pessoa recebe no proprio email
+// um link unico (hash no banco, 7 dias, uso unico) para definir a sua.
+// Antes era uma senha temporaria unica exibida na tela - quem soubesse o
+// email confirmado entrava primeiro e trocava a senha (Pacote 1).
 export async function POST(req: NextRequest) {
   return handle(async () => {
     // Cadastro dispara emails - sem limite viraria ferramenta de spam.
@@ -79,12 +82,14 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const passwordHash = await bcrypt.hash(SENHA_PADRAO, 10);
+    // Hash de um segredo aleatorio POR PESSOA: nao existe senha que
+    // confira ate a pessoa definir a dela pelo link do email.
+    const hashSemSenha = () => bcrypt.hash(randomBytes(32).toString("hex"), 10);
 
     const titular = await createPendingUser({
       name: body.name,
       email: body.email,
-      passwordHash,
+      passwordHash: await hashSemSenha(),
     });
 
     // Com convite valido, entra na casa que ja existe. Sem convite, cria a dela.
@@ -101,7 +106,7 @@ export async function POST(req: NextRequest) {
       const parceiro = await createPendingUser({
         name: body.partnerName!,
         email: body.partnerEmail!,
-        passwordHash,
+        passwordHash: await hashSemSenha(),
       });
       await addHouseholdMember(household.id, parceiro.id);
       pessoas.push({ user: parceiro, name: body.partnerName!, email: body.partnerEmail! });
@@ -113,9 +118,10 @@ export async function POST(req: NextRequest) {
     // reenviar a confirmacao.
     let emailEnviado = true;
     for (const p of pessoas) {
-      const token = await createEmailVerificationToken(p.user.id);
+      // Convite unico por pessoa (7 dias, como o da migration 0041).
+      const token = await createPasswordResetToken(p.user.id, ip, 7 * 24 * 60 * 60 * 1000);
       try {
-        await sendVerificationEmail(p.email, p.name, token);
+        await sendConviteDefinirSenhaEmail(p.email, p.name, token);
       } catch {
         emailEnviado = false;
       }
@@ -125,12 +131,12 @@ export async function POST(req: NextRequest) {
       ok: true,
       emailEnviado,
       message: !emailEnviado
-        ? "Conta criada. Não conseguimos enviar o e-mail de confirmação agora — na tela de entrada, use \"Reenviar e-mail de confirmação\"."
+        ? "Conta criada. Não conseguimos enviar o e-mail agora — na tela de entrada, use \"Reenviar link para definir a senha\"."
         : body.inviteCode
-        ? "Conta criada e vinculada à casa que te convidou. Confirme seu e-mail para entrar."
+        ? "Conta criada e vinculada à casa que te convidou. Abra o link do seu e-mail para definir sua senha e entrar."
         : body.tipo === "CASAL"
-        ? "Contas criadas. Vocês dois receberão um e-mail de confirmação."
-        : "Conta criada. Você receberá um e-mail de confirmação.",
+        ? "Contas criadas. Cada um de vocês recebe no próprio e-mail um link único para definir a sua senha."
+        : "Conta criada. Você recebe no seu e-mail um link único para definir sua senha.",
     };
   });
 }

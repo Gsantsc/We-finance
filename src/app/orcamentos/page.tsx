@@ -1,16 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import CampoMoeda from "@/components/CampoMoeda";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import { getJson, postJson, deleteJson, mensagemDeErro } from "@/lib/http";
-import { currency, nomesMeses } from "@/lib/formato";
+import { nomesMeses } from "@/lib/formato";
 import { budgetBarColor, lerValorBR } from "@/lib/rules";
 import Money from "@/components/Money";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
+import FolhaDetalhe from "@/components/FolhaDetalhe";
 import { formatarDinheiro } from "@/lib/dinheiro";
-import { SkeletonLimites } from "@/components/Skeleton";
-import { estadoLista } from "@/lib/carregamento";
 
 type Entity = { id: string; name: string };
 type Category = { id: string; name: string; icon: string; isIncome?: boolean };
@@ -36,11 +36,9 @@ export default function OrcamentosPage() {
   const [year, setYear] = useState(agora.getFullYear());
   const [editandoId, setEditandoId] = useState<string | null>(null);
   const [erro, setErro] = useState("");
+  const [erroForm, setErroForm] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ entityId: "", categoryId: "", amount: "" });
-  // F5a: esqueleto so na primeira carga; trocar de mes mantem os limites
-  // do mes anterior na tela ate a resposta chegar (sem piscar vazio).
-  const [carregandoInicial, setCarregandoInicial] = useState(true);
 
   async function load() {
     try {
@@ -55,8 +53,6 @@ export default function OrcamentosPage() {
       setErro("");
     } catch (e) {
       setErro(mensagemDeErro(e));
-    } finally {
-      setCarregandoInicial(false);
     }
   }
 
@@ -66,8 +62,10 @@ export default function OrcamentosPage() {
   }, [month, year]);
 
   function editar(b: Budget) {
-    // Orcamento e' upsert por (divisão, categoria, mês): reabrir o formulario
-    // com os mesmos campos e salvar substitui o valor.
+    setErroForm("");
+    // Edicao manda o id: trocar divisao/categoria MOVE este limite. Se o
+    // destino ja tiver limite, o servidor recusa explicando (409) e o erro
+    // aparece dentro da folha - nada duplica em silencio.
     setEditandoId(b.id);
     setForm({
       entityId: b.entity?.id ?? "",
@@ -75,10 +73,10 @@ export default function OrcamentosPage() {
       amount: String(b.amount),
     });
     setShowForm(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function cancelarEdicao() {
+    setErroForm("");
     setEditandoId(null);
     setForm({ entityId: "", categoryId: "", amount: "" });
     setShowForm(false);
@@ -86,8 +84,10 @@ export default function OrcamentosPage() {
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
+    setErroForm("");
     try {
       await postJson("/api/orcamentos", {
+        ...(editandoId ? { id: editandoId } : {}),
         entityId: form.entityId,
         categoryId: form.categoryId,
         month,
@@ -97,7 +97,8 @@ export default function OrcamentosPage() {
       cancelarEdicao();
       await load();
     } catch (err) {
-      setErro(mensagemDeErro(err));
+      // Erro dentro da folha/formulario onde a acao nasceu (Pacote 1).
+      setErroForm(mensagemDeErro(err));
     }
   }
 
@@ -117,67 +118,21 @@ export default function OrcamentosPage() {
   const totalGasto = budgets.reduce((s, b) => s + b.gasto, 0);
   const despesaCategorias = categories.filter((c) => !c.isIncome);
 
-  return (
-    <div>
-      <NavBar />
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="font-serif text-3xl text-ink">Limites do mês</h1>
-          <div className="flex items-center gap-2">
-            <select
-              value={month}
-              onChange={(e) => setMonth(Number(e.target.value))}
-              className="input"
-            >
-              {nomesMeses.map((m, i) => (
-                <option key={m} value={i + 1}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            <select
-              value={year}
-              onChange={(e) => setYear(Number(e.target.value))}
-              className="input"
-            >
-              {[year - 1, year, year + 1].map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={() => (showForm ? cancelarEdicao() : setShowForm(true))}
-              className="btn-primary"
-            >
-              {showForm ? "Cancelar" : "Novo orçamento"}
-            </button>
-          </div>
-        </div>
-
-        <p className="text-sm text-sage">
-          Defina quanto pretende gastar por categoria no mes. O app compara com o que
-          ja foi gasto (a partir das transacoes daquela entidade e categoria).
-        </p>
-
-        <ErroBanner mensagem={erro} />
-
-        {budgets.length > 0 && (
-          <div className="card p-5">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-sage">Total do mês</span>
-              <span className="font-medium">
-                <Money valor={totalGasto} fluxo="saida" /> de <Money valor={totalOrcado} fluxo="neutro" semCor />
-              </span>
-            </div>
-            <Barra percent={totalOrcado > 0 ? (totalGasto / totalOrcado) * 100 : 0} />
-          </div>
-        )}
-
-        {showForm && (
-          <form
+  const formularioLimite = (
+    <>
+    {erroForm && (
+      <div className="mb-3">
+        <ErroBanner
+          mensagem={erroForm}
+          aoTentarDeNovo={() =>
+            handleCreate({ preventDefault: () => {} } as React.FormEvent)
+          }
+        />
+      </div>
+    )}
+    <form
             onSubmit={handleCreate}
-            className="grid gap-3 card p-5 sm:grid-cols-4"
+            className={editandoId ? "grid gap-3 sm:grid-cols-2" : "grid gap-3 card p-5 sm:grid-cols-4"}
           >
             <select
               required
@@ -209,14 +164,11 @@ export default function OrcamentosPage() {
                 </option>
               ))}
             </select>
-            <input
+            <CampoMoeda
               required
-              type="number"
-              step="0.01"
-              min="0"
               placeholder="Valor do mês"
-              value={form.amount}
-              onChange={(e) => setForm({ ...form, amount: e.target.value })}
+              valor={form.amount}
+              aoMudar={(v) => setForm({ ...form, amount: v })}
               className="input"
             />
             <button
@@ -226,12 +178,76 @@ export default function OrcamentosPage() {
               Salvar
             </button>
           </form>
+    </>
+  );
+
+  return (
+    <div>
+      <NavBar />
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="font-serif text-3xl text-ink">Limites do mês</h1>
+          <div className="flex items-center gap-2">
+            <select
+              value={month}
+              onChange={(e) => setMonth(Number(e.target.value))}
+              className="input"
+            >
+              {nomesMeses.map((m, i) => (
+                <option key={m} value={i + 1}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <select
+              value={year}
+              onChange={(e) => setYear(Number(e.target.value))}
+              className="input"
+            >
+              {[year - 1, year, year + 1].map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => (showForm ? cancelarEdicao() : (setErroForm(""), setShowForm(true)))}
+              className="btn-primary"
+            >
+              {showForm ? "Cancelar" : "Novo orçamento"}
+            </button>
+          </div>
+        </div>
+
+        <p className="text-sm text-sage">
+          Defina quanto pretende gastar por categoria no mes. O app compara com o que
+          ja foi gasto (a partir das transacoes daquela entidade e categoria).
+        </p>
+
+        <ErroBanner mensagem={erro} />
+
+        {budgets.length > 0 && (
+          <div className="card p-5">
+            <div className="flex items-center justify-between text-sm">
+              <span className="text-sage">Total do mês</span>
+              <span className="font-medium">
+                <Money valor={totalGasto} fluxo="saida" /> de <Money valor={totalOrcado} fluxo="neutro" semCor />
+              </span>
+            </div>
+            <Barra percent={totalOrcado > 0 ? (totalGasto / totalOrcado) * 100 : 0} />
+          </div>
         )}
 
-        {estadoLista(carregandoInicial, budgets.length) === "esqueleto" ? (
-          <SkeletonLimites />
+        {showForm && (
+          (editandoId) ? (
+          <FolhaDetalhe tamanho="media" eyebrow="Limite" titulo="Editar limite" aoFechar={cancelarEdicao}>
+            {formularioLimite}
+          </FolhaDetalhe>
         ) : (
-        <div className="grid gap-4 sm:grid-cols-2">
+          formularioLimite
+        ))}
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {budgets.map((b) => (
             <div key={b.id} className="card p-5">
               <div className="flex items-start justify-between">
@@ -264,13 +280,12 @@ export default function OrcamentosPage() {
               </p>
             </div>
           ))}
-          {estadoLista(carregandoInicial, budgets.length) === "vazio" && (
+          {budgets.length === 0 && (
             <p className="text-sm text-sage">
-              Nenhum orçamento neste mês. Crie um em &ldquo;Novo orçamento&rdquo;.
+              Nenhum orcamento neste mes. Crie um em "Novo orçamento".
             </p>
           )}
         </div>
-        )}
       </main>
     </div>
   );

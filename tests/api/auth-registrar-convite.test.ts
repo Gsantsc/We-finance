@@ -5,17 +5,17 @@ vi.mock("@/lib/repo", () => ({
   createPendingUser: vi.fn(),
   createHousehold: vi.fn(),
   addHouseholdMember: vi.fn(),
-  createEmailVerificationToken: vi.fn(),
+  createPasswordResetToken: vi.fn(),
   getUserByEmail: vi.fn(),
   findHouseholdByInviteCode: vi.fn(),
   countHouseholdMembers: vi.fn(),
 }));
-vi.mock("@/lib/email", () => ({ sendVerificationEmail: vi.fn() }));
+vi.mock("@/lib/email", () => ({ sendConviteDefinirSenhaEmail: vi.fn() }));
 
 import {
   createPendingUser,
   addHouseholdMember,
-  createEmailVerificationToken,
+  createPasswordResetToken,
   getUserByEmail,
   findHouseholdByInviteCode,
   countHouseholdMembers,
@@ -39,7 +39,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getUserByEmail).mockResolvedValue(undefined);
   vi.mocked(createPendingUser).mockResolvedValue({ id: "u-bia" } as any);
-  vi.mocked(createEmailVerificationToken).mockResolvedValue("token");
+  vi.mocked(createPasswordResetToken).mockResolvedValue("token");
 });
 
 describe("cadastro por convite de casa (com expiracao)", () => {
