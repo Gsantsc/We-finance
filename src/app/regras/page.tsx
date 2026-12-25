@@ -110,11 +110,9 @@ export default function RegrasPage() {
 
   async function alternar(rule: Rule) {
     try {
-      await fetch("/api/regras", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: rule.id, active: !rule.active }),
-      });
+      // patchJson (F5c): o fetch cru ignorava erro do servidor (a regra
+      // parecia alternada e nao estava) e nao mostrava selo.
+      await patchJson("/api/regras", { id: rule.id, active: !rule.active });
       await load();
     } catch (err) {
       setErro(mensagemDeErro(err));

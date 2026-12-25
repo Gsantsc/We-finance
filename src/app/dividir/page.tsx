@@ -126,14 +126,52 @@ function DividirConteudo() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mes]);
 
+  // Otimista (F5c): marcar acertado reflete na hora - status dos itens e
+  // totais da pessoa recomputados dos itens em centavos, a mesma conta
+  // do servidor (resumoAcerto). Erro reverte para o retrato anterior.
+  function aplicarMarcacao(alvo: { ids?: string[]; pessoa?: string }, acertado: boolean) {
+    setPessoas((atual) =>
+      atual.map((p) => {
+        if (alvo.pessoa && p.pessoa !== alvo.pessoa) return p;
+        const itens = p.itens.map((i) =>
+          !alvo.ids || alvo.ids.includes(i.id)
+            ? { ...i, status: (acertado ? "acertado" : "pendente") as Item["status"] }
+            : i
+        );
+        if (itens.every((i, idx) => i.status === p.itens[idx].status)) return p;
+        let receberCents = 0;
+        let pagarCents = 0;
+        let acertadoCents = 0;
+        for (const i of itens) {
+          if (i.status === "acertado") acertadoCents += i.parteCents;
+          else if (i.direcao === "a_receber") receberCents += i.parteCents;
+          else pagarCents += i.parteCents;
+        }
+        return {
+          ...p,
+          itens,
+          aReceber: receberCents / 100,
+          aPagar: pagarCents / 100,
+          saldo: (receberCents - pagarCents) / 100,
+          acertado: acertadoCents / 100,
+        };
+      })
+    );
+  }
+
   async function marcar(alvo: { ids?: string[]; pessoa?: string }, acertado: boolean) {
     const chave = alvo.ids?.join(",") ?? alvo.pessoa ?? "";
     setOcupado(chave);
+    // Retrato anterior: reverter "marcar tudo" nao pode desmarcar quem
+    // ja estava acertado antes do clique.
+    const anterior = pessoas;
+    aplicarMarcacao(alvo, acertado);
     try {
       await postJson("/api/dividir", { ...alvo, month: mes, acertado });
       await load();
       setErro("");
     } catch (e) {
+      setPessoas(anterior);
       setErro(mensagemDeErro(e));
     } finally {
       setOcupado(null);

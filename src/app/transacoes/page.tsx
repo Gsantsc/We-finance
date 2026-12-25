@@ -18,6 +18,7 @@ import {
   type InstallmentMode,
 } from "@/lib/rules";
 import { SkeletonLinha } from "@/components/Skeleton";
+import { editarOtimista, inserirOtimista, removerOtimista, reverterEdicao } from "@/lib/salvo";
 import { faturaDoLancamento, previaParcelasCartao } from "@/lib/cartao";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
 import Money from "@/components/Money";
@@ -40,6 +41,8 @@ type Transaction = {
   installmentNumber?: number | null;
   installmentTotal?: number | null;
   divisoes?: Divisao[];
+  // F5c: linha otimista aguardando confirmacao do servidor.
+  pendente?: boolean;
 };
 
 const formInicial = () => ({
@@ -237,6 +240,45 @@ function TransacoesLista() {
       date: form.date,
     };
 
+    // Otimista (F5c): criar/editar reflete na lista na hora e confirma em
+    // segundo plano; em erro, reverte, reabre o formulario com o que foi
+    // digitado e mostra o aviso. Parcelado nao entra no otimista (sao
+    // varias linhas com datas/valores do servidor) - selo apenas.
+    const otimista = Boolean(editingId) || parcelas <= 1;
+    const idTemporario = `otimista-${Date.now()}`;
+    const conta = accounts.find((a) => a.id === payload.accountId);
+    const categoria = categories.find((c) => c.id === payload.categoryId);
+    let anterior: Transaction | null = null;
+    const formDigitado = form;
+    const editandoDigitado = editingId;
+    const dividirDigitado = dividir;
+    const participantesDigitados = participantes;
+    if (otimista && editingId) {
+      const r = editarOtimista(transactions, editingId, {
+        description: payload.description,
+        amount: payload.amount,
+        date: payload.date,
+        account: conta ?? transactions.find((t) => t.id === editingId)?.account ?? { id: payload.accountId, name: "" },
+        category: categoria ?? null,
+        pendente: true,
+      });
+      anterior = r.anterior;
+      setTransactions(r.lista);
+      resetForm();
+    } else if (otimista) {
+      setTransactions((atual) =>
+        inserirOtimista(atual, {
+          id: idTemporario,
+          description: payload.description,
+          amount: payload.amount,
+          date: payload.date,
+          account: conta ?? { id: payload.accountId, name: "" },
+          category: categoria ?? null,
+          pendente: true,
+        })
+      );
+      resetForm();
+    }
     try {
       await postJson(
         "/api/transacoes",
@@ -250,9 +292,18 @@ function TransacoesLista() {
               divisao: payloadDivisao(dividir, participantes),
             }
       );
-      resetForm();
+      if (!otimista) resetForm();
       await load();
     } catch (err) {
+      if (anterior) setTransactions((atual) => reverterEdicao(atual, anterior!));
+      else if (otimista) setTransactions((atual) => removerOtimista(atual, idTemporario));
+      if (otimista) {
+        setForm(formDigitado);
+        setEditingId(editandoDigitado);
+        setDividir(dividirDigitado);
+        setParticipantes(participantesDigitados);
+        setShowForm(true);
+      }
       setErro(mensagemDeErro(err));
     } finally {
       setEnviando(false);
@@ -584,10 +635,13 @@ function TransacoesLista() {
             </thead>
             <tbody>
               {transactions.map((t) => (
-                <tr key={t.id} className="border-t border-pine/8">
+                <tr key={t.id} className={`border-t border-pine/8 ${t.pendente ? "opacity-60" : ""}`}>
                   <td className="px-4 py-2 text-sage">{formatDateBR(t.date)}</td>
                   <td className="px-4 py-2">
                     {t.description}
+                    {t.pendente && (
+                      <span className="ml-2 chip bg-honey/15 text-honey-deep">salvando…</span>
+                    )}
                     {t.installmentTotal && t.installmentTotal > 1 && (
                       <span className="ml-2 chip bg-pine/8 text-pine/70">
                         {t.installmentNumber}/{t.installmentTotal}
@@ -655,7 +709,7 @@ function TransacoesLista() {
                           ? `É a parcela ${t.installmentNumber}/${t.installmentTotal}. Só ela será apagada — para apagar as futuras, use A pagar.`
                           : "O saldo da conta volta ao que era antes."
                       }
-                      ocupado={apagandoId === t.id}
+                      ocupado={apagandoId === t.id || Boolean(t.pendente)}
                       aoEditar={() =>
                         t.type === "transfer"
                           ? window.location.assign("/contas#transferencias")

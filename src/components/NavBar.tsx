@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import SinoNotificacoes from "./SinoNotificacoes";
 import AvisoDesfazer from "./AvisoDesfazer";
+import SeloSalvo from "./SeloSalvo";
 
 // Menus da 1.1.0: nomes em linguagem do dia a dia, orientados a acao.
 // A barra principal tem no maximo 5 itens (Início, Extrato, A pagar,
@@ -245,6 +246,7 @@ export default function NavBar() {
       </nav>
 
       <AvisoDesfazer />
+      <SeloSalvo />
     </>
   );
 }

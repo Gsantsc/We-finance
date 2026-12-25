@@ -21,6 +21,7 @@ import { avisarApagado } from "@/components/AvisoDesfazer";
 import { formatDateBR, nomesMeses, rotuloMesCurto } from "@/lib/formato";
 import { addMonthKey, dataDeHojeSP, mesDeHojeSP } from "@/lib/rules";
 import { divisaoPadraoFixa } from "@/lib/divisoes";
+import { editarOtimista } from "@/lib/salvo";
 
 type Status = "pago" | "atrasado" | "em_aberto";
 type Origem = "recorrente" | "emprestimo" | "parcela" | "avulsa" | "fatura";
@@ -92,6 +93,30 @@ function tituloMes(chave: string) {
   return `${nomesMeses[Number(mes) - 1]} de ${ano}`;
 }
 
+// Otimista (F5c): o resumo anda por delta espelhando a formula do
+// servidor (pago/emAberto/atrasado por status), arredondado ao centavo;
+// a confirmacao recarrega e o numero final e' sempre o do servidor.
+const centavos = (v: number) => Math.round(v * 100) / 100;
+function resumoAoAlternarPago(
+  resumo: Dados["resumo"],
+  item: Item,
+  pago: boolean,
+  hoje: string,
+  statusAntes: Status
+) {
+  const r = { ...resumo };
+  if (pago) {
+    r.pago = centavos(r.pago + item.valor);
+    if (statusAntes === "atrasado") r.atrasado = centavos(r.atrasado - item.valor);
+    else r.emAberto = centavos(r.emAberto - item.valor);
+  } else {
+    r.pago = centavos(r.pago - item.valor);
+    if (item.vencimento < hoje) r.atrasado = centavos(r.atrasado + item.valor);
+    else r.emAberto = centavos(r.emAberto + item.valor);
+  }
+  return r;
+}
+
 function ContasAPagar() {
   const [mes, setMes] = useState(mesDeHojeSP);
   const [dados, setDados] = useState<Dados | null>(null);
@@ -136,20 +161,42 @@ function ContasAPagar() {
 
   async function alternarRecebida(r: Receita, comDivisao = false) {
     setOcupado(r.id);
+    // Otimista (F5c): status e resumo refletem na hora; erro reverte.
+    const recebida = r.status !== "recebida";
+    const hoje = dataDeHojeSP();
+    const aplicar = (alvo: boolean) =>
+      setDados((d) =>
+        d
+          ? {
+              ...d,
+              receitas: editarOtimista(d.receitas, r.id, {
+                status: alvo ? "recebida" : r.vencimento < hoje ? "atrasada" : "a_receber",
+                recebidoEm: alvo ? hoje : null,
+              }).lista,
+              resumoReceitas: {
+                ...d.resumoReceitas,
+                recebido: centavos(d.resumoReceitas.recebido + (alvo ? r.valor : -r.valor)),
+                aReceber: centavos(d.resumoReceitas.aReceber + (alvo ? -r.valor : r.valor)),
+              },
+            }
+          : d
+      );
+    aplicar(recebida);
+    setRecebendo(null);
     try {
       await postJson("/api/contas-a-pagar/lista", {
         id: r.id,
-        pago: r.status !== "recebida",
-        data: r.status !== "recebida" ? dataDeHojeSP() : null,
+        pago: recebida,
+        data: recebida ? hoje : null,
         divisao:
           comDivisao && dividirCom.trim()
             ? { participantes: [{ nome: dividirCom.trim() }] }
             : null,
       });
-      setRecebendo(null);
       setDividirCom("");
       await carregar(mes);
     } catch (e) {
+      aplicar(!recebida);
       setErro(mensagemDeErro(e));
     } finally {
       setOcupado(null);
@@ -169,16 +216,42 @@ function ContasAPagar() {
     const item = editandoItem;
     if (!item) return;
     setOcupado(item.id);
+    const novoValor = parseFloat(edicao.amount.replace(",", "."));
+    // Otimista (F5c) so no escopo "so esta": "esta e futuras"/"todas"
+    // mexem em linhas que a tela nao ve - selo apenas, sem chutar numero.
+    const otimista = edicao.escopo === "so_esta" && Number.isFinite(novoValor);
+    const delta = otimista ? centavos(novoValor - item.valor) : 0;
+    const aplicar = (descricao: string, valor: number, dlt: number) =>
+      setDados((d) => {
+        if (!d) return d;
+        const resumo = { ...d.resumo, total: centavos(d.resumo.total + dlt) };
+        if (item.status === "pago") resumo.pago = centavos(resumo.pago + dlt);
+        else if (item.status === "atrasado") resumo.atrasado = centavos(resumo.atrasado + dlt);
+        else resumo.emAberto = centavos(resumo.emAberto + dlt);
+        return {
+          ...d,
+          itens: editarOtimista(d.itens, item.id, { descricao, valor }).lista,
+          resumo,
+        };
+      });
+    if (otimista) {
+      aplicar(edicao.description, novoValor, delta);
+      setEditandoItem(null);
+    }
     try {
       await postJson("/api/contas-a-pagar/lancamento", {
         id: item.id,
         escopo: edicao.escopo,
         description: edicao.description,
-        amount: parseFloat(edicao.amount.replace(",", ".")),
+        amount: novoValor,
       });
       setEditandoItem(null);
       await carregar(mes);
     } catch (e) {
+      if (otimista) {
+        aplicar(item.descricao, item.valor, -delta);
+        setEditandoItem(item);
+      }
       setErro(mensagemDeErro(e));
     } finally {
       setOcupado(null);
@@ -187,14 +260,33 @@ function ContasAPagar() {
 
   async function alternarPago(item: Item) {
     setOcupado(item.id);
+    // Otimista (F5c): chip, data e resumo mudam na hora; o servidor
+    // confirma em segundo plano e, em erro, tudo volta e o aviso aparece.
+    const pago = item.status !== "pago";
+    const hoje = dataDeHojeSP();
+    const aplicar = (alvo: boolean) =>
+      setDados((d) =>
+        d
+          ? {
+              ...d,
+              itens: editarOtimista(d.itens, item.id, {
+                status: alvo ? "pago" : item.vencimento < hoje ? "atrasado" : "em_aberto",
+                pagoEm: alvo ? hoje : null,
+              }).lista,
+              resumo: resumoAoAlternarPago(d.resumo, item, alvo, hoje, alvo ? (pago ? item.status : item.vencimento < hoje ? "atrasado" : "em_aberto") : "pago"),
+            }
+          : d
+      );
+    aplicar(pago);
     try {
       await postJson("/api/contas-a-pagar/lista", {
         id: item.id,
-        pago: item.status !== "pago",
-        data: item.status !== "pago" ? dataDeHojeSP() : null,
+        pago,
+        data: pago ? hoje : null,
       });
       await carregar(mes);
     } catch (e) {
+      aplicar(!pago);
       setErro(mensagemDeErro(e));
     } finally {
       setOcupado(null);

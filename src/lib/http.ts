@@ -9,6 +9,7 @@
 // Nada de stack no console do cliente - quem tem o detalhe e' o log do servidor.
 
 import { codigoParaStatus, type ApiErrorCode } from "./errors";
+import { avisarSalvo, deveMostrarSelo } from "./salvo";
 
 export class ApiRequestError extends Error {
   code: ApiErrorCode;
@@ -43,7 +44,14 @@ export function postJson<T>(url: string, body: unknown): Promise<T> {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-  }).then(unwrap);
+  })
+    .then(unwrap)
+    .then((data) => {
+      // Selo "✓ Salvo" (F5c): confirmacao central de todo salvamento.
+      // So apos o servidor confirmar - nunca otimista, nunca em erro.
+      if (deveMostrarSelo(url, body)) avisarSalvo();
+      return data;
+    });
 }
 
 export function patchJson<T>(url: string, body: unknown): Promise<T> {
@@ -51,9 +59,16 @@ export function patchJson<T>(url: string, body: unknown): Promise<T> {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-  }).then(unwrap);
+  })
+    .then(unwrap)
+    .then((data) => {
+      if (deveMostrarSelo(url, body)) avisarSalvo();
+      return data;
+    });
 }
 
+// DELETE nao mostra selo (F5c): apagar tem o aviso "Apagado · Desfazer"
+// e espera o servidor - o Desfazer precisa do id real da exclusao.
 // DELETE tambem passa pelo unwrap: fetch cru nao levanta em 4xx/5xx, entao a
 // tela recarregava como se tivesse apagado quando nao apagou.
 export function deleteJson<T>(url: string): Promise<T> {

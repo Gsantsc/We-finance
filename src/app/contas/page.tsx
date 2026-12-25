@@ -125,11 +125,11 @@ export default function ContasPage() {
     if (valor == null) { setErro("Valor inválido"); return; }
     setOcupado(ajustando.id);
     try {
-      const res = await fetch("/api/contas/ajustar-saldo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ accountId: ajustando.id, novoSaldo: valor }) });
-      if (!res.ok) throw new Error((await res.json()).message ?? "Falha ao ajustar");
+      // postJson (F5c): mesmo erro de antes + selo "✓ Salvo" central.
+      await postJson("/api/contas/ajustar-saldo", { accountId: ajustando.id, novoSaldo: valor });
       setAjustando(null);
       await load();
-    } catch (e) { setErro(e instanceof Error ? e.message : "Falha ao ajustar"); } finally { setOcupado(null); }
+    } catch (e) { setErro(mensagemDeErro(e)); } finally { setOcupado(null); }
   }
 
   async function apagar(a: Account) {
