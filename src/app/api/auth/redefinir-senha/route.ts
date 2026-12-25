@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import bcrypt from "bcryptjs";
 import { handle, readJson, validate, ApiError } from "@/lib/api";
-import { resetPasswordSchema } from "@/lib/schemas";
+import { resetPasswordSchema, SENHA_PROIBIDA } from "@/lib/schemas";
 import { consumePasswordResetToken } from "@/lib/repo";
 import { rateLimitGlobal } from "@/lib/ratelimit";
 
@@ -19,6 +19,9 @@ export async function POST(req: NextRequest) {
     }
 
     const body = validate(resetPasswordSchema, await readJson(req));
+    if (body.newPassword === SENHA_PROIBIDA) {
+      throw new ApiError("Essa senha era a temporária antiga e não pode ser usada. Escolha outra.");
+    }
     const hash = await bcrypt.hash(body.newPassword, 10);
     const user = await consumePasswordResetToken(body.token, hash);
 

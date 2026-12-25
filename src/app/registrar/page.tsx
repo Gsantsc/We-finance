@@ -4,12 +4,12 @@ import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { postJson, mensagemDeErro } from "@/lib/http";
+import LogoWe from "@/components/LogoWe";
 
 function Wordmark() {
   return (
-    <Link href="/" className="flex items-baseline justify-center gap-1.5 leading-none">
-      <span className="font-serif text-3xl italic text-honey-deep">We</span>
-      <span className="font-serif text-3xl text-pine">Finance</span>
+    <Link href="/" className="flex justify-center leading-none" aria-label="We Finance — início">
+      <LogoWe variante="fundo-claro" className="h-9 w-auto" />
     </Link>
   );
 }
@@ -56,7 +56,7 @@ function RegistrarForm() {
           <h1 className="font-serif text-2xl text-ink">Confira o email</h1>
           <p className="mt-2 text-sm text-sage">{enviado}</p>
           <p className="mt-4 rounded-xl bg-honey/10 px-4 py-3 text-sm text-pine">
-            A senha temporaria de todos e <strong>Muda@123</strong> — voce cria a sua no primeiro acesso.
+            Cada pessoa recebe um <strong>link único</strong> no próprio e-mail para definir a sua senha. Ninguém entra com senha temporária.
           </p>
           <Link href="/login" className="btn-primary mt-6 w-full">
             Ir para o login
@@ -134,8 +134,8 @@ function RegistrarForm() {
 
             <p className="text-xs leading-relaxed text-sage">
               {tipo === "CASAL"
-                ? "Vocês dois recebem um email de confirmação e entram com a senha temporaria Muda@123."
-                : "Você recebe um email de confirmação e entra com a senha temporaria Muda@123."}
+                ? "Vocês dois recebem, cada um no próprio e-mail, um link único para definir a sua senha."
+                : "Você recebe no seu e-mail um link único para definir a sua senha."}
             </p>
 
             {erro && <p className="text-sm font-medium text-clay">{erro}</p>}
@@ -149,6 +149,8 @@ function RegistrarForm() {
         <p className="mt-6 text-center text-sm text-sage">
           Já tem conta?{" "}
           <Link href="/login" className="link-honey">Entrar</Link>
+          {" · "}
+          <Link href="/privacidade" className="link-honey">Privacidade</Link>
         </p>
       </div>
     </div>
