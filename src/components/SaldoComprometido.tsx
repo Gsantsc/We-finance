@@ -168,7 +168,7 @@ export default function SaldoComprometido({ dados }: { dados?: SaldoDados }) {
               </li>
             ))}
           </ul>
-          <Link href="/a-pagar" className="link-honey mt-2 inline-block text-xs">
+          <Link href="/vencimentos" className="link-honey mt-2 inline-block text-xs">
             Ver tudo que vence
           </Link>
         </div>
