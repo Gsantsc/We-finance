@@ -13,7 +13,32 @@
 //                    − fatura aberta (reserva: ja foi comprado, so nao
 //                      fechou ainda)
 //
-// "Pode gastar por dia" reparte a sobra pelos dias que faltam no mes.
+// "Pode gastar por dia" reparte a sobra pelos dias ate o PROXIMO
+// RECEBIMENTO (proxima receita fixa cadastrada); sem receita fixa futura
+// conhecida, reparte pelos dias que faltam no mes (decisao BUG-09,
+// 2026-12-27: dividir ate o fim do mes com salario recem-recebido
+// inflava o valor/dia, porque a sobra precisa durar ate o proximo
+// salario, nao ate o dia 31).
+
+/**
+ * Liquido projetado de um mes: receita fixa - contas fixas - parcelas.
+ * FUNCAO UNICA (BUG-01): a projecao de "A pagar > Proximos 12 meses" e a
+ * do Dashboard chamam esta mesma conta - quando cada tela somava do seu
+ * jeito, uma mostrava +R$ 1.131,97 verde e a outra -R$ 1.131,97 para o
+ * mesmo mes sem receita. Sem receita fixa, o liquido e' NEGATIVO.
+ * Tudo em centavos inteiros.
+ */
+export function liquidoProjecaoCents(
+  receitaFixaCents: number,
+  contasFixasCents: number,
+  parcelasCents: number
+): number {
+  return (
+    Math.trunc(receitaFixaCents) -
+    Math.trunc(contasFixasCents) -
+    Math.trunc(parcelasCents)
+  );
+}
 
 export type EntradaSaldo = {
   /** Soma dos saldos das contas que guardam dinheiro (sem cartoes). */
@@ -32,6 +57,12 @@ export type EntradaSaldo = {
   faturaAbertaCents: number;
   /** Hoje em 'YYYY-MM-DD' (fuso de Sao Paulo, vindo de quem chama). */
   hoje: string;
+  /**
+   * Data ('YYYY-MM-DD') da proxima receita fixa (salario etc.), estritamente
+   * depois de hoje. Presente e futura, o "pode gastar por dia" divide a sobra
+   * pelos dias ate ela (BUG-09); ausente/passada, cai no fim do mes.
+   */
+  proximaReceitaEm?: string | null;
 };
 
 export type SaldoComprometido = {
@@ -41,8 +72,12 @@ export type SaldoComprometido = {
   faturaAbertaCents: number;
   /** O que sobra depois de reservar tudo: a resposta do "posso gastar?". */
   disponivelCents: number;
-  /** Dias que faltam no mes, contando hoje (minimo 1). */
+  /** Dias do periodo de divisao, contando hoje (minimo 1). */
   diasRestantes: number;
+  /** Base do "pode gastar por dia": proximo recebimento ou fim do mes. */
+  basePodeGastar: "proximo_recebimento" | "fim_do_mes";
+  /** Data do proximo recebimento quando basePodeGastar usa ele. */
+  proximaReceitaEm: string | null;
   /** Sobra repartida pelos dias restantes; 0 quando nao sobra nada. */
   podeGastarPorDiaCents: number;
   /** Quanto ja esta comprometido do saldo (0-100+), para a barra. */
@@ -59,7 +94,25 @@ export function calcularSaldoComprometido(e: EntradaSaldo): SaldoComprometido {
     e.saldoContasCents - e.pendentesCents - e.faturasFechadasCents - e.faturaAbertaCents;
 
   const diaHoje = Number(e.hoje.slice(8, 10)) || 1;
-  const diasRestantes = Math.max(1, diasNoMesDe(e.hoje) - diaHoje + 1);
+  const diasAteFimDoMes = Math.max(1, diasNoMesDe(e.hoje) - diaHoje + 1);
+
+  // BUG-09: havendo proxima receita fixa DEPOIS de hoje, a sobra precisa
+  // durar ate ela - os dias sao de hoje (inclusive) ate a vespera do
+  // recebimento. Receita de hoje ou do passado nao encurta o periodo:
+  // o dinheiro dela ja esta (ou deveria estar) no saldo.
+  const proximaReceitaEm =
+    e.proximaReceitaEm && e.proximaReceitaEm > e.hoje ? e.proximaReceitaEm : null;
+  const diasAteReceita = proximaReceitaEm
+    ? Math.round(
+        (new Date(`${proximaReceitaEm}T12:00:00Z`).getTime() -
+          new Date(`${e.hoje}T12:00:00Z`).getTime()) /
+          86_400_000
+      )
+    : null;
+  const basePodeGastar: SaldoComprometido["basePodeGastar"] =
+    diasAteReceita != null && diasAteReceita >= 1 ? "proximo_recebimento" : "fim_do_mes";
+  const diasRestantes =
+    basePodeGastar === "proximo_recebimento" ? Math.max(1, diasAteReceita!) : diasAteFimDoMes;
 
   // Nao sobrou nada: "pode gastar por dia" e' zero, nao um numero
   // negativo disfarcado de permissao. O disponivel negativo continua
@@ -82,6 +135,8 @@ export function calcularSaldoComprometido(e: EntradaSaldo): SaldoComprometido {
     faturaAbertaCents: e.faturaAbertaCents,
     disponivelCents,
     diasRestantes,
+    basePodeGastar,
+    proximaReceitaEm: basePodeGastar === "proximo_recebimento" ? proximaReceitaEm : null,
     podeGastarPorDiaCents,
     comprometidoPct,
   };

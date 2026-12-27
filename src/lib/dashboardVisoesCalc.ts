@@ -6,6 +6,32 @@ export function janelaPeriodo(mesFim: string, meses: number) {
   const inicioAnterior = addMonthKey(fimAnterior, -(n - 1));
   return { meses: n, inicio, fim: mesFim, inicioAnterior, fimAnterior };
 }
+/**
+ * Meses de USO dentro da janela [inicio, fim] (BUG-10): a media de saida
+ * dividia pelo tamanho da janela (6) mesmo com 1 mes de historico -
+ * -R$ 1.131,97 / 6 = -R$ 188,66 para quem comecou agora. Conta so os
+ * meses a partir do PRIMEIRO lancamento da casa (dentro da janela);
+ * sem lancamento nenhum, devolve 1 para a media nao dividir por zero.
+ * Meses sao 'YYYY-MM' e comparam como string.
+ */
+export function mesesDesdePrimeiroLancamento(
+  inicio: string,
+  fim: string,
+  primeiroMes: string | null | undefined
+): number {
+  const totalJanela =
+    (Number(fim.slice(0, 4)) - Number(inicio.slice(0, 4))) * 12 +
+    (Number(fim.slice(5, 7)) - Number(inicio.slice(5, 7))) +
+    1;
+  if (!primeiroMes || primeiroMes <= inicio) return Math.max(1, totalJanela);
+  if (primeiroMes > fim) return 1;
+  const usados =
+    (Number(fim.slice(0, 4)) - Number(primeiroMes.slice(0, 4))) * 12 +
+    (Number(fim.slice(5, 7)) - Number(primeiroMes.slice(5, 7))) +
+    1;
+  return Math.min(Math.max(1, usados), Math.max(1, totalJanela));
+}
+
 export function variacaoPct(atual: number, anterior: number): number | null {
   if (!anterior) return atual ? null : 0;
   return ((atual - anterior) / Math.abs(anterior)) * 100;

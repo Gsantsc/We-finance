@@ -10,6 +10,7 @@ import { SkeletonLinha } from "@/components/Skeleton";
 import AcoesDaLinha from "@/components/AcoesDaLinha";
 import FolhaDetalhe from "@/components/FolhaDetalhe";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
+import { metaComPrazoVencido, prazoDeMetaValido } from "@/lib/metas";
 import Money from "@/components/Money";
 import Modal from "@/components/Modal";
 
@@ -122,6 +123,11 @@ export default function MetasPage() {
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setErroForm("");
+    // BUG-07: ao CRIAR, prazo precisa ser futuro (o servidor tambem recusa).
+    if (!editandoId && form.targetDate && !prazoDeMetaValido(form.targetDate, dataDeHojeSP())) {
+      setErroForm("O prazo da meta precisa ser uma data futura.");
+      return;
+    }
     try {
       await postJson("/api/metas", {
         ...(editandoId ? { id: editandoId } : {}),
@@ -350,6 +356,12 @@ export default function MetasPage() {
                 {concluida && (
                   <span className="rounded-full bg-pine/10 px-2.5 py-0.5 text-xs font-semibold text-pine">
                     Concluida
+                  </span>
+                )}
+                {/* BUG-07: meta antiga que venceu sem concluir ganha o selo. */}
+                {!concluida && metaComPrazoVencido({ targetDate: g.targetDate, concluida }, dataDeHojeSP()) && (
+                  <span className="rounded-full bg-clay/10 px-2.5 py-0.5 text-xs font-semibold text-clay">
+                    prazo vencido
                   </span>
                 )}
               </div>

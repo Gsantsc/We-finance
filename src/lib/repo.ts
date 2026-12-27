@@ -93,6 +93,7 @@ import { iconeCategoria, iconeGenerico, nomeCategoriaPt } from "./categorias";
 import {
   baldeDaFatura,
   calcularSaldoComprometido,
+  liquidoProjecaoCents,
   projetarSaldo,
 } from "./saldo";
 import {
@@ -112,6 +113,7 @@ import {
   valorComSinalDoTipo,
 } from "./inicioControle";
 import { contadorRecorrencia } from "./contadorRecorrencia";
+import { prazoDeMetaValido } from "./metas";
 import {
   detectarParesNoArquivo,
   normalizarNome,
@@ -2318,6 +2320,11 @@ export async function createInstallmentPurchase(householdId: string, t: {
   interestRateBps?: number | null;
   creditor?: string | null;
   divisao?: DivisaoInput | null;
+  // BUG-02: "Ja pago" no lancamento parcelado em CONTA (emprestimo etc.)
+  // marca a PRIMEIRA parcela como paga na data do lancamento e debita o
+  // saldo - antes o flag era descartado e a parcela 1 nascia "Em aberto".
+  // Em cartao o flag nao existe na tela (quem paga e' a fatura).
+  pago?: boolean;
 }): Promise<{ groupId: string; count: number; installmentCents: number[]; totalCents: number }> {
   await assertAccountInHousehold(householdId, t.accountId);
   await assertParticipantesValidos(householdId, t.divisao);
@@ -2334,13 +2341,23 @@ export async function createInstallmentPurchase(householdId: string, t: {
     ? partesDaDivisao(() => partesPorParcela(parts, participantesEmCentavos(t.divisao!)))
     : null;
 
+  const [contaParc] = await sql`SELECT type FROM accounts WHERE id = ${t.accountId}`;
+  // Regua igual a da avulsa: nada nasce pago no futuro.
+  const primeiraPaga =
+    Boolean(t.pago) && contaParc?.type !== "CARTAO" && baseDate <= dataDeHojeSP();
+
   await inTransaction(async (tx) => {
     for (let i = 0; i < n; i++) {
       const txId = newId();
       const dataParcela = addMonths(baseDate, i);
+      const paidAt = primeiraPaga && i === 0 ? baseDate : null;
       await tx`INSERT INTO transactions
-        (id, account_id, category_id, description, type, amount_cents, date, source, installment_group_id, installment_number, installment_total, is_manual, created_by_id, created_at)
-        VALUES (${txId}, ${t.accountId}, ${categoryId}, ${t.description}, 'expense', ${parts[i]}, ${dataParcela}, 'manual', ${groupId}, ${i + 1}, ${n}, true, ${t.createdById ?? null}, ${nowIso()})`;
+        (id, account_id, category_id, description, type, amount_cents, date, paid_at, source, installment_group_id, installment_number, installment_total, is_manual, created_by_id, created_at)
+        VALUES (${txId}, ${t.accountId}, ${categoryId}, ${t.description}, 'expense', ${parts[i]}, ${dataParcela}, ${paidAt}, 'manual', ${groupId}, ${i + 1}, ${n}, true, ${t.createdById ?? null}, ${nowIso()})`;
+      if (paidAt) {
+        // O dinheiro da 1a parcela ja saiu: debita igual a avulsa paga.
+        await applyBalanceDelta(tx, t.accountId, -parts[i]);
+      }
       if (divisaoPorParcela && t.divisao) {
         await inserirSplits(
           tx, householdId, txId, dataParcela.slice(0, 7), t.divisao, divisaoPorParcela[i].partes
@@ -3261,6 +3278,10 @@ export async function createGoal(householdId: string, g: {
   targetDate?: string | null;
 }): Promise<Row> {
   await assertEntityInHousehold(householdId, g.entityId);
+  // BUG-07: prazo no passado nao cria meta (a tela tambem avisa antes).
+  if (!prazoDeMetaValido(g.targetDate, dataDeHojeSP())) {
+    throw new ApiError("O prazo da meta precisa ser uma data futura.", 400, "VALIDACAO");
+  }
   const id = newId();
   const inicial = toCents(g.currentAmount ?? 0);
   await inTransaction(async (tx) => {
@@ -3500,7 +3521,8 @@ export async function projecaoMeses(
       receitas: toReais(receitasCents),
       receitasFixas: toReais(receitasCents),
       despesas: toReais(saidas),
-      liquido: toReais(receitasCents - saidas),
+      // BUG-01: mesma funcao do liquido da projecao de A pagar.
+      liquido: toReais(liquidoProjecaoCents(receitasCents, fixasCents, porMes.get(m) ?? 0)),
       projetado: true,
     });
   }
@@ -3870,6 +3892,36 @@ export async function receitasFixasParaSino(householdId: string): Promise<Row[]>
   }));
 }
 
+// Parcelas nao pagas de CONTA para o sino (BUG-03): a MESMA populacao do
+// card Pendentes do Inicio (transacoes parceladas nao pagas, vencidas
+// desde o inicio do controle ou vencendo em ate 7 dias). Parcela de
+// CARTAO nao entra: ela alerta pela fatura. Sem isto, o sino dizia
+// "nada a pagar" com parcela de emprestimo vencendo hoje.
+export async function parcelasParaSino(householdId: string): Promise<Row[]> {
+  const hoje = dataDeHojeSP();
+  const limite = somarDias(hoje, 7);
+  const rows = await sql`
+    SELECT t.id, t.description, t.amount_cents,
+           coalesce(t.due_date, t.date) AS vencimento
+    FROM transactions t
+    JOIN accounts a ON a.id = t.account_id
+    JOIN households h ON h.id = a.household_id
+    WHERE a.household_id = ${householdId} AND t.type = 'expense'
+      AND t.installment_group_id IS NOT NULL AND t.bill_id IS NULL
+      AND t.paid_at IS NULL AND a.type <> 'CARTAO'
+      AND (h.inicio_controle IS NULL
+           OR substr(coalesce(t.due_date, t.date), 1, 7) >= h.inicio_controle)
+      AND coalesce(t.due_date, t.date) <= ${limite}
+    ORDER BY vencimento ASC, t.description ASC
+  `;
+  return rows.map((r) => ({
+    id: r.id,
+    descricao: r.description,
+    valor: toReais(Math.abs(Number(r.amount_cents))),
+    vencimento: r.vencimento,
+  }));
+}
+
 // Marca/desmarca pagamento. paid_at e' o fato "o dinheiro moveu": a
 // transicao move o saldo junto (recorrente, parcela e boleto nascem sem
 // debitar; avulsa nasce paga e desmarcar devolve o dinheiro). Linha de
@@ -4236,7 +4288,8 @@ export async function projecaoContasAPagar(
       parcelas: toReais(parcelasCents),
       total: toReais(fixasCents + parcelasCents),
       receitasFixas: toReais(receitasCents),
-      liquido: toReais(receitasCents - fixasCents - parcelasCents),
+      // BUG-01: mesma funcao do liquido do Dashboard (liquidoProjecaoCents).
+      liquido: toReais(liquidoProjecaoCents(receitasCents, fixasCents, parcelasCents)),
     };
   });
 }
@@ -4325,26 +4378,169 @@ export async function compromissosDoMes(householdId: string, month: string): Pro
 // Busca os tres lados do patrimonio e delega a CONTA para calculatePatrimony,
 // que e' pura e testada. Aqui so tem I/O.
 export async function patrimonioDaCasa(householdId: string, saldoPronto?: Row): Promise<PatrimonyBreakdown> {
-  // Regua Meu Controle: patrimonio liquido = contas (sem cartao) +
-  // cofrinho - pendentes do mes - faturas fechada+aberta. Parcela futura
-  // de financiamento/cartao nao entra de novo (ja esta na fatura/pendente
-  // quando vence) - somar saldo devedor total duplicava a divida.
+  // BUG-04 (2026-12-27): o patrimonio ignorava a divida FUTURA - so
+  // descontava a fatura atual, e um emprestimo de 48x aparecia como se
+  // devesse so o mes. Agora TODAS as parcelas nao pagas entram como
+  // passivo, uma linha por parcelamento no "Ver de onde vem".
+  //
+  // Sem dupla contagem: como a parcela entra INTEIRA aqui, ela sai dos
+  // outros dois baldes - "Pendentes do mes" conta so o nao parcelado e
+  // "Faturas" conta so a parte avulsa (a parcela do cartao que esta na
+  // fatura atual nao soma duas vezes).
+  //
+  // Esperado no QA: ativos 6.785,50 - 47 parcelas x 715 (33.605,00)
+  // - compra no cartao 1.250,90 = -28.070,40.
   const saldo = saldoPronto ?? await saldoComprometidoDaCasa(householdId);
+  const hoje = dataDeHojeSP();
+  const mes = hoje.slice(0, 7);
+  const fimDoMes = vencimentoNoMes(mes, 31);
   const contasCents = toCents(Number(saldo.saldoContas));
   const cofrinhoCents = toCents(Number(saldo.cofrinho));
-  const pendentesCents = toCents(Number(saldo.pendentes));
   const faturasCents = toCents(Number(saldo.faturasFechadas) + Number(saldo.faturaAberta));
-  const ativos = [
-    ...(contasCents !== 0 ? [{ rotulo: "Contas", valorCents: contasCents, detalhe: "Conta" }] : []),
-    ...(cofrinhoCents !== 0 ? [{ rotulo: "Cofrinho", valorCents: cofrinhoCents, detalhe: "Investimento" }] : []),
-  ];
-  const passivos = [
-    ...(pendentesCents > 0 ? [{ rotulo: "Pendentes do mês", valorCents: pendentesCents, detalhe: "A pagar" }] : []),
-    ...(faturasCents > 0 ? [{ rotulo: "Faturas fechada + aberta", valorCents: faturasCents, detalhe: "Cartão" }] : []),
-  ];
-  const ativosCents = ativos.reduce((s2, i) => s2 + i.valorCents, 0);
-  const passivosCents = passivos.reduce((s2, i) => s2 + i.valorCents, 0);
-  return { ativosCents, passivosCents, liquidoCents: ativosCents - passivosCents, ativos, passivos };
+
+  const [parcelasRows, cartoes, pendentesRows, estornosCartaoRows, estornosRows] = await Promise.all([
+    sql`
+      SELECT t.id, t.description, t.amount_cents, t.date, t.paid_at,
+             t.installment_group_id, t.installment_number,
+             a.id AS conta_id, a.type AS conta_tipo, a.closing_day, a.due_day
+      FROM transactions t
+      JOIN accounts a ON a.id = t.account_id
+      JOIN households h ON h.id = a.household_id
+      WHERE a.household_id = ${householdId} AND t.type = 'expense'
+        AND t.installment_group_id IS NOT NULL
+        AND (h.inicio_controle IS NULL OR substr(t.date, 1, 7) >= h.inicio_controle)
+      ORDER BY t.date ASC
+    `,
+    listCartoes(householdId, { leve: true }),
+    // Pendentes do mes SEM parcelas (elas entram inteiras acima).
+    sql`
+      SELECT t.amount_cents, t.bill_id, t.due_date, t.account_id,
+             a.type AS conta_tipo, a.closing_day, a.due_day
+      FROM transactions t
+      JOIN accounts a ON a.id = t.account_id
+      JOIN households h ON h.id = a.household_id
+      WHERE a.household_id = ${householdId} AND t.type = 'expense'
+        AND t.paid_at IS NULL AND t.installment_group_id IS NULL
+        AND (h.inicio_controle IS NULL
+             OR substr(coalesce(t.due_date, t.date), 1, 7) >= h.inicio_controle)
+        AND coalesce(t.due_date, t.date) <= ${fimDoMes}
+    `,
+    sql`
+      SELECT t.account_id, sum(t.amount_cents)::bigint AS cents
+      FROM transactions t
+      JOIN accounts a ON a.id = t.account_id
+      JOIN households h ON h.id = a.household_id
+      WHERE a.household_id = ${householdId} AND t.type = 'estorno'
+        AND a.type = 'CARTAO' AND (a.closing_day IS NULL OR a.due_day IS NULL)
+        AND (h.inicio_controle IS NULL OR substr(t.date, 1, 7) >= h.inicio_controle)
+        AND t.date <= ${fimDoMes}
+      GROUP BY t.account_id
+    `,
+    sql`
+      SELECT amount_cents, estorno_of_id FROM transactions t
+      JOIN accounts a ON a.id = t.account_id
+      WHERE a.household_id = ${householdId} AND t.type = 'estorno' AND t.estorno_of_id IS NOT NULL
+    `,
+  ]);
+
+  const cartaoPorId = new Map(cartoes.map((c) => [c.id as string, c]));
+  const grupoDaTransacao = new Map<string, string>();
+  type GrupoParc = { descricao: string; parcelaCents: number; restantes: number; saldoCents: number };
+  const grupos = new Map<string, GrupoParc>();
+  // Parcelas de cartao ja dentro das faturas fechada/aberta: saem do
+  // balde "Faturas" porque ja entram inteiras no parcelamento.
+  let parcelasEmFaturaAtualCents = 0;
+
+  for (const r of parcelasRows) {
+    const groupId = r.installment_group_id as string;
+    grupoDaTransacao.set(r.id as string, groupId);
+    let paga = Boolean(r.paid_at);
+    if (!paga && r.conta_tipo === "CARTAO") {
+      const cartao = cartaoPorId.get(r.conta_id as string);
+      if (cartao?.configurado && r.closing_day != null && r.due_day != null) {
+        const cfg: ConfigCartao = {
+          limiteCents: null,
+          diaFechamento: Number(r.closing_day),
+          diaVencimento: Number(r.due_day),
+        };
+        const mesFatura = faturaDoLancamento(String(r.date).slice(0, 10), cfg).mesFatura;
+        const fatura = (cartao.faturas as Row[]).find((f) => f.mesFatura === mesFatura);
+        if (fatura) {
+          // Fatura quitada = parcelas dela pagas (o dinheiro saiu pelo
+          // pagamento da fatura, nao pelo paid_at da linha).
+          if (Number(fatura.restante) <= 0 && Number(fatura.total) > 0) paga = true;
+          else {
+            const balde = baldeDaFatura(
+              { fechamento: String(fatura.fechamento), restanteCents: toCents(Number(fatura.restante)), status: String(fatura.status) },
+              hoje
+            );
+            if (balde) parcelasEmFaturaAtualCents += Number(r.amount_cents);
+          }
+        }
+      }
+    }
+    if (paga) continue;
+    const g = grupos.get(groupId) ?? {
+      descricao: String(r.description),
+      parcelaCents: Number(r.amount_cents),
+      restantes: 0,
+      saldoCents: 0,
+    };
+    g.restantes += 1;
+    g.saldoCents += Number(r.amount_cents);
+    grupos.set(groupId, g);
+  }
+  // Estorno de parcela abate a divida do grupo dela.
+  for (const e of estornosRows) {
+    const g = e.estorno_of_id ? grupos.get(grupoDaTransacao.get(e.estorno_of_id as string) ?? "") : undefined;
+    if (g) g.saldoCents = Math.max(0, g.saldoCents - Number(e.amount_cents));
+  }
+
+  // Pendentes nao parcelados do mes, com a mesma regua do saldo
+  // comprometido (compromisso de verdade, cartao configurado fora).
+  const estornoPorConta = new Map<string, number>(
+    estornosCartaoRows.map((r) => [r.account_id as string, Number(r.cents)])
+  );
+  const pendentePorConta = new Map<string, number>();
+  for (const r of pendentesRows) {
+    const cartaoConfigurado =
+      r.conta_tipo === "CARTAO" && r.closing_day != null && r.due_day != null;
+    if (cartaoConfigurado) continue;
+    const compromisso = r.bill_id != null || r.conta_tipo === "CARTAO" || r.due_date != null;
+    if (!compromisso) continue;
+    pendentePorConta.set(
+      r.account_id as string,
+      (pendentePorConta.get(r.account_id as string) ?? 0) + Number(r.amount_cents)
+    );
+  }
+  let pendentesNaoParceladosCents = 0;
+  for (const [contaId, cents] of pendentePorConta) {
+    pendentesNaoParceladosCents += Math.max(0, cents - (estornoPorConta.get(contaId) ?? 0));
+  }
+
+  const faturasAvulsasCents = Math.max(0, faturasCents - parcelasEmFaturaAtualCents);
+
+  return calculatePatrimony({
+    contas: [
+      { id: "contas", nome: "Contas", tipo: "CORRENTE", saldoCents: contasCents },
+      { id: "cofrinho", nome: "Cofrinho", tipo: "INVESTIMENTO", saldoCents: cofrinhoCents },
+    ],
+    parcelamentos: [...grupos.entries()].map(([groupId, g]) => ({
+      groupId,
+      descricao: g.descricao,
+      parcelaCents: g.parcelaCents,
+      parcelasRestantes: g.restantes,
+      saldoDevedorCents: g.saldoCents,
+    })),
+    contasFixas: [
+      ...(pendentesNaoParceladosCents > 0
+        ? [{ id: "pendentes", nome: "Pendentes do mês", valorCents: pendentesNaoParceladosCents }]
+        : []),
+      ...(faturasAvulsasCents > 0
+        ? [{ id: "faturas", nome: "Faturas fechada + aberta (sem parcelas)", valorCents: faturasAvulsasCents }]
+        : []),
+    ],
+  });
 }
 
 // ---------- Dashboard mes a mes ----------
@@ -6163,12 +6359,37 @@ export async function saldoComprometidoDaCasa(householdId: string, opcoes: { car
   vencendo.sort((a, b) => a.vencimento.localeCompare(b.vencimento));
 
   const cofrinhoCents = Number(saldos[0]?.cofrinho_cents ?? 0);
+
+  // BUG-09: proxima receita fixa (salario etc.) DEPOIS de hoje - e' ate
+  // ela que o "pode gastar por dia" divide a sobra. Sem receita fixa
+  // futura, calcularSaldoComprometido cai no fim do mes.
+  const billsReceita = await sql`
+    SELECT due_day, inicio, fim, gerar_a_partir_de FROM bills
+    WHERE household_id = ${householdId} AND ativa = true AND tipo = 'receita'
+  `;
+  let proximaReceitaEm: string | null = null;
+  for (const b of billsReceita) {
+    for (const desloc of [0, 1]) {
+      const m = addMonthKey(mes, desloc);
+      const vale =
+        (!b.inicio || b.inicio <= m) &&
+        (!b.fim || b.fim >= m) &&
+        (!b.gerar_a_partir_de || b.gerar_a_partir_de <= m);
+      if (!vale) continue;
+      const data = vencimentoNoMes(m, Number(b.due_day) || 1);
+      if (data > hoje && (proximaReceitaEm === null || data < proximaReceitaEm)) {
+        proximaReceitaEm = data;
+      }
+    }
+  }
+
   const saldo = calcularSaldoComprometido({
     saldoContasCents: Number(saldos[0]?.cents ?? 0) - cofrinhoCents,
     pendentesCents,
     faturasFechadasCents,
     faturaAbertaCents,
     hoje,
+    proximaReceitaEm,
   });
 
   const projecaoSaldo = projetarSaldo(
@@ -6189,6 +6410,8 @@ export async function saldoComprometidoDaCasa(householdId: string, opcoes: { car
     cofrinho: toReais(cofrinhoCents),
     podeGastarPorDia: toReais(saldo.podeGastarPorDiaCents),
     diasRestantes: saldo.diasRestantes,
+    basePodeGastar: saldo.basePodeGastar,
+    proximaReceitaEm: saldo.proximaReceitaEm,
     comprometidoPct: saldo.comprometidoPct,
     vencendoEm7Dias: vencendo.slice(0, 8),
     projecao: projecaoSaldo.map((p) => ({

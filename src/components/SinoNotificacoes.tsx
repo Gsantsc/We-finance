@@ -9,6 +9,7 @@ import { getJson, postJson } from "@/lib/http";
 import {
   agruparReceitasSino,
   agruparSino,
+  alertasDeParcelas,
   chaveCacheSino,
   contaEhAlerta,
   faturasAlerta,
@@ -19,6 +20,7 @@ import {
   type FaturaAlerta,
   type ItemReceitaSino,
   type ItemSino,
+  type ParcelaSino,
   type ReceitaAlerta,
 } from "@/lib/sino";
 import {
@@ -72,11 +74,14 @@ function buscarDados(chave: string): Promise<DadosSino> {
     getJson<ContaAlerta[]>("/api/contas-a-pagar"),
     getJson<{ cartoes: Parameters<typeof faturasAlerta>[0] }>("/api/cartoes?leve=1"),
     postJson<ReceitaAlerta[]>("/api/sino/receitas", {}),
+    // BUG-03: parcelas de conta entram junto das fixas (mesma consulta
+    // do card Pendentes do Inicio, via /api/sino/parcelas).
+    getJson<ParcelaSino[]>("/api/sino/parcelas").catch(() => [] as ParcelaSino[]),
   ])
-    .then(([contas, cartoes, receitas]) => {
+    .then(([contas, cartoes, receitas, parcelas]) => {
       const hoje = hojeISO();
       const dados: DadosSino = {
-        contas: (contas ?? []).filter(contaEhAlerta),
+        contas: [...(contas ?? []), ...alertasDeParcelas(parcelas ?? [], hoje)].filter(contaEhAlerta),
         faturas: faturasAlerta(cartoes?.cartoes ?? [], hoje),
         receitas: (receitas ?? []).filter((r) => receitaEhAlerta(r, hoje)),
         em: Date.now(),
@@ -231,7 +236,14 @@ export default function SinoNotificacoes() {
   async function pagarRapido(id: string) {
     setPagando(id);
     try {
-      await postJson("/api/contas-a-pagar", { id, pagar: true });
+      // BUG-03: parcela e' transacao - marca pagamento pelo endpoint de
+      // lancamentos; fixa continua pelo de recorrencias.
+      const item = dados?.contas.find((c) => c.id === id);
+      if (item?.parcela) {
+        await postJson("/api/contas-a-pagar/lista", { id, pago: true, data: hojeISO() });
+      } else {
+        await postJson("/api/contas-a-pagar", { id, pagar: true });
+      }
       const cache = chave ? caches.get(chave) : undefined;
       if (chave && cache) {
         const novo = { ...cache, contas: cache.contas.filter((c) => c.id !== id) };

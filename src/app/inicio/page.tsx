@@ -89,6 +89,8 @@ type SaldoDados = {
   cofrinho?: number;
   podeGastarPorDia: number;
   diasRestantes: number;
+  basePodeGastar?: "proximo_recebimento" | "fim_do_mes";
+  proximaReceitaEm?: string | null;
   comprometidoPct: number;
   vencendoEm7Dias: VencendoItem[];
 };
@@ -304,7 +306,9 @@ function HeroSaldo({ saldo }: { saldo?: SaldoDados }) {
           {negativo ? t("inicio.saldoNegativo") : t("inicio.saldoDetalhe")}
         </span>
         <span className="mt-1 block text-xs text-sage">
-          {t("inicio.podeGastarDetalhe", { n: saldo.diasRestantes })}
+          {saldo.basePodeGastar === "proximo_recebimento" && saldo.proximaReceitaEm
+            ? t("inicio.podeGastarDetalheReceita", { n: saldo.diasRestantes, data: formatDateBR(saldo.proximaReceitaEm) })
+            : t("inicio.podeGastarDetalhe", { n: saldo.diasRestantes })}
         </span>
         <span className="mt-3 block">
           <span

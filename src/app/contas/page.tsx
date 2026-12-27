@@ -146,6 +146,8 @@ export default function ContasPage() {
   const [showForm, setShowForm] = useState(false);
   const [erro, setErro] = useState("");
   const [form, setForm] = useState({ name: "", type: "CORRENTE", entityId: "", balance: "", cardLimit: "", closingDay: "", dueDay: "" });
+  // BUG-05: erro por campo do dia do cartao (fechamento/vencimento).
+  const [erroDia, setErroDia] = useState<{ closingDay?: string; dueDay?: string }>({});
   const [cartoes, setCartoes] = useState<CartaoResumo[]>([]);
   const [editandoId, setEditandoId] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState<string | null>(null);
@@ -296,10 +298,25 @@ export default function ContasPage() {
     e.preventDefault();
     try {
       const ehCartao = form.type === "CARTAO";
+      // BUG-05: dia fora de 1-31 NAO pode virar null em silencio (45 era
+      // salvo, descartado e o cartao nascia "nao configurado" sem aviso).
+      // Invalido preenchido = erro ao lado do campo e nada e' enviado;
+      // a API tambem recusa (zod diaDoMes 1-31 em schemas.ts).
       const dia = (v: string) => {
         const n = Number(v);
         return Number.isInteger(n) && n >= 1 && n <= 31 ? n : null;
       };
+      if (ehCartao) {
+        const erros: { closingDay?: string; dueDay?: string } = {};
+        if (form.closingDay.trim() !== "" && dia(form.closingDay) === null)
+          erros.closingDay = "Dia de fechamento precisa ser de 1 a 31.";
+        if (form.dueDay.trim() !== "" && dia(form.dueDay) === null)
+          erros.dueDay = "Dia de vencimento precisa ser de 1 a 31.";
+        setErroDia(erros);
+        if (erros.closingDay || erros.dueDay) return;
+      } else {
+        setErroDia({});
+      }
       await postJson("/api/contas", {
         ...(editandoId ? { id: editandoId } : {}),
         name: form.name,
@@ -331,7 +348,11 @@ export default function ContasPage() {
     }
   }
 
-  const unassigned = accounts.filter((a) => !a.entityId);
+  // BUG-08: o aviso "sincronizadas sem divisao" e' so para conta puxada
+  // (Pluggy). Conta MANUAL sem divisao nao entra: ela ja sugere a
+  // divisao no proprio cadastro, e aparecia aqui como "puxada da
+  // Pluggy" com "()" vazio (instituicao nula).
+  const unassigned = accounts.filter((a) => !a.entityId && !a.isManual);
   const grupos = agruparContas(accounts);
   // Cartão que a API de faturas não devolveu (ex.: falhou) não some da
   // tela: entra como não configurado a partir da conta.
@@ -412,20 +433,28 @@ export default function ContasPage() {
                   <input
                     placeholder={t("contas.ex28")}
                     inputMode="numeric"
+                    min={1}
+                    max={31}
                     value={form.closingDay}
                     onChange={(e) => setForm({ ...form, closingDay: e.target.value })}
                     className="input w-full"
+                    aria-invalid={erroDia.closingDay ? true : undefined}
                   />
+                  {erroDia.closingDay && <span className="mt-1 block text-xs font-medium text-clay">{erroDia.closingDay}</span>}
                 </label>
                 <label className="text-sm">
                   <span className="mb-1 block text-sage">{t("contas.diaVencimento")}</span>
                   <input
                     placeholder={t("contas.ex5")}
                     inputMode="numeric"
+                    min={1}
+                    max={31}
                     value={form.dueDay}
                     onChange={(e) => setForm({ ...form, dueDay: e.target.value })}
                     className="input w-full"
+                    aria-invalid={erroDia.dueDay ? true : undefined}
                   />
+                  {erroDia.dueDay && <span className="mt-1 block text-xs font-medium text-clay">{erroDia.dueDay}</span>}
                 </label>
               </>
             )}
@@ -505,7 +534,7 @@ export default function ContasPage() {
               {unassigned.map((a) => (
                 <div key={a.id} className="flex items-center justify-between gap-3 rounded-xl bg-cream px-3 py-2">
                   <span className="text-sm font-medium">
-                    {a.name} <span className="text-sage">({a.institution})</span>
+                    {a.name}{a.institution ? <span className="text-sage"> ({a.institution})</span> : null}
                   </span>
                   <select
                     onChange={(e) => assignEntity(a.id, e.target.value)}

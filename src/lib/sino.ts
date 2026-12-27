@@ -15,6 +15,9 @@ export type ContaAlerta = {
   tipo?: string | null;
   /** Conta onde a fixa cai; CARTAO nunca alerta item solto (vai na fatura). */
   conta?: { type?: string | null } | null;
+  /** BUG-03: item e' parcela (transacao), nao fixa (bill): o pagar rapido
+   *  marca pelo endpoint de lancamentos, nao pelo de recorrencias. */
+  parcela?: boolean;
   /** Molde sem origem: onde a geracao cai (fallback da API). */
   contaFallback?: { type?: string | null } | null;
   // Vigencia (quando a API manda): fixa futura/pre-D0, pausada ou
@@ -125,6 +128,38 @@ export function faturasAlerta(
     }
   }
   return lista.sort((a, b) => a.vencimento.localeCompare(b.vencimento));
+}
+
+/**
+ * Parcela avulsa de conta (emprestimo/financiamento) -> alerta do sino
+ * (BUG-03). O sino lia so as contas fixas (bills) e as faturas: a parcela
+ * de emprestimo vencendo HOJE aparecia no card Pendentes do Inicio (que
+ * le as transacoes) mas o sino dizia "nada a pagar". Quem chama busca as
+ * parcelas nao pagas de CONTA (cartao fica fora: alerta pela fatura) e
+ * esta funcao monta o mesmo formato das fixas, para agrupar junto.
+ */
+export type ParcelaSino = {
+  id: string;
+  descricao: string;
+  valor: number;
+  vencimento: string; // 'YYYY-MM-DD'
+};
+
+export function alertasDeParcelas(parcelas: ParcelaSino[], hojeISO: string): ContaAlerta[] {
+  return (parcelas ?? []).map((p) => {
+    const dias = diasAte(p.vencimento, hojeISO);
+    return {
+      id: p.id,
+      name: p.descricao,
+      amount: Math.abs(p.valor),
+      pagoEsteMes: false,
+      vencido: dias < 0,
+      diasAteVencer: dias,
+      tipo: "despesa",
+      conta: { type: "CORRENTE" },
+      parcela: true,
+    };
+  });
 }
 
 /** Agrupa em Vencidos / Vence hoje / Proximos 7 dias, mais urgente primeiro. */

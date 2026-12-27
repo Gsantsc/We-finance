@@ -301,8 +301,8 @@ export default function Dashboard() {
             {([["Entradas", dados.totais.receitas, dados.totais.receitasAnterior, "entrada"],
                ["Saídas", dados.totais.despesas, dados.totais.despesasAnterior, "saida"],
                ["Resultado", dados.totais.liquido, dados.totais.liquidoAnterior, "auto"],
-               ["Média de saída/mês", dados.totais.despesas / dados.periodo.meses,
-                dados.totais.despesasAnterior / dados.periodo.meses, "saida"]] as const).map(([r, v, ant, f]) => (
+               ["Média de saída/mês", dados.totais.despesas / (dados.totais.mesesMedia ?? dados.periodo.meses),
+                dados.totais.despesasAnterior / (dados.totais.mesesMediaAnterior ?? dados.periodo.meses), "saida"]] as const).map(([r, v, ant, f]) => (
               <button key={r} className="card p-4 text-left"
                 onClick={() => abrir(r, (i) => r === "Entradas" ? i.type === "income" : i.type !== "income", "/extrato")}
                 {...tipProps(`resumo-${r}`, `${r} — ${tituloDoMes(dados.periodo.inicio)} a ${tituloDoMes(dados.periodo.fim)}`, [
@@ -311,7 +311,7 @@ export default function Dashboard() {
                   linha("Variação", pct(v, ant)),
                   linha("Meses no período", String(dados.periodo.meses)),
                 ], r === "Resultado" ? "Entradas − saídas (estorno abate a saída; transferência não entra)."
-                  : r === "Média de saída/mês" ? "Saídas do período divididas pelo número de meses."
+                  : r === "Média de saída/mês" ? "Saídas do período divididas pelos meses desde o primeiro lançamento (mês vazio de antes de usar não entra)."
                   : "Soma dos lançamentos do período escolhido.",
                 "Clique/toque de novo para ver a composição.")}>
                 <span className="text-xs uppercase tracking-wide text-sage">{r} ›</span>

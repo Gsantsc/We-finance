@@ -115,6 +115,12 @@ function TransacoesLista() {
   } | null>(null);
   const [previaCarregando, setPreviaCarregando] = useState(false);
   const [previaErro, setPreviaErro] = useState("");
+  // BUG-06: versao dos dados da tela. Toda mutacao (editar, apagar,
+  // estornar, lancar, desfazer) recarrega a lista via load(), que sobe
+  // esta versao; a previa de exportacao depende dela e RECALCULA -
+  // antes ela so dependia da query do recorte e ficava com o valor
+  // velho (editou R$ 40 -> R$ 4.000 e a previa/PDF saiam com R$ 40).
+  const [dadosVersao, setDadosVersao] = useState(0);
   const exportarInicializado = useRef(false);
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -228,7 +234,8 @@ function TransacoesLista() {
       vivo = false;
       clearTimeout(id);
     };
-  }, [qsExportar, exportarPronto]);
+    // dadosVersao no deps: mutacao na tela invalida a previa (BUG-06).
+  }, [qsExportar, exportarPronto, dadosVersao]);
 
   const filtrosAtivos = contarFiltrosAtivos(filtros);
   const fim = resumo != null && transactions.length >= resumo.quantidade;
@@ -248,6 +255,8 @@ function TransacoesLista() {
       setTransactions(txRes.value.itens ?? []);
       setResumo(txRes.value.resumo ?? null);
       setErroLista("");
+      // Lista nova na tela = previa de exportacao velha: invalida (BUG-06).
+      setDadosVersao((v) => v + 1);
     } else {
       // Falha não apaga o que já estava na tela nem finge lista vazia.
       setErroLista(mensagemDeErro(txRes.reason));
@@ -826,7 +835,7 @@ function TransacoesLista() {
                       Entrou <strong className="text-pine-600"><Money valor={previaExportar.totais.receitas} fluxo="neutro" semCor /></strong>
                     </span>
                     <span className="text-sage">
-                      Saiu <strong className="text-clay"><Money valor={previaExportar.totais.gastosLiquidos} fluxo="neutro" semCor /></strong>
+                      Saiu <strong className="text-clay"><Money valor={previaExportar.totais.gastosLiquidos} fluxo="saida" semCor /></strong>
                     </span>
                     <span className="text-sage">
                       Resultado <strong className="text-ink"><Money valor={previaExportar.totais.saldoPeriodo} fluxo="auto" /></strong>
@@ -887,7 +896,7 @@ function TransacoesLista() {
               <span className="text-sage">
                 Saiu{" "}
                 <strong className="text-clay">
-                  <Money valor={resumo.saiuCents / 100} fluxo="neutro" semCor />
+                  <Money valor={resumo.saiuCents / 100} fluxo="saida" semCor />
                 </strong>
               </span>
               <span className="text-sage">

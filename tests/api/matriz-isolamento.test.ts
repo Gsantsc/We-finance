@@ -91,6 +91,7 @@ vi.mock("@/lib/repo", () => ({
   contasAPagarDoMes: vi.fn(),
   marcarPagamento: vi.fn(),
   receitasFixasParaSino: vi.fn(),
+  parcelasParaSino: vi.fn(),
   projecaoContasAPagar: vi.fn(),
   getHousehold: vi.fn(),
   listHouseholdMembers: vi.fn(),
@@ -164,6 +165,7 @@ import {
 } from "@/app/api/contas-a-pagar/lancamento/route";
 import { GET as GET_LISTA, POST as POST_LISTA } from "@/app/api/contas-a-pagar/lista/route";
 import { POST as POST_SINO_RECEITAS } from "@/app/api/sino/receitas/route";
+import { GET as GET_SINO_PARCELAS } from "@/app/api/sino/parcelas/route";
 import {
   GET as GET_CONTAS,
   POST as POST_CONTAS,
@@ -278,6 +280,7 @@ const MATRIZ: Record<string, string[]> = {
   relatorios: ["ler"],
   visoes: ["ler (dashboard, casa da sessao)"],
   "sino/receitas": ["ler (receitas fixas a receber da propria casa)"],
+  "sino/parcelas": ["ler (parcelas nao pagas da propria casa)"],
   sync: ["criar (sync Pluggy, allowlist)"],
   transacoes: ["ler", "criar", "editar"],
   "transacoes/importar": ["criar"],
@@ -765,6 +768,8 @@ describe("@security matriz cross-household: escopo sempre e' a casa da sessao", 
     expect(repo.gerarContasFixasDoMes).toHaveBeenCalledWith(CASA_A, "2026-12");
     expect((await POST_SINO_RECEITAS()).status).toBe(200);
     expect(repo.receitasFixasParaSino).toHaveBeenCalledWith(CASA_A);
+    expect((await GET_SINO_PARCELAS()).status).toBe(200);
+    expect(repo.parcelasParaSino).toHaveBeenCalledWith(CASA_A);
     expect((await GET_TRANSFERENCIAS(req("GET", "transferencias?mes=2026-12"))).status).toBe(200);
     expect(repo.listTransfers).toHaveBeenCalledWith(CASA_A, expect.anything());
   });

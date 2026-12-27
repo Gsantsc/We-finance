@@ -896,7 +896,7 @@ function ContasAPagar() {
                     <td className="px-4 py-2 text-right"><Money valor={p.fixas} fluxo="saida" semCor /></td>
                     <td className="px-4 py-2 text-right"><Money valor={p.parcelas} fluxo="saida" semCor /></td>
                     <td className="px-4 py-2 text-right font-medium"><Money valor={p.total} fluxo="saida" /></td>
-                    <td className="px-4 py-2 text-right"><Money valor={p.liquido ?? 0} fluxo="neutro" /></td>
+                    <td className="px-4 py-2 text-right"><Money valor={p.liquido ?? 0} fluxo="auto" /></td>
                   </tr>
                 ))}
                 {dados && dados.projecao.length === 0 && !carregando && (
@@ -911,7 +911,7 @@ function ContasAPagar() {
               <article key={p.month} className="card p-3">
                 <div className="flex items-baseline justify-between gap-3">
                   <h3 className="font-medium text-ink">{rotuloMesCurto(p.month)}</h3>
-                  <p className="text-right text-xs text-sage">Líquido<br /><span className="text-sm"><Money valor={p.liquido ?? 0} fluxo="neutro" /></span></p>
+                  <p className="text-right text-xs text-sage">Líquido<br /><span className="text-sm"><Money valor={p.liquido ?? 0} fluxo="auto" /></span></p>
                 </div>
                 <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-pine/8 pt-2 text-sm">
                   <div className="min-w-0"><dt className="text-xs text-sage">Receita fixa</dt><dd className="break-words"><Money valor={p.receitasFixas ?? 0} fluxo="entrada" semCor /></dd></div>

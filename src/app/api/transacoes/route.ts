@@ -87,6 +87,8 @@ export async function POST(req: NextRequest) {
         categoryId: body.categoryId ?? null,
         createdById: session.user?.id ?? null,
         divisao: body.divisao ?? null,
+        // BUG-02: o "Ja pago" valia so para a avulsa e era descartado aqui.
+        pago: body.pago,
       });
     }
 

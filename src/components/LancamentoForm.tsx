@@ -69,7 +69,7 @@ export default function LancamentoForm({contaInicialId="",aoSalvar,duasColunas=f
  }
  return <div className="space-y-4">
   <div className="grid grid-cols-4 gap-1.5" role="tablist" aria-label={t("lancar.tipoAria")}>
-   {([["despesa","lancar.despesa"],["receita","lancar.receita"],["transferencia","lancar.transferencia"],["estorno","lancar.estorno"]] as [Tipo,ChaveI18n][]).map(([v,r])=><button key={v} type="button" role="tab" aria-selected={tipo===v} onClick={()=>{setTipo(v);setForm(f=>({...f,categoryId:"",parcelas:v==="despesa"?f.parcelas:"1"}));}} className={`rounded-xl px-1 py-2.5 text-[13px] font-semibold ${tipo===v?"bg-pine text-cream":"bg-pine/[0.06] text-ink/70"}`}>{t(r)}</button>)}
+   {([["despesa","lancar.despesa"],["receita","lancar.receita"],["transferencia","lancar.transferencia"],["estorno","lancar.estorno"]] as [Tipo,ChaveI18n][]).map(([v,r])=><button key={v} type="button" role="tab" aria-selected={tipo===v} onClick={()=>{setTipo(v);setForm(f=>({...f,categoryId:"",parcelas:v==="despesa"?f.parcelas:"1",accountId:v==="receita"&&contas.find(c=>c.id===f.accountId)?.type==="CARTAO"?"":f.accountId}));}} className={`rounded-xl px-1 py-2.5 text-[13px] font-semibold ${tipo===v?"bg-pine text-cream":"bg-pine/[0.06] text-ink/70"}`}>{t(r)}</button>)}
   </div>
   <ErroBanner mensagem={erro}/>
   {carregandoListas&&<p className="text-sm text-sage" aria-busy="true">Carregando contas e categorias…</p>}
@@ -92,9 +92,9 @@ export default function LancamentoForm({contaInicialId="",aoSalvar,duasColunas=f
    <div className={`grid gap-3 sm:grid-cols-2 ${duasColunas?"lg:col-span-2":""}`}>
     <div><label className="eyebrow" htmlFor="lf-data">{t("comum.data")}</label><input id="lf-data" type="date" required value={form.date} onChange={e=>setForm({...form,date:e.target.value})} className="input"/></div>
     <div><label className="eyebrow" htmlFor="lf-conta">{t("lancar.contaOuCartao")}</label>
-     <select id="lf-conta" required value={form.accountId} onChange={e=>setForm({...form,accountId:e.target.value})} className="input"><option value="" disabled>{t("comum.escolher")}</option><OpcoesContasAgrupadas contas={contas}/></select></div>
+     <select id="lf-conta" required value={form.accountId} onChange={e=>setForm({...form,accountId:e.target.value})} className="input"><option value="" disabled>{t("comum.escolher")}</option><OpcoesContasAgrupadas contas={tipo==="receita"?contas.filter(c=>c.type!=="CARTAO"):contas}/></select></div>
    </div>
-   {conta?.type!=="CARTAO"&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.pago} onChange={e=>setForm({...form,pago:e.target.checked})}/> {t("lancar.jaPago")}</label>}
+   {conta?.type!=="CARTAO"&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.pago} onChange={e=>setForm({...form,pago:e.target.checked})}/> {parcelas>1?t("lancar.primeiraParcelaPaga"):t("lancar.jaPago")}</label>}
    {tipo==="despesa"&&<fieldset><legend className="eyebrow">{t("lancar.aVistaOuParcelado")}</legend>
     <div className="mt-1 flex flex-wrap items-center gap-3 text-sm">
      <label className="flex gap-2"><input type="radio" checked={parcelas===1} onChange={()=>setForm({...form,parcelas:"1"})}/> {t("lancar.aVista")}</label>

@@ -4,7 +4,7 @@
 // D0 respeitado via v_transaction_scope.
 import { sql } from "./db";
 import { addMonthKey } from "./rules";
-import { janelaPeriodo } from "./dashboardVisoesCalc";
+import { janelaPeriodo, mesesDesdePrimeiroLancamento } from "./dashboardVisoesCalc";
 import { listBills, listCartoes, listGoals, projecaoContasAPagar } from "./repo";
 
 const reais = (c: unknown) => Number(c ?? 0) / 100;
@@ -79,10 +79,19 @@ export async function visoesDashboard(householdId: string, mesFim: string, meses
   const atual = montar(j.inicio), anterior = montar(j.inicioAnterior);
   const soma = (xs: typeof atual, k: "receitas" | "despesas" | "liquido") =>
     xs.reduce((s, x) => s + x[k], 0);
+  // BUG-10: divisor da media = meses desde o primeiro lancamento da
+  // casa, nao o tamanho da janela (mes vazio antes de comecar a usar
+  // nao dilui a media).
+  const [primeiro] = await sql`SELECT min(month) AS primeiro_mes FROM v_transaction_scope WHERE household_id=${householdId}`;
+  const primeiroMes = (primeiro?.primeiro_mes as string | null) ?? null;
+  const mesesMedia = mesesDesdePrimeiroLancamento(j.inicio, j.fim, primeiroMes);
+  const mesesMediaAnterior = mesesDesdePrimeiroLancamento(j.inicioAnterior, j.fimAnterior, primeiroMes);
+
   const totais = {
     receitas: soma(atual, "receitas"), despesas: soma(atual, "despesas"), liquido: soma(atual, "liquido"),
     receitasAnterior: soma(anterior, "receitas"), despesasAnterior: soma(anterior, "despesas"),
     liquidoAnterior: soma(anterior, "liquido"),
+    mesesMedia, mesesMediaAnterior,
   };
 
   // Fluxo diario acumulado do mes final (saldo do fluxo, nao saldo bancario).

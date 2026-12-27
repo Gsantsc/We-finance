@@ -21,6 +21,9 @@ export type SaldoDados = {
   cofrinho?: number;
   podeGastarPorDia: number;
   diasRestantes: number;
+  /** BUG-09: divisao ate o proximo recebimento, quando ha receita fixa. */
+  basePodeGastar?: "proximo_recebimento" | "fim_do_mes";
+  proximaReceitaEm?: string | null;
   comprometidoPct: number;
   vencendoEm7Dias: { descricao: string; valor: number; vencimento: string; tipo: string }[];
   projecao: { month: string; comprometido: number; saldoProjetado: number }[];
@@ -81,8 +84,9 @@ export default function SaldoComprometido({ dados }: { dados?: SaldoDados }) {
             <Money valor={dados.podeGastarPorDia} fluxo="neutro" semCor />
           </p>
           <p className="mt-1 text-xs text-sage">
-            sobra ÷ {dados.diasRestantes} dia{dados.diasRestantes === 1 ? "" : "s"} que falta
-            {dados.diasRestantes === 1 ? "" : "m"} no mês
+            {dados.basePodeGastar === "proximo_recebimento" && dados.proximaReceitaEm
+              ? `sobra ÷ ${dados.diasRestantes} dia${dados.diasRestantes === 1 ? "" : "s"} até o próximo recebimento (${formatDateBR(dados.proximaReceitaEm)})`
+              : `sobra ÷ ${dados.diasRestantes} dia${dados.diasRestantes === 1 ? "" : "s"} que falta${dados.diasRestantes === 1 ? "" : "m"} no mês`}
           </p>
         </div>
       </div>
