@@ -106,6 +106,22 @@ describe("@critical POST /api/auth/registrar (conta CASAL)", () => {
 });
 
 describe("@critical allowlist de cadastro", () => {
+  // VENDA-03: o modo de vender e' cadastro aberto. Lista vazia/ausente
+  // NUNCA pode bloquear - regressao aqui fecharia a porta para cliente
+  // que comprou.
+  it("permite qualquer email com a variavel vazia (string vazia)", async () => {
+    process.env.ALLOWED_SIGNUP_EMAILS = "";
+    const res = await POST(postRequest({ tipo: "UNICA", name: "Ana", email: "cliente@comprou.com" }));
+    expect(res.status).toBe(200);
+    expect(createPendingUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("permite qualquer email com a variavel so com espacos/virgulas", async () => {
+    process.env.ALLOWED_SIGNUP_EMAILS = " ,  ";
+    const res = await POST(postRequest({ tipo: "UNICA", name: "Ana", email: "cliente@comprou.com" }));
+    expect(res.status).toBe(200);
+  });
+
   it("bloqueia email fora da allowlist com 403", async () => {
     process.env.ALLOWED_SIGNUP_EMAILS = "permitido@ex.com";
     const res = await POST(postRequest({ tipo: "UNICA", name: "Ana", email: "ana@ex.com" }));

@@ -21,9 +21,13 @@ const MAX_MEMBROS = 2;
 import { sendConviteDefinirSenhaEmail } from "@/lib/email";
 import { rateLimitGlobal } from "@/lib/ratelimit";
 
-// Allowlist opcional de admin: se ALLOWED_SIGNUP_EMAILS estiver definida
-// (emails separados por virgula), so esses emails conseguem se cadastrar.
-// Vazia/ausente = cadastro aberto.
+// Allowlist opcional de admin (VENDA-03): se ALLOWED_SIGNUP_EMAILS estiver
+// definida com e-mails (separados por virgula), so esses e-mails conseguem
+// se cadastrar (modo beta fechado). Vazia, so com espacos/virgulas ou
+// AUSENTE = cadastro ABERTO para qualquer e-mail - e' o modo de vender:
+// para liberar os clientes que compraram, basta esvaziar/remover a variavel
+// em producao e fazer redeploy (ver .env.example). Nao inverta esta regra:
+// lista vazia NUNCA pode bloquear cadastro.
 function emailPermitido(email: string): boolean {
   const lista = (process.env.ALLOWED_SIGNUP_EMAILS ?? "")
     .split(",")

@@ -387,6 +387,10 @@ export default function CasaPage() {
             <Link href="/privacidade" className="link-honey">
               Ler a página de privacidade
             </Link>
+            {" · "}
+            <Link href="/termos" className="link-honey">
+              Ler os termos de uso
+            </Link>
           </p>
         </details>
         <ErroBanner mensagem={erro} />

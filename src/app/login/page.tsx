@@ -276,6 +276,10 @@ function LoginForm() {
         </Link>
       </p>
       <p className="mt-3 text-center text-xs text-sage">
+        <Link href="/termos" className="link-honey">
+          Termos de Uso
+        </Link>
+        {" · "}
         <Link href="/privacidade" className="link-honey">
           Privacidade
         </Link>

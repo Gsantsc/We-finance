@@ -138,6 +138,13 @@ function RegistrarForm() {
                 : "Você recebe no seu e-mail um link único para definir a sua senha."}
             </p>
 
+            <p className="text-xs leading-relaxed text-sage">
+              Ao criar a conta, vocês concordam com os{" "}
+              <Link href="/termos" className="link-honey">Termos de Uso</Link>{" "}
+              e com a{" "}
+              <Link href="/privacidade" className="link-honey">Política de Privacidade</Link>.
+            </p>
+
             {erro && <p className="text-sm font-medium text-clay">{erro}</p>}
 
             <button type="submit" disabled={enviando} className="btn-accent w-full">
@@ -149,6 +156,8 @@ function RegistrarForm() {
         <p className="mt-6 text-center text-sm text-sage">
           Já tem conta?{" "}
           <Link href="/login" className="link-honey">Entrar</Link>
+          {" · "}
+          <Link href="/termos" className="link-honey">Termos de Uso</Link>
           {" · "}
           <Link href="/privacidade" className="link-honey">Privacidade</Link>
         </p>

@@ -49,7 +49,7 @@ As variáveis são as do `.env.example`. Cada ambiente cadastra as suas:
 | `PLUGGY_CLIENT_ID` / `PLUGGY_CLIENT_SECRET` / `PLUGGY_ITEM_IDS` | itens de teste/sandbox | itens reais |
 | `PLUGGY_SYNC_EMAILS` | sócios (teste) | donos das contas conectadas |
 | `RESEND_API_KEY` / `EMAIL_FROM` | vazio ou caixa de teste | provedor real |
-| `ALLOWED_SIGNUP_EMAILS` | sócios/testadores | conforme a operação |
+| `ALLOWED_SIGNUP_EMAILS` | sócios/testadores | **vazia = cadastro aberto (venda)**; com lista = só beta fechado — ver `.env.example` (VENDA-03) |
 | `ALLOW_STAGING_SEED` | `1` só na hora de rodar o seed | **nunca definida** |
 | `SEED_STAGING_PASSWORD` | senha dos usuários fictícios | **nunca definida** |
 
