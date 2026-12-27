@@ -4,7 +4,8 @@ import { pixKeySchema } from "@/lib/schemas";
 import {
   getHousehold,
   listHouseholdMembers,
-  regenerateInviteCode,
+  gerarConviteDaCasa,
+  entradaPendenteDaCasa,
   countHouseholdMembers,
   updateHouseholdPixKey,
   updateHouseholdContadorAnonimo,
@@ -28,8 +29,12 @@ export async function GET() {
     return {
       id: casa.id,
       name: casa.name,
-      inviteCode: casa.inviteCode,
+      // SEG-05: sem convite gerado, inviteCode volta null - a tela
+      // mostra "gerar convite" em vez de um link que ja nasce valido.
+      inviteCode: casa.inviteCode ?? null,
       inviteExpiresAt: casa.inviteExpiresAt ?? null,
+      // SEG-05: alguem entrou pelo convite e espera a aprovacao do dono.
+      entradaPendente: await entradaPendenteDaCasa(householdId).catch(() => null),
       pixKey: casa.pixKey ?? null,
       contadorAnonimoAtivo: casa.contadorAnonimoAtivo !== false,
       membros,
@@ -76,10 +81,13 @@ export async function POST(req: NextRequest) {
       const casa = await updateHouseholdContadorAnonimo(householdId, ativo);
       return { contadorAnonimoAtivo: casa.contadorAnonimoAtivo !== false };
     }
-    if (raw?.acao !== "regenerar") {
+    // SEG-05: "gerar" e' o pedido explicito do dono - so agora o codigo
+    // nasce (vale 7 dias, um uso). "regenerar" continua aceito como
+    // apelido historico e tem o mesmo efeito: invalida o anterior.
+    if (raw?.acao !== "regenerar" && raw?.acao !== "gerar-convite") {
       throw new ApiError("Ação desconhecida.", 400);
     }
-    const inviteCode = await regenerateInviteCode(householdId);
+    const inviteCode = await gerarConviteDaCasa(householdId);
     const casa = await getHousehold(householdId);
     return {
       inviteCode,

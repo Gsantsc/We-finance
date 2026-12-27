@@ -1,12 +1,40 @@
 import { NextRequest } from "next/server";
-import { handle, requireHousehold, ApiError } from "@/lib/api";
-import { listHouseholdMembers, removeHouseholdMember } from "@/lib/repo";
+import { handle, readJson, requireHousehold, ApiError } from "@/lib/api";
+import {
+  decidirEntradaPendente,
+  listHouseholdMembers,
+  removeHouseholdMember,
+} from "@/lib/repo";
 
 // Membros da casa. A tela de entidades usa para escolher o dono (owner_id).
 export async function GET() {
   return handle(async () => {
     const { householdId } = await requireHousehold();
     return listHouseholdMembers(householdId);
+  });
+}
+
+// SEG-05: o dono aprova ou recusa quem entrou pelo convite.
+// So o dono (role owner) decide; a checagem do papel e' no servidor.
+export async function POST(req: NextRequest) {
+  return handle(async () => {
+    const { session, householdId } = await requireHousehold();
+    const body = (await readJson(req)) as { acao?: string };
+    if (body?.acao !== "aprovar-entrada" && body?.acao !== "recusar-entrada") {
+      throw new ApiError("Ação desconhecida.", 400);
+    }
+    const membros = await listHouseholdMembers(householdId);
+    const eu = membros.find((m) => m.id === session.user.id);
+    if (eu?.role !== "owner") {
+      throw new ApiError("Só quem criou a casa aprova a entrada de alguém.", 403);
+    }
+    const resultado = await decidirEntradaPendente(
+      householdId,
+      body.acao === "aprovar-entrada",
+      session.user.id
+    );
+    if (!resultado) throw new ApiError("Não há entrada aguardando aprovação.", 404);
+    return { ok: true, aprovado: body.acao === "aprovar-entrada" };
   });
 }
 

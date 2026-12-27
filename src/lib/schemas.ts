@@ -86,6 +86,11 @@ const senhaForte = z
 
 export const changePasswordSchema = z.object({
   newPassword: senhaForte,
+  // SEG-03: trocar a senha exige a senha ATUAL (quem pegou a sessao
+  // aberta nao troca a senha sem saber a antiga). Opcional no schema
+  // porque o servidor dispensa so num caso: mustChangePassword (a
+  // conta ainda nao tem senha propria - ver rota trocar-senha).
+  currentPassword: z.string().min(1).max(200).optional(),
 });
 
 // ---------- Recuperacao de senha ----------

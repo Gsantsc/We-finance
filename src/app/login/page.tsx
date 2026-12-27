@@ -106,6 +106,8 @@ function LoginForm() {
           ? "Defina sua senha pelo link que enviamos ao seu e-mail antes de entrar."
           : res.error === "MUITAS_TENTATIVAS"
           ? "Muitas tentativas. Aguarde 15 minutos e tente de novo."
+          : res.error === "TENTE_EM_INSTANTES"
+          ? "Não consegui verificar suas tentativas agora. Tente em instantes."
           : "E-mail ou senha inválidos."
       );
       return;

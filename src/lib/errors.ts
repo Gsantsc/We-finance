@@ -14,6 +14,9 @@ export type ApiErrorCode =
   | "NAO_ENCONTRADO"
   | "CONFLITO"
   | "MUITAS_TENTATIVAS"
+  | "AGUARDANDO_APROVACAO"
+  | "SENHA_ATUAL_OBRIGATORIA"
+  | "SENHA_ATUAL_INVALIDA"
   | "ERRO_INTERNO";
 
 const CODIGO_POR_STATUS: Record<number, ApiErrorCode> = {

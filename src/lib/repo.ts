@@ -14,7 +14,7 @@
 
 import { randomBytes, createHash } from "node:crypto";
 import bcrypt from "bcryptjs";
-import { sql, newId, nowIso } from "./db";
+import { sql, newId, nowIso, comAuth, comCasa, comUsuario } from "./db";
 import {
   MENSAGEM_CONFIRMACAO_INVALIDA,
   backupValido,
@@ -171,7 +171,22 @@ function toDateOnly(s: string): string {
 }
 
 // Agrupa varias escritas numa transacao so: ou tudo grava, ou nada grava.
-function inTransaction<T>(fn: (tx: postgres.TransactionSql) => Promise<T>): Promise<T> {
+//
+// SEG-01: com contexto, a transacao roda como wefinance_app (SET LOCAL
+// ROLE + GUCs) via comCasa/comAuth/comUsuario de db.ts - e' o ponto
+// central onde o RLS passa a valer. Sem contexto (legado interno de
+// manutencao/seed), roda como sempre.
+type ContextoTx =
+  | { householdId: string; userId: string }
+  | { auth: true; userId?: string }
+  | { userId: string };
+function inTransaction<T>(
+  fn: (tx: postgres.TransactionSql) => Promise<T>,
+  ctx?: ContextoTx
+): Promise<T> {
+  if (ctx && "householdId" in ctx) return comCasa(ctx.householdId, ctx.userId, fn);
+  if (ctx && "auth" in ctx) return comAuth(fn, ctx.userId);
+  if (ctx) return comUsuario(ctx.userId, null, fn);
   return sql.begin(fn) as Promise<T>;
 }
 
@@ -193,8 +208,11 @@ function shapeUser(row: Row): Row {
 }
 
 export async function getUserByEmail(email: string): Promise<Row | undefined> {
-  const [row] = await sql`SELECT * FROM users WHERE email = ${email}`;
-  return row ? shapeUser(row) : undefined;
+  // SEG-01: login/cadastro rodam sem casa - contexto auth, role da app.
+  return comAuth(async (tx) => {
+    const [row] = await tx`SELECT * FROM users WHERE email = ${email}`;
+    return row ? shapeUser(row) : undefined;
+  });
 }
 
 export async function getUserById(
@@ -202,10 +220,17 @@ export async function getUserById(
   // Dentro de uma transacao, quem chama passa o tx: ler pelo pool global
   // de dentro da transacao trava com pool de 1 conexao (a transacao ja
   // reservou a unica) e enxerga estado anterior ao commit.
-  client: postgres.Sql | postgres.TransactionSql = sql
+  client?: postgres.Sql | postgres.TransactionSql
 ): Promise<Row | undefined> {
-  const [row] = await client`SELECT * FROM users WHERE id = ${id}`;
-  return row ? shapeUser(row) : undefined;
+  if (client) {
+    const [row] = await client`SELECT * FROM users WHERE id = ${id}`;
+    return row ? shapeUser(row) : undefined;
+  }
+  // SEG-01: leitura avulsa roda na role da app, contexto do proprio usuario.
+  return comUsuario(id, null, async (tx) => {
+    const [row] = await tx`SELECT * FROM users WHERE id = ${id}`;
+    return row ? shapeUser(row) : undefined;
+  });
 }
 
 // Cria/atualiza um usuario ja confiavel (usado pelo "npm run seed", rodado
@@ -240,8 +265,8 @@ export async function createPendingUser(u: {
   const existing = await getUserByEmail(u.email);
   if (existing) throw new ApiError("Email ja cadastrado", 409);
   const id = newId();
-  await sql`INSERT INTO users (id, name, email, password_hash, created_at, must_change_password)
-    VALUES (${id}, ${u.name}, ${u.email}, ${u.passwordHash}, ${nowIso()}, true)`;
+  await comAuth((tx) => tx`INSERT INTO users (id, name, email, password_hash, created_at, must_change_password)
+    VALUES (${id}, ${u.name}, ${u.email}, ${u.passwordHash}, ${nowIso()}, true)`);
   return (await getUserById(id))!;
 }
 
@@ -250,7 +275,10 @@ export async function setUserPassword(userId: string, passwordHash: string): Pro
   // (inclusive a atual) deixa de valer e a pessoa entra de novo com a
   // senha nova. E o comportamento esperado de "troquei a senha porque
   // alguem pode ter a antiga".
-  await sql`UPDATE users SET password_hash = ${passwordHash}, must_change_password = false, session_version = session_version + 1 WHERE id = ${userId}`;
+  await comAuth(
+    (tx) => tx`UPDATE users SET password_hash = ${passwordHash}, must_change_password = false, session_version = session_version + 1 WHERE id = ${userId}`,
+    userId
+  );
 }
 
 // ---------- LGPD: portabilidade e exclusao ----------
@@ -762,7 +790,7 @@ export async function createPasswordResetToken(
              (id, user_id, token_hash, expires_at, created_at, requested_ip)
              VALUES (${newId()}, ${userId}, ${tokenHash},
                      ${new Date(Date.now() + validadeMs).toISOString()}, ${ts}, ${ip ?? null})`;
-  });
+  }, { auth: true, userId });
   return rawToken;
 }
 
@@ -791,7 +819,7 @@ export async function consumePasswordResetToken(
              WHERE id = ${row.user_id}`;
     const [user] = await tx`SELECT * FROM users WHERE id = ${row.user_id}`;
     return user ? shapeUser(user) : null;
-  });
+  }, { auth: true });
 }
 
 // ---------- Verificacao de email ----------
@@ -800,15 +828,18 @@ export async function createEmailVerificationToken(userId: string): Promise<stri
   const rawToken = randomBytes(32).toString("hex");
   const tokenHash = createHash("sha256").update(rawToken).digest("hex");
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-  await sql`INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at, created_at)
-    VALUES (${newId()}, ${userId}, ${tokenHash}, ${expiresAt}, ${nowIso()})`;
+  await comAuth(
+    (tx) => tx`INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at, created_at)
+    VALUES (${newId()}, ${userId}, ${tokenHash}, ${expiresAt}, ${nowIso()})`,
+    userId
+  );
   return rawToken;
 }
 
 // Reenvio de confirmacao: os tokens antigos morrem para so o link mais
 // novo valer (link vazado nao continua servindo depois do reenvio).
 export async function invalidarTokensVerificacao(userId: string): Promise<void> {
-  await sql`DELETE FROM email_verification_tokens WHERE user_id = ${userId}`;
+  await comAuth((tx) => tx`DELETE FROM email_verification_tokens WHERE user_id = ${userId}`, userId);
 }
 
 export async function consumeEmailVerificationToken(
@@ -846,7 +877,7 @@ export async function consumeEmailVerificationToken(
 
     const user = await getUserById(row.user_id, tx);
     return user ? [user] : null;
-  });
+  }, { auth: true });
 }
 
 // ---------- Households ----------
@@ -922,10 +953,91 @@ export async function regenerateInviteCode(
   return code;
 }
 
-export async function countHouseholdMembers(householdId: string): Promise<number> {
-  const [r] = await sql`
-    SELECT count(*)::int n FROM household_members WHERE household_id = ${householdId}
+// SEG-05: registra que alguem entrou pelo convite e esta ESPERANDO o
+// dono aprovar. O vinculo (household_members) ja existe - sem ele a
+// pessoa nem sessao teria - mas nasce com aprovado_em NULL, e o
+// requireHousehold barra dado da casa ate a aprovacao (ver api.ts).
+export async function registrarEntradaPendente(
+  householdId: string,
+  userId: string
+): Promise<void> {
+  await comAuth((tx) => tx`
+    UPDATE households SET convite_pendente_user_id = ${userId},
+      convite_pendente_em = ${nowIso()}
+    WHERE id = ${householdId}
+  `);
+  await comAuth((tx) => tx`
+    UPDATE household_members SET aprovado_em = NULL
+    WHERE household_id = ${householdId} AND user_id = ${userId}
+  `);
+}
+
+// Quem esta esperando aprovacao nesta casa (para o dono ver e decidir).
+export async function entradaPendenteDaCasa(householdId: string): Promise<Row | null> {
+  const [row] = await sql`
+    SELECT u.id, u.name, u.email, h.convite_pendente_em AS desde
+    FROM households h
+    JOIN users u ON u.id = h.convite_pendente_user_id
+    WHERE h.id = ${householdId} AND h.convite_pendente_user_id IS NOT NULL
   `;
+  return row ? { userId: row.id, name: row.name, email: row.email, desde: row.desde } : null;
+}
+
+// O usuario ja foi aprovado na casa dele? (membros antigos e o dono:
+// aprovado_em preenchido na 0048/migracao ou na criacao do vinculo.)
+export async function membroAprovadoNaCasa(
+  householdId: string,
+  userId: string
+): Promise<boolean> {
+  const [row] = await sql`
+    SELECT aprovado_em FROM household_members
+    WHERE household_id = ${householdId} AND user_id = ${userId}
+  `;
+  if (!row) return false;
+  // NULL = esperando o dono aprovar; data = aprovado. (Banco pre-0048
+  // nem tem a coluna: a consulta estoura e quem chama trata o erro
+  // como aprovado, para a migration nao travar ninguem no deploy.)
+  return row.aprovado_em !== null;
+}
+
+// Dono aprova: o vinculo ganha aprovado_em e o aviso sai da casa.
+// Recusa: o vinculo sai, a sessao da pessoa cai (session_version) e o
+// aviso tambem sai - ela pode ser convidada de novo no futuro.
+export async function decidirEntradaPendente(
+  householdId: string,
+  aprovar: boolean,
+  donoUserId: string
+): Promise<{ userId: string } | null> {
+  const pendente = await entradaPendenteDaCasa(householdId);
+  if (!pendente) return null;
+  const alvo = pendente.userId as string;
+  await inTransaction(async (tx) => {
+    await tx`
+      UPDATE households SET convite_pendente_user_id = NULL, convite_pendente_em = NULL
+      WHERE id = ${householdId}
+    `;
+    if (aprovar) {
+      await tx`
+        UPDATE household_members SET aprovado_em = ${nowIso()}
+        WHERE household_id = ${householdId} AND user_id = ${alvo}
+      `;
+    } else {
+      await tx`
+        DELETE FROM household_members
+        WHERE household_id = ${householdId} AND user_id = ${alvo}
+      `;
+      await tx`
+        UPDATE users SET session_version = session_version + 1 WHERE id = ${alvo}
+      `;
+    }
+  }, { householdId, userId: donoUserId });
+  return { userId: alvo };
+}
+
+export async function countHouseholdMembers(householdId: string): Promise<number> {
+  const [r] = await comAuth((tx) => tx`
+    SELECT count(*)::int n FROM household_members WHERE household_id = ${householdId}
+  `);
   return Number(r.n);
 }
 
@@ -990,7 +1102,11 @@ export async function sessaoDoUsuario(userId: string): Promise<{
   householdId: string | null;
   casaApagada: boolean;
 } | null> {
-  const [row] = await sql`
+  // SEG-01: a resolucao da sessao roda na role da app. O contexto e' o
+  // de identidade (auth + o proprio usuario): as politicas de users,
+  // household_members e households liberam exatamente essas tabelas
+  // nesse contexto - nenhuma tabela financeira abre aqui.
+  const [row] = await comAuth(async (tx) => tx`
     SELECT u.session_version, u.must_change_password,
       (SELECT hm.household_id
          FROM household_members hm
@@ -1004,7 +1120,7 @@ export async function sessaoDoUsuario(userId: string): Promise<{
               ) AS casa_apagada
     FROM users u
     WHERE u.id = ${userId}
-  `;
+  `, userId);
   purgeOportunista();
   if (!row) return null;
   const householdId = (row.household_id as string | null) ?? null;
@@ -1026,7 +1142,7 @@ export async function getHousehold(id: string): Promise<Row | undefined> {
 // cadastro responde "Convite invalido ou expirado" sem distinguir os
 // casos, para o link nao virar oraculo de quais codigos existem.
 export async function findHouseholdByInviteCode(code: string): Promise<Row | undefined> {
-  const [row] = await sql`SELECT * FROM households WHERE invite_code = ${code}`;
+  const [row] = await comAuth((tx) => tx`SELECT * FROM households WHERE invite_code = ${code}`);
   if (!row) return undefined;
   const expira = row.invite_expires_at ? new Date(row.invite_expires_at).getTime() : 0;
   if (expira <= Date.now()) return undefined;
@@ -1035,12 +1151,32 @@ export async function findHouseholdByInviteCode(code: string): Promise<Row | und
 
 export async function createHousehold(name: string): Promise<Row> {
   const id = newId();
-  let code = generateInviteCode();
-  while ((await sql`SELECT 1 FROM households WHERE invite_code = ${code}`).length > 0) {
-    code = generateInviteCode();
-  }
-  await sql`INSERT INTO households (id, name, invite_code, invite_expires_at, created_at) VALUES (${id}, ${name}, ${code}, ${conviteExpiraEm()}, ${nowIso()})`;
+  // SEG-05: a casa NASCE SEM convite. O codigo so e' gerado quando o
+  // dono pede (gerarConviteDaCasa, em Minha casa) - antes, toda casa
+  // ja nascia com um link de entrada valido por 7 dias, mesmo que
+  // ninguem tivesse convidado ninguem.
+  await comAuth((tx) => tx`INSERT INTO households (id, name, created_at) VALUES (${id}, ${name}, ${nowIso()})`);
   return (await getHousehold(id))!;
+}
+
+// SEG-05: gera (ou regenera) o convite DESTA casa, a pedido do dono.
+// Um convite por vez: gerar de novo invalida o anterior na hora.
+export async function gerarConviteDaCasa(householdId: string): Promise<string> {
+  return regenerateInviteCode(householdId);
+}
+
+// SEG-05: consome o convite no primeiro uso - quem entrou, entrou; o
+// codigo morre na mesma transacao que cria o vinculo e nao serve para
+// uma segunda pessoa. Devolve a casa dona do convite.
+export async function consumirConviteDaCasa(code: string): Promise<Row | undefined> {
+  const casa = await findHouseholdByInviteCode(code);
+  if (!casa) return undefined;
+  await comAuth((tx) => tx`
+    UPDATE households SET invite_code = NULL, invite_expires_at = NULL,
+      convite_pendente_user_id = NULL, convite_pendente_em = NULL
+    WHERE id = ${casa.id}
+  `);
+  return casa;
 }
 
 // Quem mora na casa. Usado para escolher o dono de uma entidade (entities.owner_id
@@ -1144,8 +1280,8 @@ export async function addHouseholdMember(householdId: string, userId: string): P
     `;
     const primeiro = Number(contagem?.n ?? 0) === 0;
     const inserido = await tx`
-      INSERT INTO household_members (household_id, user_id, joined_at, role)
-      VALUES (${householdId}, ${userId}, ${nowIso()}, ${primeiro ? "owner" : "member"})
+      INSERT INTO household_members (household_id, user_id, joined_at, role, aprovado_em)
+      VALUES (${householdId}, ${userId}, ${nowIso()}, ${primeiro ? "owner" : "member"}, ${nowIso()})
       ON CONFLICT DO NOTHING
     `;
     if (inserido.count === 0) return; // ja era membro: nada muda
@@ -2157,7 +2293,12 @@ export async function createTransaction(householdId: string, t: {
       await inserirSplits(tx, householdId, id, data.slice(0, 7), t.divisao, partes);
     }
   });
-  const [row] = await sql`SELECT * FROM transactions WHERE id = ${id}`;
+  // SEG-07: releitura pos-salvar filtrada pela casa - id sozinho
+  // devolvia lancamento de outra casa se o id fosse de la.
+  const [row] = await sql`
+    SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE t.id = ${id} AND a.household_id = ${householdId}
+  `;
   return shapeTransaction(row);
 }
 
@@ -2277,7 +2418,12 @@ export async function updateTransaction(householdId: string, id: string, patch: 
       }
     }
   });
-  const [row] = await sql`SELECT * FROM transactions WHERE id = ${id}`;
+  // SEG-07: releitura pos-salvar filtrada pela casa - id sozinho
+  // devolvia lancamento de outra casa se o id fosse de la.
+  const [row] = await sql`
+    SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE t.id = ${id} AND a.household_id = ${householdId}
+  `;
   return shapeTransaction(row);
 }
 
@@ -5485,7 +5631,12 @@ export async function createEstorno(householdId: string, p: {
       }
     }
   });
-  const [row] = await sql`SELECT * FROM transactions WHERE id = ${id}`;
+  // SEG-07: releitura pos-salvar filtrada pela casa - id sozinho
+  // devolvia lancamento de outra casa se o id fosse de la.
+  const [row] = await sql`
+    SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id
+    WHERE t.id = ${id} AND a.household_id = ${householdId}
+  `;
   return shapeTransaction(row);
 }
 

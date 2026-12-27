@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
 import { rateLimitGlobal } from "@/lib/ratelimit";
 
 // Coletor de violacoes da CSP em report-only (2.1.0, Fatia 2).
@@ -44,7 +46,17 @@ export async function POST(req: NextRequest) {
 }
 
 // Resumo para o relatorio de promocao (contagens por diretiva).
+// SEG-14: GET exige login - o POST continua aberto (o navegador posta
+// a violacao sem sessao, e' o desenho do report-uri), mas a LEITURA do
+// resumo nao e' publica.
 export async function GET() {
+  const session = await getServerSession(authOptions);
+  if (!session?.user) {
+    return NextResponse.json(
+      { code: "NAO_AUTENTICADO", message: "Não autenticado" },
+      { status: 401 }
+    );
+  }
   return NextResponse.json({
     violacoesPorDiretiva: Object.fromEntries(contagem),
     total: [...contagem.values()].reduce((s, n) => s + n, 0),

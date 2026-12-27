@@ -10,6 +10,8 @@ import {
   createPasswordResetToken,
   getUserByEmail,
   findHouseholdByInviteCode,
+  consumirConviteDaCasa,
+  registrarEntradaPendente,
   countHouseholdMembers,
 } from "@/lib/repo";
 
@@ -73,6 +75,8 @@ export async function POST(req: NextRequest) {
     // orfao (sem casa) para tras.
     let casaDoConvite;
     if (body.inviteCode) {
+      // SEG-05: validar e CONTAR antes de criar o usuario (convite de
+      // casa cheia nao consome o codigo nem deixa usuario orfao).
       casaDoConvite = await findHouseholdByInviteCode(body.inviteCode);
       if (!casaDoConvite) {
         throw new ApiError("Convite inválido ou expirado. Peça um link novo.", 404);
@@ -99,6 +103,13 @@ export async function POST(req: NextRequest) {
         body.tipo === "CASAL" ? `Casa de ${body.name} e ${body.partnerName}` : `Casa de ${body.name}`
       ));
     await addHouseholdMember(household.id, titular.id);
+    if (casaDoConvite) {
+      // SEG-05: primeiro uso CONSOME o convite (o codigo morre aqui e
+      // nao serve para mais ninguem) e a entrada fica pendente ate o
+      // dono aprovar - ate la, requireHousehold barra os dados da casa.
+      await consumirConviteDaCasa(body.inviteCode!);
+      await registrarEntradaPendente(household.id, titular.id);
+    }
 
     const pessoas = [{ user: titular, name: body.name, email: body.email }];
 
@@ -133,7 +144,7 @@ export async function POST(req: NextRequest) {
       message: !emailEnviado
         ? "Conta criada. Não conseguimos enviar o e-mail agora — na tela de entrada, use \"Reenviar link para definir a senha\"."
         : body.inviteCode
-        ? "Conta criada e vinculada à casa que te convidou. Abra o link do seu e-mail para definir sua senha e entrar."
+        ? "Conta criada. Abra o link do seu e-mail para definir sua senha; sua entrada na casa fica ativa quando quem te convidou aprovar."
         : body.tipo === "CASAL"
         ? "Contas criadas. Cada um de vocês recebe no próprio e-mail um link único para definir a sua senha."
         : "Conta criada. Você recebe no seu e-mail um link único para definir sua senha.",

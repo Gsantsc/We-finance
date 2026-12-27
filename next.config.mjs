@@ -48,23 +48,28 @@ const nextConfig = {
           // Camera e microfone sao usados pela captura rapida (1.3.0):
           // liberados so para a propria origem. Geolocalizacao nao e usada.
           { key: "Permissions-Policy", value: "camera=(self), microphone=(self), geolocation=()" },
-          // CSP em modo REPORT-ONLY (2.1.0, Fatia 2): o navegador nao
-          // bloqueia nada ainda, mas reporta cada violacao para
-          // /api/csp-report. A promocao a bloqueio acontece depois do
-          // periodo de observacao em staging com relatorio zerado
-          // (passo a passo em docs/seguranca-fatia2.md).
+          // CSP EM BLOQUEIO (SEG-06, lista de seguranca 2026-12-27):
+          // saiu do report-only (2.1.0, Fatia 2) para
+          // Content-Security-Policy valendo, e SEM 'unsafe-eval' -
+          // nada no app usa eval/new Function (xlsx, tesseract e
+          // recharts rodam sem; o worker do tesseract entra por blob:).
+          // O report-uri continua: violacao nova aparece em
+          // /api/csp-report mesmo com o bloqueio ligado.
           //
-          // Diretivas pensadas para o app real: scripts/estilos proprios
-          // (o Next injeta inline, dai unsafe-inline por ora - a
-          // promocao troca por nonce via middleware), graficos e PDF
-          // locais, camera/voz com blob:, PWA (worker/manifest da
-          // propria origem) e connect-src https: para a consulta
-          // opcional da NFC-e na SEFAZ a partir do QR code.
+          // 'unsafe-inline' FICA em script-src/style-src por ora: o
+          // Next injeta scripts inline de bootstrap em toda pagina e,
+          // sem nonce por requisicao, tirar o unsafe-inline quebra o
+          // app inteiro. Nonce exigiria gerar o valor no middleware
+          // (proxy.ts, hoje ocupado pelo withAuth) e forcar render
+          // dinamico em todas as rotas - troca registrada como passo
+          // seguinte em docs/seguranca-fatia2.md, nao feita aqui para
+          // nao quebrar login/PWA. O ganho desta fatia: bloqueio real
+          // de origem externa + fim do eval.
           {
-            key: "Content-Security-Policy-Report-Only",
+            key: "Content-Security-Policy",
             value: [
               "default-src 'self'",
-              "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+              "script-src 'self' 'unsafe-inline'",
               "style-src 'self' 'unsafe-inline'",
               "img-src 'self' data: blob:",
               "font-src 'self' data:",

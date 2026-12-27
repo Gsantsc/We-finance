@@ -328,6 +328,13 @@ export default function NavBar() {
                     <Link role="menuitem" href="/casa-e-pessoas" prefetch={false} {...aquecerAoApontar("/casa-e-pessoas")} onClick={() => setContaAberta(false)} className="block px-4 py-2.5 text-sm transition-colors hover:bg-pine/[0.06] focus-visible:bg-pine/[0.06] focus-visible:outline-none">
                       {t("nav.casaEPessoas")}
                     </Link>
+                    {/* SEG-04: trocar a senha a um toque do menu da conta,
+                        usando a mesma tela de /trocar-senha (que agora
+                        pede a senha atual - SEG-03). */}
+                    <Link role="menuitem" href="/trocar-senha" prefetch={false} {...aquecerAoApontar("/trocar-senha")} onClick={() => setContaAberta(false)} className="block px-4 py-2.5 text-sm transition-colors hover:bg-pine/[0.06] focus-visible:bg-pine/[0.06] focus-visible:outline-none">
+                      Trocar senha
+                      <span className="block text-xs text-sage">Pede a senha atual e encerra as outras sessões</span>
+                    </Link>
                     <button role="menuitem" type="button" onClick={sair} className="flex w-full items-center gap-2 border-t border-pine/10 px-4 py-2.5 text-left text-sm text-clay transition-colors hover:bg-clay/10 focus-visible:bg-clay/10 focus-visible:outline-none">
                       <NavIcon nome="sair" tamanho={17} /> {t("nav.sair")}
                     </button>

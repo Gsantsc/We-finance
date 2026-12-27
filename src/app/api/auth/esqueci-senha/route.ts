@@ -3,7 +3,7 @@ import { handle, readJson, validate, ApiError } from "@/lib/api";
 import { forgotPasswordSchema } from "@/lib/schemas";
 import { getUserByEmail, createPasswordResetToken } from "@/lib/repo";
 import { sendPasswordResetEmail } from "@/lib/email";
-import { rateLimitGlobal } from "@/lib/ratelimit";
+import { RateLimitIndisponivelError, rateLimitGlobal } from "@/lib/ratelimit";
 
 // Pede o link de redefinição.
 //
@@ -18,15 +18,25 @@ export async function POST(req: NextRequest) {
 
     // Dois limites: por IP (impede varrer muitos e-mails de uma origem) e por
     // e-mail (impede encher a caixa de uma vitima especifica de links).
-    if (!(await rateLimitGlobal(`esqueci-ip:${ip}`, 10, 60 * 60 * 1000))) {
-      throw new ApiError("Muitas tentativas. Tente daqui a pouco.", 429);
-    }
+    // SEG-12: pedido de redefinicao e' fluxo sensivel - contador
+    // (banco) falhou, recusa em vez de cair para memoria.
+    const checar = async (chave: string, max: number) => {
+      let liberado: boolean;
+      try {
+        liberado = await rateLimitGlobal(chave, max, 60 * 60 * 1000, undefined, { estrito: true });
+      } catch (err) {
+        if (err instanceof RateLimitIndisponivelError) {
+          throw new ApiError("Não consegui verificar suas tentativas agora. Tente em instantes.", 503);
+        }
+        throw err;
+      }
+      if (!liberado) throw new ApiError("Muitas tentativas. Tente daqui a pouco.", 429);
+    };
+    await checar(`esqueci-ip:${ip}`, 10);
 
     const body = validate(forgotPasswordSchema, await readJson(req));
 
-    if (!(await rateLimitGlobal(`esqueci-email:${body.email}`, 3, 60 * 60 * 1000))) {
-      throw new ApiError("Muitas tentativas. Tente daqui a pouco.", 429);
-    }
+    await checar(`esqueci-email:${body.email}`, 3);
 
     const user = await getUserByEmail(body.email);
     if (user) {

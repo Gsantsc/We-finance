@@ -55,8 +55,10 @@ type ResumoBackup = {
 type Casa = {
   id: string;
   name: string;
-  inviteCode: string;
+  // SEG-05: null = nenhum convite gerado no momento.
+  inviteCode: string | null;
   inviteExpiresAt: string | null;
+  entradaPendente?: { userId: string; name: string; email: string; desde: string | null } | null;
   pixKey: string | null;
   contadorAnonimoAtivo?: boolean;
   membros: Membro[];
@@ -161,7 +163,21 @@ export default function CasaPage() {
   }
 
   // O link so pode ser montado no cliente: em SSR nao existe window.location.
-  const link = casa ? `${window.location.origin}/registrar?convite=${casa.inviteCode}` : "";
+  const link = casa?.inviteCode ? `${window.location.origin}/registrar?convite=${casa.inviteCode}` : "";
+
+  // SEG-05: dono aprova/recusa quem entrou pelo convite.
+  const [decidindo, setDecidindo] = useState(false);
+  async function decidirEntrada(aprovar: boolean) {
+    setDecidindo(true);
+    try {
+      await postJson("/api/membros", { acao: aprovar ? "aprovar-entrada" : "recusar-entrada" });
+      await load();
+    } catch (e) {
+      setErro(mensagemDeErro(e));
+    } finally {
+      setDecidindo(false);
+    }
+  }
 
   async function copiar() {
     try {
@@ -416,11 +432,44 @@ export default function CasaPage() {
                   A casa já está completa. Para trocar quem participa, gere um convite novo
                   depois de remover alguém.
                 </p>
+              ) : casa.entradaPendente ? (
+                <div className="mt-2 rounded-xl bg-honey/15 p-4 text-sm text-ink">
+                  <p className="font-medium">
+                    {casa.entradaPendente.name} entrou pelo convite e está esperando a sua aprovação.
+                  </p>
+                  <p className="mt-1 text-sage">
+                    Só depois de aprovar é que ela passa a ver os lançamentos da casa.
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button onClick={() => decidirEntrada(true)} disabled={decidindo} className="btn-primary whitespace-nowrap disabled:opacity-60">
+                      Aprovar entrada
+                    </button>
+                    <button onClick={() => decidirEntrada(false)} disabled={decidindo} className="btn-ghost whitespace-nowrap disabled:opacity-60">
+                      Recusar
+                    </button>
+                  </div>
+                </div>
+              ) : !casa.inviteCode ? (
+                <>
+                  <p className="mt-1 text-sm text-sage">
+                    Nenhum convite ativo no momento. Gere um link quando quiser convidar:
+                    ele vale por 7 dias, serve para uma pessoa só e a entrada dela ainda
+                    passa pela sua aprovação.
+                  </p>
+                  <button
+                    onClick={() => setConfirmandoConvite(true)}
+                    disabled={regenerando}
+                    className="btn-primary mt-4 whitespace-nowrap disabled:opacity-60"
+                  >
+                    {regenerando ? t("comum.gerando") : "Gerar convite"}
+                  </button>
+                </>
               ) : (
                 <>
                   <p className="mt-1 text-sm text-sage">
                     Mande este link para quem vai dividir as contas com você. Quem abrir cria a
-                    conta dela e cai direto nesta casa — vocês passam a ver os mesmos lançamentos.
+                    conta dela e pede para entrar nesta casa — ela só vê os lançamentos depois
+                    que você aprovar a entrada aqui.
                   </p>
 
                   <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -437,24 +486,27 @@ export default function CasaPage() {
                   </div>
 
                   <p className="mt-3 text-xs text-sage">
-                    Trate como senha: quem tiver este link entra na casa e vê todo o dinheiro
-                    de vocês.
+                    Trate como senha: quem tiver este link pede para entrar na casa.
                     {casa.inviteExpiresAt &&
                       ` Este link vale até ${new Date(casa.inviteExpiresAt).toLocaleDateString(idiomaAtual(), { day: "2-digit", month: "2-digit", year: "numeric" })}; depois disso, gere um novo.`}
                   </p>
                 </>
               )}
 
-              <button
-                onClick={() => setConfirmandoConvite(true)}
-                disabled={regenerando}
-                className="btn-ghost mt-4 text-sm disabled:opacity-60"
-              >
-                {regenerando ? t("comum.gerando") : t("casa.gerarConviteNovo")}
-              </button>
-              <p className="mt-1 text-xs text-sage">
-                Use se o link foi parar no lugar errado. O anterior deixa de valer na hora.
-              </p>
+              {casa.inviteCode && (
+                <>
+                  <button
+                    onClick={() => setConfirmandoConvite(true)}
+                    disabled={regenerando}
+                    className="btn-ghost mt-4 text-sm disabled:opacity-60"
+                  >
+                    {regenerando ? t("comum.gerando") : t("casa.gerarConviteNovo")}
+                  </button>
+                  <p className="mt-1 text-xs text-sage">
+                    Use se o link foi parar no lugar errado. O anterior deixa de valer na hora.
+                  </p>
+                </>
+              )}
             </details>
 
             <details className="card group p-5"><summary className="flex cursor-pointer list-none items-center justify-between font-medium text-ink">{t("casa.chavePixAcerto")}<span className="flex h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg group-open:hidden">+</span><span className="hidden h-7 w-7 items-center justify-center rounded-full bg-pine/[0.07] text-lg group-open:flex">−</span></summary>

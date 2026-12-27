@@ -40,7 +40,18 @@ const SPLASH_IOS: { arquivo: string; largura: number; altura: number; dpr: numbe
 ];
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXTAUTH_URL || "https://wefinance-clone-cleyton.vercel.app"),
+  // SEG-02: sem dominio fixo de terceiro no codigo - o fallback antigo
+  // apontava para o clone de teste. A base real vem do NEXTAUTH_URL do
+  // ambiente (Vercel), normalizada como em lib/email.ts (aceita valor
+  // sem protocolo); sem ele, localhost. Conferir o NEXTAUTH_URL em
+  // producao e' acao de painel (Vercel), nao de codigo.
+  metadataBase: new URL(
+    (() => {
+      const bruto = (process.env.NEXTAUTH_URL ?? "http://localhost:3000").trim().replace(/\/+$/, "");
+      if (/^https?:\/\//i.test(bruto)) return bruto;
+      return `${bruto.startsWith("localhost") || bruto.startsWith("127.0.0.1") ? "http" : "https"}://${bruto}`;
+    })()
+  ),
   title: "We Finance",
   description: "As finanças da casa, do casal e de cada um - no mesmo lugar.",
   manifest: "/manifest-we-v2.webmanifest",

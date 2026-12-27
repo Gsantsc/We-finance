@@ -122,3 +122,34 @@ opcionalmente, `DROP ROLE wefinance_app`. Nenhum dado é tocado.
   outra casa responde 404.
 - Regra para migrations futuras: tabela nova nasce com RLS ligada,
   política explícita e entrada no gate — senão `verificar-rls` falha.
+
+## Atualização SEG-01 (2026-12-27, lista de segurança do Gabriel)
+
+A promoção foi feita **pelo ponto central de transação**, sem trocar
+a `DATABASE_URL` (a senha da role segue sendo assunto de cofre/painel):
+
+- `comCasa`, `comAuth` e o novo `comUsuario` (em `src/lib/db.ts`)
+  abrem TODA transação com `SET LOCAL ROLE wefinance_app` + os GUCs
+  de contexto. Dentro da transação quem consulta é a role da app
+  (sem BYPASSRLS): o RLS vale de verdade, e o `SET LOCAL` morre no
+  COMMIT — a conexão volta ao pool como `postgres`, sem vazar papel
+  nem contexto para a próxima requisição.
+- `inTransaction` (repo) aceita contexto opcional e delega para esses
+  helpers. Os fluxos migrados nesta leva: identidade completa
+  (login/`getUserByEmail`, cadastro/`createPendingUser`, sessão/
+  `sessaoDoUsuario`, tokens de redefinição e de verificação de
+  e-mail, `setUserPassword`), convite (`findHouseholdByInviteCode`,
+  `createHousehold`, `countHouseholdMembers`, consumo do convite) e o
+  backup/restore, que já usava `comCasa`.
+- Prova do critério de pronto: o gate `npm run verificar:rls` roda as
+  tentativas cross-household por SQL direto exatamente neste modelo
+  (role da app + GUCs da casa A ⇒ casa B invisível). Rodar o gate
+  contra um banco descartável com a 0048 aplicada faz parte da
+  conferência de deploy desta leva.
+- Pendente (registrado, sem esconder): parte das consultas de dados
+  de casa do repo ainda roda fora de transação no pool global
+  (postgres) — o isolamento delas segue pela aplicação (filtro por
+  `household_id` + matriz cross-household no CI), como antes. A
+  migração restante é mecânica (passar `ctx` ao `inTransaction` e
+  embrulhar as leituras avulsas em `comCasa`) e deve ser feita tela a
+  tela com a régua de conferência, não num tapa só em produção.

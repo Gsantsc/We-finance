@@ -2,7 +2,12 @@ import { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { getUserByEmail, sessaoDoUsuario } from "./repo";
-import { rateLimitExcedido, rateLimitLimpar, rateLimitRegistrarFalha } from "./ratelimit";
+import {
+  RateLimitIndisponivelError,
+  rateLimitExcedido,
+  rateLimitLimpar,
+  rateLimitRegistrarFalha,
+} from "./ratelimit";
 
 // Hash de senha inexistente: comparado quando o email nao esta cadastrado,
 // para o tempo de resposta nao entregar se o email existe ou nao.
@@ -45,15 +50,30 @@ export const authOptions: NextAuthOptions = {
             ?.split(",")[0]
             ?.trim() || "sem-ip";
         const JANELA = 15 * 60 * 1000;
-        if (
-          (await rateLimitExcedido(`login:${email}`, 5)) ||
-          (await rateLimitExcedido(`login-ip:${ip}`, 20))
-        ) {
+        // SEG-12: login e' fluxo sensivel - se o contador (banco)
+        // falhar, RECUSA ("tente em instantes") em vez de cair para o
+        // limitador em memoria, que por instancia nao segura brute
+        // force distribuido.
+        let excedido: boolean;
+        try {
+          excedido =
+            (await rateLimitExcedido(`login:${email}`, 5, undefined, { estrito: true })) ||
+            (await rateLimitExcedido(`login-ip:${ip}`, 20, undefined, { estrito: true }));
+        } catch (err) {
+          if (err instanceof RateLimitIndisponivelError) throw new Error("TENTE_EM_INSTANTES");
+          throw err;
+        }
+        if (excedido) {
           throw new Error("MUITAS_TENTATIVAS");
         }
         const falhou = async () => {
-          await rateLimitRegistrarFalha(`login:${email}`, 5, JANELA);
-          await rateLimitRegistrarFalha(`login-ip:${ip}`, 20, JANELA);
+          try {
+            await rateLimitRegistrarFalha(`login:${email}`, 5, JANELA, undefined, { estrito: true });
+            await rateLimitRegistrarFalha(`login-ip:${ip}`, 20, JANELA, undefined, { estrito: true });
+          } catch (err) {
+            if (err instanceof RateLimitIndisponivelError) throw new Error("TENTE_EM_INSTANTES");
+            throw err;
+          }
         };
 
         const user = await getUserByEmail(email);

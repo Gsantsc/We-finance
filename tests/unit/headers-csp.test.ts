@@ -2,16 +2,18 @@ import { describe, expect, it } from "vitest";
 // @ts-ignore - config em .mjs, sem tipos
 import nextConfig from "../../next.config.mjs";
 
-describe("headers de seguranca + CSP report-only", () => {
-  it("entrega CSP em report-only com as diretivas do app", async () => {
+describe("headers de seguranca + CSP em bloqueio (SEG-06)", () => {
+  it("entrega CSP valendo, sem unsafe-eval, com as diretivas do app", async () => {
     const regras = await nextConfig.headers!();
     const cabecalhos = regras.find((r: {source:string}) => r.source === "/:path*")!.headers as { key: string; value: string }[];
     const porChave = new Map(cabecalhos.map((h) => [h.key, h.value]));
 
-    const csp = porChave.get("Content-Security-Policy-Report-Only");
+    const csp = porChave.get("Content-Security-Policy");
     expect(csp).toBeTruthy();
-    // Ainda NAO e bloqueio: a promocao depende do relatorio zerado.
-    expect(porChave.has("Content-Security-Policy")).toBe(false);
+    // SEG-06: promovida a bloqueio e sem o modo report-only antigo.
+    expect(porChave.has("Content-Security-Policy-Report-Only")).toBe(false);
+    // unsafe-eval FORA: nada no app usa eval/new Function.
+    expect(csp).not.toContain("unsafe-eval");
 
     for (const diretiva of [
       "default-src 'self'",

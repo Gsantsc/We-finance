@@ -10,9 +10,12 @@
 // teto, espera a janela virar. A contagem e um upsert atomico, entao
 // requisicoes simultaneas em instancias diferentes nao furam o teto.
 //
-// Se o banco falhar, caimos para o limitador em memoria (defesa em
-// profundidade) em vez de abrir a porteira: login/cadastro ja dependem
-// do banco para funcionar, mas o limite nao vira o ponto unico de falha.
+// Se o banco falhar, o padrao e' cair para o limitador em memoria
+// (defesa em profundidade) em vez de abrir a porteira. EXCECAO
+// (SEG-12): nos fluxos sensiveis - login e redefinicao de senha - o
+// chamador pede o modo ESTRITO e a falha do contador RECUSA a
+// tentativa ("tente em instantes"): memoria por instancia na Vercel
+// nao segura brute force distribuido, e era exatamente a brecha.
 //
 // A chave nunca expoe existencia de conta: o limite e conferido ANTES
 // de procurar o usuario e a resposta de bloqueio e a mesma exista a
@@ -108,6 +111,19 @@ export function createPostgresRateLimitStore(
 
 // ---------- fachada ----------
 
+/** O contador compartilhado (banco) falhou no modo estrito (SEG-12). */
+export class RateLimitIndisponivelError extends Error {
+  constructor() {
+    super("RATE_LIMIT_INDISPONIVEL");
+    this.name = "RateLimitIndisponivelError";
+  }
+}
+
+export type RateLimitOpcoes = {
+  /** SEG-12: sem fallback de memoria - falhou o banco, recusa. */
+  estrito?: boolean;
+};
+
 const storeMemoriaFallback = createMemoryRateLimitStore();
 let storePadrao: RateLimitStore | null = null;
 
@@ -136,12 +152,17 @@ export async function rateLimitGlobal(
   key: string,
   max: number,
   windowMs: number,
-  storeInjetado?: RateLimitStore
+  storeInjetado?: RateLimitStore,
+  opcoes?: RateLimitOpcoes
 ): Promise<boolean> {
   const s = storeInjetado ?? store();
   try {
     return await s.hit(key, max, windowMs);
   } catch (err) {
+    if (opcoes?.estrito) {
+      console.error("[ratelimit] store compartilhado falhou (modo estrito): recusando.", err);
+      throw new RateLimitIndisponivelError();
+    }
     console.error("[ratelimit] store compartilhado falhou, usando memoria:", err);
     return storeMemoriaFallback.hit(key, max, windowMs);
   }
@@ -156,12 +177,17 @@ export async function rateLimitGlobal(
 export async function rateLimitExcedido(
   key: string,
   max: number,
-  storeInjetado?: RateLimitStore
+  storeInjetado?: RateLimitStore,
+  opcoes?: RateLimitOpcoes
 ): Promise<boolean> {
   const s = storeInjetado ?? store();
   try {
     return await s.excedido(key, max);
   } catch (err) {
+    if (opcoes?.estrito) {
+      console.error("[ratelimit] store compartilhado falhou (modo estrito): recusando.", err);
+      throw new RateLimitIndisponivelError();
+    }
     console.error("[ratelimit] store compartilhado falhou, usando memoria:", err);
     return storeMemoriaFallback.excedido(key, max);
   }
@@ -171,19 +197,25 @@ export async function rateLimitRegistrarFalha(
   key: string,
   max: number,
   windowMs: number,
-  storeInjetado?: RateLimitStore
+  storeInjetado?: RateLimitStore,
+  opcoes?: RateLimitOpcoes
 ): Promise<void> {
-  await rateLimitGlobal(key, max, windowMs, storeInjetado);
+  await rateLimitGlobal(key, max, windowMs, storeInjetado, opcoes);
 }
 
 export async function rateLimitLimpar(
   key: string,
-  storeInjetado?: RateLimitStore
+  storeInjetado?: RateLimitStore,
+  opcoes?: RateLimitOpcoes
 ): Promise<void> {
   const s = storeInjetado ?? store();
   try {
     await s.limpar(key);
   } catch (err) {
+    if (opcoes?.estrito) {
+      console.error("[ratelimit] store compartilhado falhou (modo estrito): recusando.", err);
+      throw new RateLimitIndisponivelError();
+    }
     console.error("[ratelimit] store compartilhado falhou, usando memoria:", err);
     await storeMemoriaFallback.limpar(key);
   }

@@ -95,6 +95,11 @@ vi.mock("@/lib/repo", () => ({
   getHousehold: vi.fn(),
   listHouseholdMembers: vi.fn(),
   regenerateInviteCode: vi.fn(),
+  // SEG-05: convite sob demanda + aprovacao do dono.
+  gerarConviteDaCasa: vi.fn(),
+  entradaPendenteDaCasa: vi.fn().mockResolvedValue(null),
+  membroAprovadoNaCasa: vi.fn().mockResolvedValue(true),
+  decidirEntradaPendente: vi.fn(),
   countHouseholdMembers: vi.fn(),
   updateHouseholdPixKey: vi.fn(),
   marcarSetup: vi.fn(),
@@ -339,6 +344,7 @@ beforeEach(() => {
   vi.mocked(repo.executarTransferenciasAgendadas).mockResolvedValue(undefined as any);
   vi.mocked(repo.countHouseholdMembers).mockResolvedValue(1 as any);
   vi.mocked(repo.regenerateInviteCode).mockResolvedValue("NOVO-CODIGO" as any);
+  vi.mocked(repo.gerarConviteDaCasa).mockResolvedValue("NOVO-CODIGO" as any);
   vi.mocked(repo.updateHouseholdPixKey).mockResolvedValue({ pixKey: null } as any);
   vi.mocked(repo.extratoParaExportacao).mockResolvedValue({
     itensCents: [],

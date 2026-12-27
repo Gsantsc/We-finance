@@ -60,23 +60,36 @@ export function nowIso(): string {
 }
 
 // ------------------------------------------------------------------
-// Contexto de RLS (2.1.0 - migration 0023, docs/seguranca-rls.md)
+// Contexto de RLS (2.1.0 - migration 0023; SEG-01 da lista de
+// seguranca de 2026-12-27, docs/seguranca-rls.md)
 //
 // As politicas de RLS leem tres GUCs por transacao: app.user_id,
 // app.household_id e app.context ('auth' nos fluxos de login/cadastro).
-// Os helpers abaixo abrem a transacao ja com o contexto setado via
-// set_config(..., true) - SET LOCAL, seguro no pooler de transacao
-// porque o valor morre no fim da transacao e nunca vaza para a
-// proxima requisicao que reusar a conexao.
 //
-// Estado nesta fatia: a app ainda conecta como `postgres` (BYPASSRLS)
-// e o repo usa o `sql` global; os helpers sao a peca pronta para o
-// passo de promocao (trocar a DATABASE_URL para a role wefinance_app
-// e passar o repo a rodar dentro de comCasa/comAuth). Enquanto a
-// promocao nao acontece, eles nao mudam comportamento nenhum.
+// SEG-01: a conexao da app e' `postgres` (BYPASSRLS) - sem trocar a
+// role, o RLS nao segura NADA, por mais correta que a politica seja.
+// Por isso TODA transacao aberta pelos helpers abaixo comeca com
+// `SET LOCAL ROLE wefinance_app`: dentro da transacao quem consulta
+// e' a role da aplicacao (sem BYPASSRLS), e as politicas valem de
+// verdade. SET LOCAL ROLE morre no COMMIT/ROLLBACK, entao a conexao
+// volta ao pool como `postgres` e nada vaza para a proxima requisicao
+// (seguro no pooler de transacao do Supabase, igual aos GUCs).
+//
+// O ponto central e' este arquivo: `comCasa` (dados de uma casa),
+// `comAuth` (login/cadastro/convite/redefinir, sem casa) e
+// `comUsuario` (sessao: usuario conhecido, casa talvez). O repo roda
+// as leituras/escritas sensiveis dentro deles (ver repo.ts). Trocar a
+// DATABASE_URL para a role wefinance_app continua possivel depois
+// (a role ja nao muda nada: SET LOCAL ROLE para ela mesma e' no-op).
 // ------------------------------------------------------------------
 
 export type SqlTransacional = postgres.TransactionSql;
+
+async function assumirRoleDaApp(tx: SqlTransacional): Promise<void> {
+  // Sem esta linha a transacao roda como postgres (BYPASSRLS) e o
+  // RLS inteiro e' decorativo - era o SEG-01.
+  await tx`SET LOCAL ROLE wefinance_app`;
+}
 
 export async function comCasa<T>(
   householdId: string,
@@ -86,15 +99,41 @@ export async function comCasa<T>(
   // O begin do postgres.js devolve UnwrapPromiseArray<T>; o cast
   // devolve o T que fn produziu (fn ja resolve a promise).
   return sql.begin(async (tx) => {
+    await assumirRoleDaApp(tx);
     await tx`SELECT set_config('app.household_id', ${householdId}, true)`;
     await tx`SELECT set_config('app.user_id', ${userId}, true)`;
     return fn(tx);
   }) as Promise<T>;
 }
 
-export async function comAuth<T>(fn: (tx: SqlTransacional) => Promise<T>): Promise<T> {
+export async function comAuth<T>(
+  fn: (tx: SqlTransacional) => Promise<T>,
+  userId?: string
+): Promise<T> {
   return sql.begin(async (tx) => {
+    await assumirRoleDaApp(tx);
     await tx`SELECT set_config('app.context', 'auth', true)`;
+    if (userId) {
+      await tx`SELECT set_config('app.user_id', ${userId}, true)`;
+    }
+    return fn(tx);
+  }) as Promise<T>;
+}
+
+// Sessao ja autenticada sem casa resolvida ainda (o callback do
+// NextAuth resolvendo usuario -> casa): as politicas de identidade
+// aceitam o proprio usuario (users.id = app.user_id, vinculos com
+// user_id = app.user_id) e, quando a casa ja e' conhecida, o contexto
+// completo de casa entra junto.
+export async function comUsuario<T>(
+  userId: string,
+  householdId: string | null,
+  fn: (tx: SqlTransacional) => Promise<T>
+): Promise<T> {
+  if (householdId) return comCasa(householdId, userId, fn);
+  return sql.begin(async (tx) => {
+    await assumirRoleDaApp(tx);
+    await tx`SELECT set_config('app.user_id', ${userId}, true)`;
     return fn(tx);
   }) as Promise<T>;
 }

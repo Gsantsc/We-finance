@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import { handle, readJson, validate, ApiError } from "@/lib/api";
 import { resetPasswordSchema, SENHA_PROIBIDA } from "@/lib/schemas";
 import { consumePasswordResetToken } from "@/lib/repo";
-import { rateLimitGlobal } from "@/lib/ratelimit";
+import { RateLimitIndisponivelError, rateLimitGlobal } from "@/lib/ratelimit";
 
 // Consome o token do link e grava a senha nova.
 //
@@ -14,7 +14,18 @@ export async function POST(req: NextRequest) {
     const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "sem-ip";
     // O token tem 256 bits, entao forca bruta e' inviavel de qualquer jeito -
     // este limite existe para nao virar caminho barato de martelar o banco.
-    if (!(await rateLimitGlobal(`redefinir:${ip}`, 20, 15 * 60 * 1000))) {
+    // SEG-12: redefinicao e' fluxo sensivel - contador (banco) falhou,
+    // recusa em vez de cair para o limitador em memoria.
+    let liberado: boolean;
+    try {
+      liberado = await rateLimitGlobal(`redefinir:${ip}`, 20, 15 * 60 * 1000, undefined, { estrito: true });
+    } catch (err) {
+      if (err instanceof RateLimitIndisponivelError) {
+        throw new ApiError("Não consegui verificar suas tentativas agora. Tente em instantes.", 503);
+      }
+      throw err;
+    }
+    if (!liberado) {
       throw new ApiError("Muitas tentativas. Tente daqui a pouco.", 429);
     }
 

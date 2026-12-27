@@ -5,11 +5,13 @@ vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/repo", () => ({
   setUserPassword: vi.fn(),
   getUserByEmail: vi.fn(),
+  getUserById: vi.fn(),
   getHouseholdIdForUser: vi.fn(),
 }));
 
+import bcrypt from "bcryptjs";
 import { getServerSession } from "next-auth";
-import { setUserPassword } from "@/lib/repo";
+import { getUserById, setUserPassword } from "@/lib/repo";
 import { POST } from "@/app/api/auth/trocar-senha/route";
 
 const URL = "http://localhost/api/auth/trocar-senha";
@@ -26,6 +28,7 @@ function postRequest(body: unknown) {
 beforeEach(() => {
   vi.mocked(getServerSession).mockReset();
   vi.mocked(setUserPassword).mockReset();
+  vi.mocked(getUserById).mockReset();
 });
 
 describe("@critical POST /api/auth/trocar-senha", () => {
@@ -57,6 +60,45 @@ describe("@critical POST /api/auth/trocar-senha", () => {
       expect(res.status).toBe(400);
     }
     expect(setUserPassword).not.toHaveBeenCalled();
+  });
+
+  // SEG-03: quem ja tem senha propria precisa informar a atual.
+  describe("SEG-03: senha atual obrigatoria fora do primeiro acesso", () => {
+    const sessaoNormal = { user: { id: "user-1", householdId: "house-1", mustChangePassword: false } };
+
+    it("sem senha atual: 400 e nao troca", async () => {
+      vi.mocked(getServerSession).mockResolvedValue(sessaoNormal as any);
+      const res = await POST(postRequest({ newPassword: "NovaSenha1" }));
+      expect(res.status).toBe(400);
+      expect(setUserPassword).not.toHaveBeenCalled();
+    });
+
+    it("senha atual errada: 403 e nao troca", async () => {
+      vi.mocked(getServerSession).mockResolvedValue(sessaoNormal as any);
+      vi.mocked(getUserById).mockResolvedValue({
+        passwordHash: await bcrypt.hash("SenhaAtual1", 10),
+      } as any);
+      const res = await POST(postRequest({ newPassword: "NovaSenha1", currentPassword: "Errada123" }));
+      expect(res.status).toBe(403);
+      expect(setUserPassword).not.toHaveBeenCalled();
+    });
+
+    it("senha atual certa: troca (200)", async () => {
+      vi.mocked(getServerSession).mockResolvedValue(sessaoNormal as any);
+      vi.mocked(getUserById).mockResolvedValue({
+        passwordHash: await bcrypt.hash("SenhaAtual1", 10),
+      } as any);
+      const res = await POST(postRequest({ newPassword: "NovaSenha1", currentPassword: "SenhaAtual1" }));
+      expect(res.status).toBe(200);
+      expect(setUserPassword).toHaveBeenCalledWith("user-1", expect.any(String));
+    });
+
+    it("primeiro acesso (mustChangePassword) dispensa a atual - decisao do servidor", async () => {
+      vi.mocked(getServerSession).mockResolvedValue(session as any);
+      const res = await POST(postRequest({ newPassword: "NovaSenha1" }));
+      expect(res.status).toBe(200);
+      expect(getUserById).not.toHaveBeenCalled();
+    });
   });
 
   it("guarda hash bcrypt, nunca a senha em texto puro", async () => {

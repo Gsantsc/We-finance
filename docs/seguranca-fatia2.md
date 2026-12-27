@@ -199,3 +199,21 @@ a ferramenta crescer (decisão D2 dos sócios).
   remover `invite_expires_at`, `session_version` e
   `rate_limit_buckets`. Nenhum lançamento é tocado pelo rollback; o
   passo a passo está em `docs/backup-restauracao.md`.
+
+## Atualização SEG-06 (2026-12-27)
+
+A CSP foi promovida a bloqueio: o header agora é
+`Content-Security-Policy` (não mais report-only) e o
+`script-src` perdeu o `'unsafe-eval'` — nada no app usa
+eval/new Function (xlsx/tesseract/recharts conferidos; o worker do
+tesseract entra por `blob:`, já liberado). O `report-uri
+/api/csp-report` continua ativo para enxergar violação nova.
+
+O `'unsafe-inline'` permanece em script/style: sem nonce por
+requisição, o Next quebra (ele injeta bootstrap inline em toda
+página). Nonce de verdade pede gerar o valor no middleware a cada
+request e forçar render dinâmico — o middleware hoje é o `withAuth`
+(src/proxy.ts) e a troca foi considerada arriscada demais para fazer
+junto com a promoção. Passo seguinte registrado: spike de nonce no
+proxy em staging, medindo login, PWA e captura rápida antes de
+remover o unsafe-inline.

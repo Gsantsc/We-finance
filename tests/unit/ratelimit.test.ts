@@ -91,3 +91,30 @@ describe("rate limit compartilhado", () => {
     }
   });
 });
+
+describe("SEG-12: modo estrito recusa quando o contador (banco) falha", () => {
+  const storeQuebrado: RateLimitStore = {
+    async hit() { throw new Error("banco fora"); },
+    async excedido() { throw new Error("banco fora"); },
+    async limpar() { throw new Error("banco fora"); },
+  };
+
+  it("rateLimitGlobal estrito lanca RateLimitIndisponivelError", async () => {
+    const { RateLimitIndisponivelError } = await import("@/lib/ratelimit");
+    await expect(
+      rateLimitGlobal("redefinir:1.2.3.4", 20, 60_000, storeQuebrado, { estrito: true })
+    ).rejects.toBeInstanceOf(RateLimitIndisponivelError);
+  });
+
+  it("rateLimitExcedido estrito lanca (login nao cai para memoria)", async () => {
+    const { RateLimitIndisponivelError } = await import("@/lib/ratelimit");
+    await expect(
+      rateLimitExcedido("login:a@x.com", 5, storeQuebrado, { estrito: true })
+    ).rejects.toBeInstanceOf(RateLimitIndisponivelError);
+  });
+
+  it("sem modo estrito, o fallback de memoria continua valendo", async () => {
+    await expect(rateLimitGlobal("outra:chave", 5, 60_000, storeQuebrado)).resolves.toBe(true);
+    await expect(rateLimitExcedido("outra:chave", 5, storeQuebrado)).resolves.toBe(false);
+  });
+});

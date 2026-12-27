@@ -9,6 +9,8 @@ vi.mock("@/lib/repo", () => ({
   getUserByEmail: vi.fn(),
   findHouseholdByInviteCode: vi.fn(),
   countHouseholdMembers: vi.fn(),
+  consumirConviteDaCasa: vi.fn(),
+  registrarEntradaPendente: vi.fn(),
 }));
 vi.mock("@/lib/email", () => ({ sendConviteDefinirSenhaEmail: vi.fn() }));
 
@@ -19,6 +21,8 @@ import {
   getUserByEmail,
   findHouseholdByInviteCode,
   countHouseholdMembers,
+  consumirConviteDaCasa,
+  registrarEntradaPendente,
 } from "@/lib/repo";
 import { POST } from "@/app/api/auth/registrar/route";
 
@@ -70,5 +74,25 @@ describe("cadastro por convite de casa (com expiracao)", () => {
     expect(res.status).toBe(200);
     expect(createPendingUser).toHaveBeenCalledOnce();
     expect(addHouseholdMember).toHaveBeenCalledWith("casa-1", "u-bia");
+  });
+
+  it("SEG-05: convite e consumido no 1o uso e a entrada fica pendente de aprovacao", async () => {
+    vi.mocked(findHouseholdByInviteCode).mockResolvedValue({ id: "casa-1" } as any);
+    vi.mocked(countHouseholdMembers).mockResolvedValue(1);
+    const res = await POST(postRequest(cadastro));
+    expect(res.status).toBe(200);
+    // O codigo morre no primeiro uso...
+    expect(consumirConviteDaCasa).toHaveBeenCalledWith(CONVITE);
+    // ...e o dono precisa aprovar antes de a pessoa ver a casa.
+    expect(registrarEntradaPendente).toHaveBeenCalledWith("casa-1", "u-bia");
+  });
+
+  it("SEG-05: casa cheia NAO consome o convite", async () => {
+    vi.mocked(findHouseholdByInviteCode).mockResolvedValue({ id: "casa-1" } as any);
+    vi.mocked(countHouseholdMembers).mockResolvedValue(2);
+    const res = await POST(postRequest(cadastro));
+    expect(res.status).toBe(409);
+    expect(consumirConviteDaCasa).not.toHaveBeenCalled();
+    expect(registrarEntradaPendente).not.toHaveBeenCalled();
   });
 });

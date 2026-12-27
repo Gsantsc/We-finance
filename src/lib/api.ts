@@ -35,6 +35,24 @@ export async function requireHousehold() {
   }
   const householdId = session.user.householdId;
   if (!householdId) throw new ApiError("Usuário sem casa associada.", 403);
+  // SEG-05: quem entrou pelo convite so ve os dados da casa depois que
+  // o dono aprova a entrada. O vinculo existe (senao nem sessao tinha),
+  // mas aprovado_em fica NULL ate a aprovacao. Import dinamico para nao
+  // criar ciclo api <-> repo (repo importa ApiError de errors, nao de
+  // api, mas auth.ts ja liga os dois lados).
+  try {
+    const { membroAprovadoNaCasa } = await import("./repo");
+    if (!(await membroAprovadoNaCasa(householdId, session.user.id))) {
+      throw new ApiError(
+        "Sua entrada nesta casa está aguardando a aprovação de quem te convidou.",
+        403,
+        "AGUARDANDO_APROVACAO"
+      );
+    }
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    // Banco pre-0048 (sem a coluna): nao trava ninguem no deploy.
+  }
   return { session, householdId };
 }
 
