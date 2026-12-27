@@ -10,6 +10,7 @@
 // a acao, clique no fundo fecha. Tab fica preso dentro do modal.
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 export default function Modal({
   aberto,
@@ -86,9 +87,11 @@ export default function Modal({
 
   if (!aberto) return null;
 
-  return (
+  // VIS-13: portal no <body> + fixed inset-0 (fundo cobre a tela inteira,
+  // sem faixa clara no topo por ancestral com transform).
+  return createPortal(
     <div
-      className="fixed inset-x-0 top-0 z-[80] flex h-dvh items-end justify-center bg-ink/40 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center"
+      className="fixed inset-0 z-[80] flex items-end justify-center bg-ink/40 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center"
       style={
         visivel
           ? { height: `${visivel.altura}px`, transform: `translateY(${visivel.topo}px)` }
@@ -111,6 +114,7 @@ export default function Modal({
         </h2>
         <div className="mt-3">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

@@ -146,7 +146,7 @@ function Linha({ nome, valor, anterior, max, comparar, onClick, extra, tip }: an
           {comparar && <span className="ml-2 text-xs text-sage">{pct(valor, anterior)}</span>}</span>
       </span>
       <span className="relative mt-1 block h-2.5 rounded bg-black/5">
-        <span className="absolute inset-y-0 left-0 rounded bg-[#14532d]/85" style={{ width: `${max ? (valor / max) * 100 : 0}%` }} />
+        <span className="absolute inset-y-0 left-0 rounded bg-pine/85" style={{ width: `${max ? (valor / max) * 100 : 0}%` }} />
         {comparar && anterior > 0 && <span className="absolute inset-y-[-2px] w-0.5 bg-amber-600" style={{ left: `${Math.min(100, (anterior / max) * 100)}%` }} />}
       </span>
       <EixoX max={max} />
@@ -262,9 +262,14 @@ export default function Dashboard() {
     ["cofrinho", "Cofrinho e metas"], ["recorrencias", "Recorrências"], ["fluxo", "Fluxo e projeção"]] as const;
 
   return (
-    <main className="mx-auto w-full max-w-[1680px] px-4 pb-28 pt-4 lg:pb-10">
+    <>
+      {/* VIS-08 (lista do Gabriel, 27/12/2026): o NavBar morava DENTRO do
+          <main> so nesta tela - a barra herdava a margem/max-width do main,
+          descia e encostava no titulo (PC e celular). Mesmo layout das
+          outras telas: NavBar irmao do <main>, nunca filho. */}
       <NavBar />
-      <h1 className="text-2xl font-semibold text-ink">Dashboard</h1>
+    <main className="mx-auto w-full max-w-[1680px] px-4 pb-28 pt-4 lg:pb-10">
+      <h1 className="font-serif text-3xl text-ink">Dashboard</h1>
       <p className="text-sm text-sage">
         Visões do seu dinheiro — passe o mouse ou toque num gráfico para ver os detalhes;
         toque de novo para abrir a composição.
@@ -276,7 +281,7 @@ export default function Dashboard() {
         <button className="rounded-full border px-3 py-1.5 text-sm" onClick={() => setMes(addMonthKey(mes, 1))}>›</button>
         {[1, 3, 6, 12].map((n) => (
           <button key={n} onClick={() => setMeses(n)}
-            className={`rounded-full px-3 py-1.5 text-sm ${meses === n ? "bg-[#14532d] text-white" : "border"}`}>
+            className={`rounded-full px-3 py-1.5 text-sm ${meses === n ? "bg-pine text-cream" : "border"}`}>
             {n === 1 ? "Mês" : `${n} meses`}</button>
         ))}
         <label className="ml-auto flex items-center gap-2 text-sm">
@@ -287,7 +292,7 @@ export default function Dashboard() {
       <nav className="mt-3 flex gap-2 overflow-x-auto pb-1" aria-label="Visões do dashboard">
         {abas.map(([id, rotulo]) => (
           <button key={id} onClick={() => setAba(id)}
-            className={`shrink-0 rounded-full px-3.5 py-2 text-sm ${aba === id ? "bg-[#14532d] font-medium text-white" : "border bg-white/60"}`}>
+            className={`shrink-0 rounded-full px-3.5 py-2 text-sm ${aba === id ? "bg-pine font-medium text-cream" : "border bg-white/60"}`}>
             {rotulo}</button>
         ))}
       </nav>
@@ -324,7 +329,7 @@ export default function Dashboard() {
           {drill && (
             <section className="card mt-4 border-l-4 border-l-amber-600 p-4" aria-live="polite">
               <div className="flex items-center justify-between gap-3">
-                <h2 className="font-medium">Composição — {drill.titulo}</h2>
+                <h2 className="font-serif text-xl text-ink">Composição — {drill.titulo}</h2>
                 <button onClick={() => setDrill(null)} aria-label="Fechar composição" className="px-2 text-lg">✕</button>
               </div>
               {drill.itens.length === 0
@@ -335,13 +340,13 @@ export default function Dashboard() {
                         <span className="text-xs text-sage">{dataBR(i.date)} · {i.categoria} · {i.conta}</span></span>
                       <Money valor={i.valor} fluxo={sinal(i.type)} />
                     </li>))}</ul>}
-              {drill.href && <Link className="mt-2 inline-block text-sm font-medium text-[#14532d] underline" href={drill.href}>Abrir no Extrato ›</Link>}
+              {drill.href && <Link className="mt-2 inline-block text-sm font-medium text-pine underline" href={drill.href}>Abrir no Extrato ›</Link>}
             </section>
           )}
 
           {(aba === "geral" || aba === "fluxo") && (
             <section className="card mt-4 p-4">
-              <h2 className="font-medium">Evolução mês a mês</h2>
+              <h2 className="font-serif text-xl text-ink">Evolução mês a mês</h2>
               <Legenda itens={[["bg-emerald-700/85", "Entradas"], ["bg-red-800/80", "Saídas"],
                 ...(comparar ? [["border-2 border-dashed border-red-800/50", "Saídas do período anterior"] as [string, string]] : [])]} />
               <Barras dados={dados.serie} anterior={dados.serieAnterior} comparar={comparar} tipProps={tipProps}
@@ -352,7 +357,7 @@ export default function Dashboard() {
 
           {(aba === "geral" || aba === "categorias") && (
             <section className="card mt-4 p-4">
-              <h2 className="font-medium">Gastos por categoria</h2>
+              <h2 className="font-serif text-xl text-ink">Gastos por categoria</h2>
               <p className="text-xs text-sage">Líquido de estornos{comparar ? " · traço âmbar = período anterior" : ""} · escala sob cada barra.</p>
               {dados.categorias.length === 0 && <p className="py-6 text-center text-sm text-sage">Sem gastos no período.</p>}
               <div className="lg:grid lg:grid-cols-2 lg:gap-x-8">
@@ -379,7 +384,7 @@ export default function Dashboard() {
           {(aba === "geral" || aba === "contas") && (
             <div className="mt-4 grid gap-4 lg:grid-cols-2">
               <section className="card p-4">
-                <h2 className="font-medium">Contas</h2>
+                <h2 className="font-serif text-xl text-ink">Contas</h2>
                 <p className="text-xs text-sage">Barra = saídas do período{comparar ? " · traço âmbar = período anterior" : ""}.</p>
                 {contas.map((c) => (
                   <Linha key={c.id} nome={c.nome} valor={c.saidas} anterior={c.saidasAnterior}
@@ -398,7 +403,7 @@ export default function Dashboard() {
                 {contas.length === 0 && <p className="py-4 text-sm text-sage">Nenhuma conta cadastrada.</p>}
               </section>
               <section className="card p-4">
-                <h2 className="font-medium">Cartões</h2>
+                <h2 className="font-serif text-xl text-ink">Cartões</h2>
                 <p className="text-xs text-sage">Barra = uso do limite.</p>
                 {dados.cartoes.map((c: any) => {
                   const uso = c.resumo?.usoLimitePct ?? null;
@@ -423,7 +428,7 @@ export default function Dashboard() {
                           {uso != null && <span className="ml-2 text-xs text-sage">{uso.toFixed(0)}% do limite</span>}</span></span>
                       {uso != null && <>
                         <span className="mt-1 block h-2.5 rounded bg-black/5">
-                          <span className={`block h-full rounded ${uso > 80 ? "bg-red-800" : "bg-[#14532d]/85"}`} style={{ width: `${Math.min(100, uso)}%` }} /></span>
+                          <span className={`block h-full rounded ${uso > 80 ? "bg-red-800" : "bg-pine/85"}`} style={{ width: `${Math.min(100, uso)}%` }} /></span>
                         <span className="mt-0.5 flex justify-between text-[10px] leading-none text-sage" aria-hidden>
                           <span>0%</span><span>50%</span><span>100%{c.cardLimit != null ? ` = ${valorCurtoGrafico(c.cardLimit)}` : ""}</span></span>
                       </>}
@@ -439,7 +444,7 @@ export default function Dashboard() {
           {(aba === "geral" || aba === "cofrinho") && (
             <div className="mt-4 grid gap-4 lg:grid-cols-2">
               <section className="card p-4">
-                <h2 className="font-medium">Cofrinho</h2>
+                <h2 className="font-serif text-xl text-ink">Cofrinho</h2>
                 <p className="text-xs text-sage">Barra = saldo · trecho âmbar = rendimento acumulado.</p>
                 {cofrinhos.map((c) => {
                   const guardado = c.saldo - c.rendimento;
@@ -458,7 +463,7 @@ export default function Dashboard() {
                       "Clique/toque de novo para ver os lançamentos.")}>
                       <span className="flex justify-between text-sm"><span>🐷 {c.nome} ›</span><Money valor={c.saldo} /></span>
                       <span className="mt-1 flex h-2.5 overflow-hidden rounded bg-black/5">
-                        <span className="bg-[#14532d]/85" style={{ width: `${100 - pctRend}%` }} />
+                        <span className="bg-pine/85" style={{ width: `${100 - pctRend}%` }} />
                         <span className="bg-amber-600" style={{ width: `${pctRend}%` }} />
                       </span>
                       <EixoX max={Math.max(c.saldo, 0)} />
@@ -469,7 +474,7 @@ export default function Dashboard() {
                 {cofrinhos.length === 0 && <p className="py-4 text-sm text-sage">Nenhum cofrinho/investimento.</p>}
               </section>
               <section className="card p-4">
-                <h2 className="font-medium">Metas</h2>
+                <h2 className="font-serif text-xl text-ink">Metas</h2>
                 <p className="text-xs text-sage">Barra = quanto já guardou da meta.</p>
                 {dados.metas.map((m: any) => (
                   <Link key={m.id} href="/metas" className="block py-2"
@@ -496,7 +501,7 @@ export default function Dashboard() {
 
           {(aba === "geral" || aba === "recorrencias") && (
             <section className="card mt-4 p-4">
-              <h2 className="font-medium">Recorrências</h2>
+              <h2 className="font-serif text-xl text-ink">Recorrências</h2>
               <p className="text-xs text-sage">
                 Fixas ativas: saída {formatarDinheiro(dados.recorrencias.filter((r: any) => r.estado === "ativa" && r.tipo !== "receita").reduce((s: number, r: any) => s + r.valor, 0), "saida")}/mês ·
                 entrada {formatarDinheiro(dados.recorrencias.filter((r: any) => r.estado === "ativa" && r.tipo === "receita").reduce((s: number, r: any) => s + r.valor, 0), "entrada")}/mês ·
@@ -523,7 +528,7 @@ export default function Dashboard() {
                       <Money valor={r.valor} fluxo={r.tipo === "receita" ? "entrada" : "saida"} />
                     </span>
                     <span className="mt-1 block h-2 rounded bg-black/5">
-                      <span className={`block h-full rounded ${r.tipo === "receita" ? "bg-emerald-700/85" : "bg-[#14532d]/85"}`}
+                      <span className={`block h-full rounded ${r.tipo === "receita" ? "bg-emerald-700/85" : "bg-pine/85"}`}
                         style={{ width: `${(r.valor / maxRec) * 100}%` }} /></span>
                     <EixoX max={maxRec} sufixo="/mês" />
                   </Link>
@@ -536,7 +541,7 @@ export default function Dashboard() {
           {(aba === "geral" || aba === "fluxo") && (
             <div className="mt-4 grid gap-4 lg:grid-cols-2">
               <section className="card p-4">
-                <h2 className="font-medium">Fluxo acumulado — {tituloDoMes(mes)}</h2>
+                <h2 className="font-serif text-xl text-ink">Fluxo acumulado — {tituloDoMes(mes)}</h2>
                 <p className="text-xs text-sage">
                   Cada barra é um dia: quanto entrou − saiu acumulado até aquele dia.
                   Passe o mouse ou toque num dia para ver entradas, saídas e o acumulado.
@@ -573,7 +578,7 @@ export default function Dashboard() {
                                   ? "Sem movimento neste dia — o acumulado só foi carregado."
                                   : "Acumulado = soma de entradas − saídas desde o dia 1 do mês.",
                                 "Clique/toque de novo para ver os lançamentos do dia.")}>
-                                <span className={`absolute inset-x-0 rounded-t group-hover:bg-amber-600 ${f.acumulado < 0 ? "bg-red-800/80" : "bg-[#14532d]/80"}`}
+                                <span className={`absolute inset-x-0 rounded-t group-hover:bg-amber-600 ${f.acumulado < 0 ? "bg-red-800/80" : "bg-pine/80"}`}
                                   style={{ top: `${topo}%`, height: `${altura}%` }} />
                                 {(dia === 1 || dia % 5 === 0 || ultimo) && (
                                   <span className="absolute inset-x-0 -bottom-5 text-center text-[10px] leading-none text-sage">{dia}</span>
@@ -598,8 +603,8 @@ export default function Dashboard() {
                 {fluxoDias.length === 0 && <p className="py-4 text-sm text-sage">Sem movimento neste mês.</p>}
               </section>
               <section className="card p-4">
-                <h2 className="font-medium">Projeção — próximos 6 meses</h2>
-                <Legenda itens={[["bg-[#14532d]/85", "Contas fixas"], ["bg-amber-600", "Parcelas já lançadas"]]} />
+                <h2 className="font-serif text-xl text-ink">Projeção — próximos 6 meses</h2>
+                <Legenda itens={[["bg-pine/85", "Contas fixas"], ["bg-amber-600", "Parcelas já lançadas"]]} />
                 <p className="text-xs text-sage">Só compromisso assumido · escala sob cada barra.</p>
                 {dados.projecao.map((p) => (
                   <button key={p.month} className="block w-full py-1.5 text-left"
@@ -615,7 +620,7 @@ export default function Dashboard() {
                     <span className="flex justify-between text-sm"><span>{rotuloMesCurtoI18n(p.month)} ›</span>
                       <span><Money valor={p.total} fluxo="saida" /> <span className="text-xs text-sage">líquido</span> <Money valor={p.liquido} /></span></span>
                     <span className="mt-1 flex h-2.5 overflow-hidden rounded bg-black/5">
-                      <span className="bg-[#14532d]/85" style={{ width: `${(p.fixas / maxProj) * 100}%` }} />
+                      <span className="bg-pine/85" style={{ width: `${(p.fixas / maxProj) * 100}%` }} />
                       <span className="bg-amber-600" style={{ width: `${(p.parcelas / maxProj) * 100}%` }} />
                     </span>
                     <span className="mt-0.5 flex justify-between text-[10px] leading-none text-sage" aria-hidden>
@@ -655,5 +660,6 @@ export default function Dashboard() {
         </div>
       )}
     </main>
+    </>
   );
 }

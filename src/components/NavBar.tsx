@@ -187,7 +187,7 @@ export default function NavBar() {
         {...aquecerAoApontar(item.href)}
         onClick={aoNavegar(item.href)}
         aria-current={ativo ? "page" : undefined}
-        title={soIcone ? `${t(item.label)} — ${t(item.desc)}` : undefined}
+        title={soIcone || compacto ? `${t(item.label)} — ${t(item.desc)}` : undefined}
         className={`flex items-center ${soIcone?"justify-center px-1 py-1.5":"gap-2.5 px-2.5"} ${compacto && !soIcone ? "py-2" : compacto ? "py-1.5" : "py-2.5"} rounded-xl transition-colors ${
           ativo ? "bg-cream/10 text-honey-soft" : "text-cream/90 hover:bg-cream/5"
         }`}
@@ -201,9 +201,15 @@ export default function NavBar() {
         </span>
         {!soIcone && <span className="min-w-0">
           <span className="block truncate text-sm font-medium leading-tight">{t(item.label)}</span>
-          {/* Explicacao de cada item tambem na sidebar expandida (compacto);
-              recolhida, ela vira o tooltip do icone. */}
-          <span className={`mt-0.5 block leading-snug text-cream/55 line-clamp-2 ${compacto ? "text-[0.7rem]" : "text-xs"}`}>{t(item.desc)}</span>
+          {/* VIS-11 (lista do Gabriel, 27/12/2026): menu lateral so com
+              icone+nome - a descricao de ate 4 linhas por item forcava
+              rolagem e cortava rotulos ("A pagar / Fixos e R…"). Na
+              sidebar (compacto) a descricao vive no tooltip (title);
+              recolhida, idem. No painel "Mais" do celular ela continua
+              visivel, como estava. DIVERGENCIA registrada: a decisao
+              anterior do Cleyton era sidebar expandida COM descricoes;
+              aqui vale a lista do Gabriel, dono do repo. */}
+          {!compacto && <span className="mt-0.5 block text-xs leading-snug text-cream/55 line-clamp-2">{t(item.desc)}</span>}
         </span>}
       </Link>
     );

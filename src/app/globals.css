@@ -125,6 +125,36 @@ html[data-theme="dark"] .bg-ivory { background-color:#171a18 !important; }
 html[data-theme="dark"] .bg-white\/70 { background-color:rgba(255,255,255,.06) !important; }
 html[data-theme="dark"] select option { color:#22241f; }
 
+/* Lista visual do Gabriel (27/12/2026) — contraste minimo 4,5 no escuro:
+   VIS-01 .btn-ghost invisivel (#1C3A31 sobre #20241F = 1,27) -> texto claro;
+   VIS-02 valores em dinheiro apagados (verde 2,24 / vermelho 2,90) ->
+   verde #7FC4A6 (7,8) e vermelho #E8866B (6,0);
+   VIS-03/04/05/12 chips, abas e textos sobre fundos claros translucidos
+   ganham fundo escuro translucido; selo "Pago" (bg-pine/10) ganha fundo
+   proprio legivel no escuro. */
+[data-theme=dark]{color-scheme:dark}
+[data-theme=dark] .btn-ghost{color:#cfe0d6;border-color:#ece9e02e}
+[data-theme=dark] .btn-ghost:hover{background-color:#ffffff14}
+[data-theme=dark] .text-pine,[data-theme=dark] .text-pine\/60,[data-theme=dark] .text-pine\/70,[data-theme=dark] .text-pine\/80,[data-theme=dark] .text-ink\/60,[data-theme=dark] .text-ink\/85,[data-theme=dark] .text-neutral-700{color:#cfe0d6!important}
+[data-theme=dark] .text-pine-600,[data-theme=dark] .text-pine-700,[data-theme=dark] .text-\[\#14532d\]{color:#7fc4a6!important}
+[data-theme=dark] .text-clay,[data-theme=dark] .text-red-700{color:#e8866b!important}
+[data-theme=dark] .text-honey-deep{color:#c6892b!important}
+[data-theme=dark] .bg-white\/45,[data-theme=dark] .bg-white\/60,[data-theme=dark] .bg-neutral-200{background-color:#ffffff14!important}
+[data-theme=dark] .bg-cream\/95{background-color:#20241ff2!important}
+/* Selo "Pago"/chips sobre bg-pine/10: no escuro o fundo some (#20241F sobre
+   #20241F) - fundo proprio translucido esverdeado. */
+[data-theme=dark] .bg-pine\/10,[data-theme=dark] .bg-pine\/8{background-color:#7fc4a62b!important}
+/* Botoes ambar (bg-honey/bg-honey-soft) com texto pinho: continuam escuros
+   no tema escuro - o bloco acima nao pode clarear texto sobre o ambar. */
+[data-theme=dark] .bg-honey .text-pine,[data-theme=dark] .bg-honey-soft .text-pine,[data-theme=dark] .bg-honey .text-pine\/60,[data-theme=dark] .bg-honey .text-pine\/70,[data-theme=dark] .bg-honey .text-pine\/80{color:#14261f!important}
+
+/* VIS-06 (tema claro): text-sage #8A9B8E tinha contraste 2,77/2,56 ->
+   #5F7065 no claro; no escuro o sage original se mantem. */
+html:not([data-theme=dark]) .text-sage{color:#5f7065}
+/* VIS-07 (tema claro): links ambar text-honey-deep #A9711C (3,91) ->
+   #8A5A12 (5,57) em "Ver composicao", "Esqueci minha senha" etc. */
+html:not([data-theme=dark]) .text-honey-deep,html:not([data-theme=dark]) .link-honey{color:#8a5a12}
+
 /* Mobile 390: tabelas viram linhas compactas (sem travar a tela:
    carrossel e areas overflow-x-auto intencionais deslizam livres) */
 @media (max-width:767px){

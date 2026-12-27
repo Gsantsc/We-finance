@@ -476,8 +476,11 @@ function EntrouSaiuResultado({
               <Money valor={c.valor} fluxo={c.fluxo} />
             </span>
             <span className="mt-1 hidden text-xs text-sage sm:block">{t(c.detalhe)}</span>
+            {/* VIS-15: no card pequeno do celular "Ver composição ›"
+                quebrava/cortava - so a seta; o texto inteiro volta no sm+. */}
             <span className="mt-1 block text-xs font-semibold text-honey-deep">
-              {t("inicio.verComposicao")}
+              <span aria-hidden className="sm:hidden">›</span>
+              <span className="hidden sm:inline">{t("inicio.verComposicao")}</span>
             </span>
           </button>
         ))}

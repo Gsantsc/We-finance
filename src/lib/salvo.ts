@@ -10,6 +10,10 @@
 // O que NAO mostra selo (deveMostrarSelo):
 // - auth (entrar, registrar, senha): tem feedback proprio e redireciona;
 // - preview de importacao: nao salva nada, so confere;
+// - /api/sino/receitas: e' CONSULTA via POST que o sininho dispara sozinho
+//   ao montar (VIS-10, lista do Gabriel 27/12/2026) - o selo aparecia
+//   "sem salvar" e cobria o conteudo; selo so depois de salvamento real
+//   da pessoa, por ~3s (SeloSalvo);
 // - gerar contas fixas do mes: POST automatico ao abrir o A pagar, nao e'
 //   acao da pessoa - selo ali seria mentira ("salvei" sem ela tocar);
 // - restaurar exclusao: ja mostra "Restaurado. Voltou como estava.";
@@ -33,6 +37,7 @@ export function deveMostrarSelo(url: string, corpo?: unknown): boolean {
   const caminho = url.split("?")[0];
   if (caminho.startsWith("/api/auth/")) return false;
   if (caminho.endsWith("/preview")) return false;
+  if (caminho === "/api/sino/receitas") return false;
   if (caminho === "/api/contas-a-pagar/gerar") return false;
   if (/^\/api\/exclusoes\/[^/]+\/restaurar$/.test(caminho)) return false;
   if (caminho === "/api/casa") {

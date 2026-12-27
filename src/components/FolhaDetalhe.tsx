@@ -18,6 +18,7 @@
 //   ao fechar; o fundo não rola enquanto a folha está aberta.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 export default function FolhaDetalhe({
   eyebrow,
@@ -96,9 +97,14 @@ export default function FolhaDetalhe({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return (
+  // VIS-13 (lista do Gabriel, 27/12/2026): a folha renderiza em portal no
+  // <body> e o fundo e' fixed inset-0 - dentro da arvore da pagina, um
+  // ancestral com transform (animacao rise) prendia o fixed e o fundo do
+  // "Editar conta" deixava uma faixa clara no topo.
+  if (typeof document === "undefined") return null;
+  return createPortal(
     <div
-      className="fixed inset-x-0 top-0 z-[70] flex h-dvh items-end justify-center bg-ink/45 sm:items-center sm:p-6 lg:p-8"
+      className="fixed inset-0 z-[70] flex items-end justify-center bg-ink/45 sm:items-center sm:p-6 lg:p-8"
       style={
         visivel
           ? { height: `${visivel.altura}px`, transform: `translateY(${visivel.topo}px)` }
@@ -161,6 +167,7 @@ export default function FolhaDetalhe({
           {children}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

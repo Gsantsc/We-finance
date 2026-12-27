@@ -317,19 +317,23 @@ function ContasAPagar() {
           <div className="card"><EstadoCarregando rotulo="Carregando vencimentos…" /></div>
         )}
 
-        <section className="flex flex-wrap items-center gap-2">
-          <select value={filtroStatus} onChange={(e) => setFiltroStatus(e.target.value as "" | Status)} className="input min-w-0 flex-1 text-sm sm:flex-none" aria-label="Filtrar por status">
-            <option value="">Todos os status</option>
+        {/* VIS-14/15 (lista do Gabriel, 27/12/2026): os tres filtros lado a
+            lado tambem no PC (o .input w-full forcava um por linha) e
+            rotulos curtos na opcao vazia ("Status", "Categoria", "Pessoa")
+            em vez de "Todos os/Todas as", que cortavam no celular. */}
+        <section className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+          <select value={filtroStatus} onChange={(e) => setFiltroStatus(e.target.value as "" | Status)} className="input min-w-0 flex-1 text-sm sm:w-auto sm:flex-1" aria-label="Filtrar por status">
+            <option value="">Status</option>
             <option value="em_aberto">Em aberto</option>
             <option value="atrasado">Atrasado</option>
             <option value="pago">Pago</option>
           </select>
-          <select value={filtroCategoria} onChange={(e) => setFiltroCategoria(e.target.value)} className="input min-w-0 flex-1 text-sm sm:flex-none" aria-label="Filtrar por categoria">
-            <option value="">Todas as categorias</option>
+          <select value={filtroCategoria} onChange={(e) => setFiltroCategoria(e.target.value)} className="input min-w-0 flex-1 text-sm sm:w-auto sm:flex-1" aria-label="Filtrar por categoria">
+            <option value="">Categoria</option>
             {categorias.map(([id, nome]) => <option key={id} value={id}>{nome}</option>)}
           </select>
-          <select value={filtroDono} onChange={(e) => setFiltroDono(e.target.value)} className="input min-w-0 flex-1 text-sm sm:flex-none" aria-label="Filtrar por responsável">
-            <option value="">Todos</option>
+          <select value={filtroDono} onChange={(e) => setFiltroDono(e.target.value)} className="input min-w-0 flex-1 text-sm sm:w-auto sm:flex-1" aria-label="Filtrar por responsável">
+            <option value="">Pessoa</option>
             {donos.map(([id, nome]) => <option key={id} value={id}>{nome}</option>)}
             <option value="compartilhado">Do casal</option>
           </select>

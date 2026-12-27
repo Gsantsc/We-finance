@@ -34,6 +34,10 @@ describe("deveMostrarSelo (F5c)", () => {
     expect(deveMostrarSelo("/api/transacoes/importar/preview", {})).toBe(false);
   });
 
+  it("consulta de receitas do sininho (POST automatico ao montar): sem selo (VIS-10)", () => {
+    expect(deveMostrarSelo("/api/sino/receitas", {})).toBe(false);
+  });
+
   it("gerar fixas do mes e automatico ao abrir a tela: sem selo", () => {
     expect(deveMostrarSelo("/api/contas-a-pagar/gerar?mes=2026-12", {})).toBe(false);
   });
