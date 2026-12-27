@@ -9,24 +9,30 @@
 import { useEffect, useRef, useState } from "react";
 import { postJson, mensagemDeErro } from "@/lib/http";
 
-export function avisarApagado(exclusaoId: string | null | undefined) {
+export function avisarApagado(
+  exclusaoId: string | null | undefined,
+  mensagem?: string
+) {
   if (!exclusaoId) return;
   window.dispatchEvent(
-    new CustomEvent("wefinance:apagado", { detail: { exclusaoId } })
+    new CustomEvent("wefinance:apagado", { detail: { exclusaoId, mensagem } })
   );
 }
 
 export default function AvisoDesfazer() {
   const [exclusaoId, setExclusaoId] = useState<string | null>(null);
+  const [mensagem, setMensagem] = useState("Apagado.");
   const [estado, setEstado] = useState<"apagado" | "restaurando" | "restaurado" | "erro">("apagado");
   const [erro, setErro] = useState("");
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     function aoApagar(e: Event) {
-      const id = (e as CustomEvent<{ exclusaoId?: string }>).detail?.exclusaoId;
+      const detalhe = (e as CustomEvent<{ exclusaoId?: string; mensagem?: string }>).detail;
+      const id = detalhe?.exclusaoId;
       if (!id) return;
       setExclusaoId(id);
+      setMensagem(detalhe?.mensagem ?? "Apagado.");
       setEstado("apagado");
       setErro("");
       if (timerRef.current) clearTimeout(timerRef.current);
@@ -64,7 +70,7 @@ export default function AvisoDesfazer() {
         <span>{erro}</span>
       ) : (
         <>
-          <span>Apagado.</span>
+          <span>{mensagem}</span>
           <button
             onClick={desfazer}
             disabled={estado === "restaurando"}

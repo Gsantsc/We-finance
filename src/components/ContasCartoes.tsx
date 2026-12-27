@@ -12,12 +12,13 @@ import Money from "@/components/Money";
 import ErroBanner from "@/components/ErroBanner";
 import FolhaDetalhe from "@/components/FolhaDetalhe";
 import {
-  EstornoForm,
   PagarFaturaForm,
   type CartaoResumo,
   type Fatura,
   type ItemFatura,
 } from "@/components/CartaoVisual";
+import { motivoNaoEstornar } from "@/lib/estorno";
+import { estornarLancamentoCliente } from "@/lib/estornarLancamento";
 import {
   categoriaEfetivaItemFatura,
   composicaoFatura,
@@ -308,7 +309,6 @@ export function FolhaFatura({
   const [mes, setMes] = useState<string>(principal?.mesFatura ?? "");
   const [erro, setErro] = useState("");
   const [pagandoFatura, setPagandoFatura] = useState<string | null>(null);
-  const [estornando, setEstornando] = useState<ItemFatura | null>(null);
   const [detalheItem, setDetalheItem] = useState<{ item: ItemFatura; fatura: Fatura } | null>(null);
   const [editandoItem, setEditandoItem] = useState<ItemFatura | null>(null);
   const [categoriaFiltro, setCategoriaFiltro] = useState<Record<string, string | null>>({});
@@ -345,16 +345,36 @@ export function FolhaFatura({
   }
 
   function motivoEstornarItem(f: Fatura, item: ItemFatura): string | null {
-    const jaEstornado = f.itens
-      .filter((i) => i.tipo === "estorno" && i.estornoDeId === item.id)
-      .reduce((soma, i) => soma + Math.abs(i.valor), 0);
-    return item.tipo === "estorno"
-      ? "Isso já é o estorno — o dinheiro já voltou para a fatura. Para desfazer, apague este estorno no Extrato."
-      : item.legado
-      ? "Este item é de importação antiga (antes do início do controle) e não entra na fatura de verdade — por isso não dá para estornar aqui."
-      : item.valor - jaEstornado <= 0.001
-      ? "Esta compra já foi estornada por completo — não há mais valor para devolver."
-      : null;
+    // A marca de "ja estornado" vem do servidor, por varredura do
+    // vinculo em TODAS as faturas (o estorno de hoje pode cair numa
+    // fatura diferente da compra). Estorno parcial antigo (do
+    // caminho manual) tambem bloqueia o 1 toque, para nao duplicar.
+    const temParcialAntigo = f.itens.some(
+      (i) => i.tipo === "estorno" && i.estornoDeId === item.id
+    );
+    return (
+      motivoNaoEstornar({
+        type: item.tipo === "estorno" ? "estorno" : "expense",
+        legado: item.legado,
+        temEstorno: item.estornado,
+      }) ??
+      (temParcialAntigo
+        ? "Esta compra já tem um estorno parcial (do registro manual antigo). Para não duplicar, o estorno em 1 toque fica bloqueado — apague o estorno parcial no Extrato se precisar refazer."
+        : null)
+    );
+  }
+
+  // Estorno em 1 toque: sem formulario - valor integral, data de
+  // hoje, e o aviso "Estornado · Desfazer" aparece pelo retrato.
+  async function estornarItem(item: ItemFatura) {
+    try {
+      await estornarLancamentoCliente(item.id);
+      setDetalheItem(null);
+      setErro("");
+      aoAtualizar();
+    } catch (e) {
+      setErro(mensagemDeErro(e));
+    }
   }
 
   function paraDetalhe(item: ItemFatura): LancamentoDetalheDados {
@@ -365,6 +385,7 @@ export function FolhaFatura({
       date: item.data,
       type: item.tipo === "estorno" ? "estorno" : "expense",
       estornoOfId: item.estornoDeId,
+      temEstorno: item.estornado,
       installmentNumber: item.parcela,
       installmentTotal: item.parcelaTotal,
       accountName: cartao.name,
@@ -510,7 +531,6 @@ export function FolhaFatura({
                 className="btn-primary"
                 onClick={() => {
                   setPagandoFatura(pagandoFatura === f.mesFatura ? null : f.mesFatura);
-                  setEstornando(null);
                   setErro("");
                 }}
               >
@@ -639,9 +659,7 @@ export function FolhaFatura({
                             onClick={(e) => {
                               e.stopPropagation();
                               if (semAcao) return avisarSemAcao(semAcao);
-                              setEstornando(item);
-                              setPagandoFatura(null);
-                              setErro("");
+                              void estornarItem(item);
                             }}
                             onKeyDown={(e) => e.stopPropagation()}
                           >
@@ -658,27 +676,6 @@ export function FolhaFatura({
                     <li className="px-4 py-3 text-sm text-sage">Sem compras nesta fatura.</li>
                   )}
                 </ul>
-
-                {estornando && f.itens.some((i) => i.id === estornando.id) && (
-                  <FolhaDetalhe
-                    tamanho="media"
-                    eyebrow="Estorno"
-                    titulo="Estornar compra"
-                    subtitulo={estornando.descricao}
-                    aoFechar={() => setEstornando(null)}
-                  >
-                  <EstornoForm
-                    item={estornando}
-                    fatura={f}
-                    aoSalvar={() => {
-                      setEstornando(null);
-                      aoAtualizar();
-                    }}
-                    aoCancelar={() => setEstornando(null)}
-                    aoErrar={setErro}
-                  />
-                  </FolhaDetalhe>
-                )}
 
                 {/* Composição: compras − estornos = total; já pago + falta = total. */}
                 <dl className="space-y-1 border-t border-pine/8 bg-pine/[0.03] px-4 py-3 text-sm lg:col-start-2 lg:row-start-3 lg:self-start">
@@ -795,11 +792,7 @@ export function FolhaFatura({
           aoEstornar={
             motivoEstornarItem(detalheItem.fatura, detalheItem.item)
               ? undefined
-              : () => {
-                  setEstornando(detalheItem.item);
-                  setPagandoFatura(null);
-                  setErro("");
-                }
+              : () => { void estornarItem(detalheItem.item); }
           }
           motivoEstornar={motivoEstornarItem(detalheItem.fatura, detalheItem.item) ?? undefined}
           motivoApagar={

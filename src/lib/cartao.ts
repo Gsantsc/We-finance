@@ -83,6 +83,10 @@ export type LancamentoCartao = {
   categoriaIcone?: string | null;
   /** Item ja quitado (fatura paga na origem): conta como pago da fatura. */
   pago?: boolean;
+  /** Compra que ja tem estorno vinculado (varredura pelo estornoDeId
+   *  de TODOS os lancamentos do cartao, nao so os desta fatura: o
+   *  estorno de hoje pode cair numa fatura diferente da compra). */
+  estornado?: boolean;
   /** false = fixa futura que so consome limite quando a fatura abrir. */
   consumirLimite?: boolean;
   /**
@@ -175,24 +179,23 @@ export type Fatura = {
 
 // Monta as faturas do cartao a partir dos lancamentos e pagamentos.
 //
-// Estorno abate a fatura da compra original (e' la que ele "desfaz" a
-// compra). Se a fatura original ja estava paga, o estorno vira credito
-// que abate as faturas seguintes - igual ao banco: o dinheiro volta
-// como saldo a favor, nunca como receita.
+// Estorno entra na fatura da PROPRIA data, nas regras normais de
+// fechamento (regra do estorno em 1 toque, igual ao Meu Controle
+// Financeiro): ele abate o total da fatura em que caiu e, se ela
+// fechar negativa, o credito abate as faturas seguintes - igual ao
+// banco: o dinheiro volta como saldo a favor, nunca como receita.
 export function montarFaturas(
   lancamentos: LancamentoCartao[],
   pagamentos: PagamentoFatura[],
   cfg: ConfigCartao,
   hoje: string
 ): Fatura[] {
-  const porId = new Map(lancamentos.map((l) => [l.id, l]));
   const grupos = new Map<string, { info: FaturaDoLancamento; itens: LancamentoCartao[] }>();
 
   for (const l of lancamentos) {
-    // Estorno segue a fatura da compra original; sem original conhecido
-    // (ex.: compra apagada), cai na fatura da propria data.
-    const original = l.tipo === "estorno" && l.estornoDeId ? porId.get(l.estornoDeId) : undefined;
-    const info = faturaDoLancamento(original?.data ?? l.data, cfg);
+    // Cada lancamento - compra ou estorno - cai na fatura da propria
+    // data, pelas regras normais de fechamento.
+    const info = faturaDoLancamento(l.data, cfg);
     const grupo = grupos.get(info.mesFatura) ?? { info, itens: [] };
     grupo.itens.push(l);
     grupos.set(info.mesFatura, grupo);

@@ -91,6 +91,11 @@ import {
 } from "./cartao";
 import { iconeCategoria, iconeGenerico, nomeCategoriaPt } from "./categorias";
 import {
+  montarEstornoAutomatico,
+  podeEstornar,
+  retratoDaLinha,
+} from "./estorno";
+import {
   baldeDaFatura,
   calcularSaldoComprometido,
   liquidoProjecaoCents,
@@ -686,15 +691,25 @@ export async function purgarCasasExpiradas(
 // reaplica os deltas - o mesmo padrao do snapshotPerna do reparo
 // (0029). Janela de 30 dias; o purge remove retratos vencidos.
 //
-// Fora do Desfazer, documentado: estorno (apagar estorno reverte
-// ajustes de acerto em varias linhas - o caminho continua existindo,
-// sem retrato nesta fatia) e as transferencias programadas canceladas
-// ao apagar uma conta (a conta volta; as programadas nao).
+// Fora do Desfazer, documentado: APAGAR um estorno pelo Extrato
+// (apagar estorno reverte ajustes de acerto em varias linhas - o
+// caminho continua existindo, sem retrato) e as transferencias
+// programadas canceladas ao apagar uma conta (a conta volta; as
+// programadas nao). O ESTORNO EM 1 TOQUE, ao contrario, nasce com
+// retrato proprio (tipo "estorno" abaixo): o Desfazer dele apaga o
+// estorno criado e restaura o lancamento original pelo retrato
+// COMPLETO guardado antes de estornar.
 
 export type RetratoExclusao = {
   tabelas: Record<string, Row[]>;
   saldos: { accountId: string; deltaCents: number }[];
   metaId?: string;
+  /** Estorno em 1 toque: o estorno criado e o retrato do original. */
+  estorno?: {
+    estornoId: string;
+    original: Row;
+    splits: Row[];
+  };
 };
 
 async function gravarRetrato(
@@ -713,6 +728,62 @@ async function gravarRetrato(
             ${userId ?? null}, ${new Date(agora).toISOString()}, ${expiraEmGraca(agora)})
   `;
   return id;
+}
+
+// Desfazer do estorno em 1 toque: apaga o estorno criado (revertendo
+// o saldo que ele moveu e os ajustes de acerto, como o deleteEstorno)
+// e restaura o lancamento original pelo retrato COMPLETO - UPDATE
+// com todas as colunas do retrato, inclusive a data original, mesmo
+// que a linha tenha sido alterada no meio do caminho (o bug do app
+// de origem era desfazer so desmarcando, mantendo a alteracao).
+async function desfazerEstornoAutomatico(
+  tx: postgres.TransactionSql,
+  householdId: string,
+  dados: { estornoId: string; original: Row; splits: Row[] }
+): Promise<void> {
+  const [est] = await tx`SELECT * FROM transactions WHERE id = ${dados.estornoId}`;
+  if (est) {
+    const ajustes = await tx`
+      SELECT split_id, delta_cents FROM estorno_split_adjustments
+      WHERE household_id = ${householdId} AND estorno_id = ${dados.estornoId}
+    `;
+    for (const ajuste of ajustes) {
+      await tx`UPDATE transaction_splits
+               SET share_cents = share_cents - ${Number(ajuste.delta_cents)}
+               WHERE id = ${ajuste.split_id}`;
+    }
+    await tx`DELETE FROM estorno_split_adjustments
+             WHERE household_id = ${householdId} AND estorno_id = ${dados.estornoId}`;
+    // O estorno moveu o saldo como o original (despesa) moveria:
+    // cartao sem parcela creditou, conta paga creditou.
+    const [conta] = await tx`SELECT type FROM accounts WHERE id = ${est.account_id}`;
+    if (
+      lancamentoMoveuSaldo({
+        type: "expense",
+        paidAt: est.paid_at,
+        installmentGroupId: est.installment_group_id,
+        contaTipo: conta?.type,
+      })
+    ) {
+      await applyBalanceDelta(tx, est.account_id, -Number(est.amount_cents));
+    }
+    await tx`DELETE FROM transactions WHERE id = ${dados.estornoId}`;
+  }
+  // Divisoes do original voltam ao retrato (o combinado de antes do
+  // estorno), por cima de qualquer ajuste intermediario.
+  for (const s of dados.splits) {
+    const colunas = Object.keys(s).filter((k) => k !== "id");
+    await tx`UPDATE transaction_splits SET ${tx(s as any, ...(colunas as any))} WHERE id = ${s.id}`;
+  }
+  // O original volta a ser EXATAMENTE o retrato.
+  const original = dados.original;
+  const [atual] = await tx`SELECT id FROM transactions WHERE id = ${original.id}`;
+  if (atual) {
+    const colunas = Object.keys(original).filter((k) => k !== "id");
+    await tx`UPDATE transactions SET ${tx(original as any, ...(colunas as any))} WHERE id = ${original.id}`;
+  } else {
+    await tx`INSERT INTO transactions ${tx(original as any)}`;
+  }
 }
 
 // Ordem de reinsercao que respeita as FKs (pai antes do filho).
@@ -746,15 +817,19 @@ export async function restaurarExclusao(
   const retrato = registro.retrato as RetratoExclusao;
   try {
     await inTransaction(async (tx) => {
-      for (const tabela of ORDEM_RESTAURACAO) {
-        for (const linha of retrato.tabelas?.[tabela] ?? []) {
-          await tx`INSERT INTO ${tx(tabela)} ${tx(linha as any)}`;
+      if (registro.tipo === "estorno" && retrato.estorno) {
+        await desfazerEstornoAutomatico(tx, householdId, retrato.estorno);
+      } else {
+        for (const tabela of ORDEM_RESTAURACAO) {
+          for (const linha of retrato.tabelas?.[tabela] ?? []) {
+            await tx`INSERT INTO ${tx(tabela)} ${tx(linha as any)}`;
+          }
         }
+        for (const s of retrato.saldos ?? []) {
+          await applyBalanceDelta(tx, s.accountId, s.deltaCents);
+        }
+        if (retrato.metaId) await ressincronizarMeta(tx, retrato.metaId);
       }
-      for (const s of retrato.saldos ?? []) {
-        await applyBalanceDelta(tx, s.accountId, s.deltaCents);
-      }
-      if (retrato.metaId) await ressincronizarMeta(tx, retrato.metaId);
       await tx`
         UPDATE exclusoes_restauraveis
         SET restaurado_em = ${new Date(agoraMs).toISOString()}
@@ -1930,6 +2005,7 @@ async function shapeTransaction(row: Row): Promise<Row> {
     transferGroupId: row.transfer_group_id ?? null,
     transferDirection: row.transfer_direction ?? null,
     estornoOfId: row.estorno_of_id ?? null,
+    temEstorno: row.tem_estorno === true,
     paidAt: row.paid_at ?? null,
     date: row.date,
     isManual: row.is_manual,
@@ -1957,6 +2033,7 @@ function shapeJoinedTransaction(r: Row): Row {
     transferGroupId: r.transfer_group_id ?? null,
     transferDirection: r.transfer_direction ?? null,
     estornoOfId: r.estorno_of_id ?? null,
+    temEstorno: r.tem_estorno === true,
     paidAt: r.paid_at ?? null,
     date: r.date,
     isManual: r.is_manual,
@@ -2101,6 +2178,8 @@ export async function listTransactions(
 
   const rows = await sql`
     SELECT t.*,
+           EXISTS (SELECT 1 FROM transactions e
+                   WHERE e.estorno_of_id = t.id AND e.type = 'estorno') AS tem_estorno,
            a.entity_id AS a_entity_id, a.name AS a_name, a.type AS a_type,
            a.institution AS a_institution, a.balance AS a_balance,
            a.currency AS a_currency, a.pluggy_item_id AS a_pluggy_item_id,
@@ -5448,11 +5527,17 @@ async function lancamentosDosCartoes(accountIds: string[], executor: typeof sql 
            OR substr(t.date, 1, 7) >= h.inicio_controle)
     ORDER BY t.date ASC, t.id ASC
   `;
+  // Marca de "ja estornado" por varredura do vinculo em TODOS os
+  // lancamentos do cartao (o estorno pode cair em outra fatura).
+  const idsEstornados = new Set(
+    rows.filter((r) => r.type === "estorno" && r.estorno_of_id).map((r) => r.estorno_of_id as string)
+  );
   for (const r of rows) {
     porConta.get(r.account_id)?.push({
     id: r.id,
     descricao: r.description,
     data: r.date,
+    estornado: idsEstornados.has(r.id),
     valorCents: r.type === "estorno" ? -Number(r.amount_cents) : Number(r.amount_cents),
     tipo: r.type === "estorno" ? ("estorno" as const) : ("compra" as const),
     parcela: r.installment_number,
@@ -5554,6 +5639,7 @@ function shapeFatura(f: ReturnType<typeof montarFaturas>[number]): Row {
       parcela: i.parcela ?? null,
       parcelaTotal: i.parcelaTotal ?? null,
       estornoDeId: i.estornoDeId ?? null,
+      estornado: i.estornado === true,
       categoria: i.categoriaNome ?? null,
       categoriaIcone: i.categoriaIcone ?? null,
       legado: i.legado === true,
@@ -5748,6 +5834,146 @@ export async function alertasDeFatura(householdId: string): Promise<Row[]> {
     }
   }
   return alertas.sort((a, b) => a.vencimento.localeCompare(b.vencimento));
+}
+
+// Estorno em 1 toque (botao ↩ na despesa): cria o estorno PRONTO -
+// data de hoje, valor integral e mesma conta/cartao do original,
+// categoria "Estorno", descricao "Estorno · <original>", vinculado
+// pelo estorno_of_id. Vale para cartao E conta (o caminho antigo,
+// createEstorno, era so cartao e com valor/data digitados; continua
+// existindo para a API legada). Antes de criar, grava o retrato
+// COMPLETO do original nas exclusoes restauraveis (tipo "estorno"):
+// o Desfazer apaga o estorno e restaura o original inteiro pelo
+// retrato - ver desfazerEstornoAutomatico.
+export async function estornarLancamento(
+  householdId: string,
+  p: { transactionId: string; createdById?: string | null }
+): Promise<{ estorno: Row; exclusaoId: string }> {
+  const [original] = await sql`
+    SELECT t.*, a.type AS account_type, a.closing_day, a.due_day,
+           b.gerar_a_partir_de AS bill_gerar, h.inicio_controle AS d0
+    FROM transactions t
+    JOIN accounts a ON a.id = t.account_id
+    JOIN households h ON h.id = a.household_id
+    LEFT JOIN bills b ON b.id = t.bill_id
+    WHERE t.id = ${p.transactionId} AND a.household_id = ${householdId}
+  `;
+  if (!original) throw new ApiError("Lançamento não encontrado", 404);
+  if (original.type === "estorno") {
+    throw new ApiError("Isso já é o estorno — o dinheiro já voltou. Para desfazer, apague o estorno.", 400, "VALIDACAO");
+  }
+  if (original.type !== "expense") {
+    throw new ApiError("Estorno só cabe em despesa: receita, transferência, rendimento e pagamento de fatura não se estornam.", 400, "VALIDACAO");
+  }
+  const legado = ehLegadoImportado(
+    {
+      data: original.date,
+      parcelaTotal: original.installment_total,
+      fingerprint: original.fingerprint ?? null,
+      criadoEm: original.created_at
+        ? new Date(new Date(original.created_at).getTime() - 3 * 3600_000).toISOString().slice(0, 10)
+        : null,
+      billId: original.bill_id ?? null,
+      occurrenceMonth: original.occurrence_month ?? null,
+      gerarAPartirDe: original.bill_gerar ?? null,
+      installmentGroupId: original.installment_group_id ?? null,
+      diaFechamento: original.closing_day ?? null,
+      diaVencimento: original.due_day ?? null,
+    },
+    original.d0 ?? null
+  );
+  // Duplicar e' bloqueado pela VARREDURA do vinculo (nao por flag).
+  const [filho] = await sql`
+    SELECT id FROM transactions
+    WHERE estorno_of_id = ${p.transactionId} AND type = 'estorno' LIMIT 1
+  `;
+  if (!podeEstornar({ type: original.type, legado, temEstorno: Boolean(filho) })) {
+    throw new ApiError(
+      filho
+        ? "Esta despesa já foi estornada — o dinheiro já voltou. Para refazer, apague o estorno dela."
+        : "Este item é de importação antiga (antes do início do controle) e não entra nos números de verdade — por isso não dá para estornar.",
+      409,
+      "VALIDACAO"
+    );
+  }
+
+  // Categoria "Estorno" (a da casa ou a padrao; cria na casa se nao ha).
+  const categoria = await upsertCategoryByName("Estorno", "↩️", false, householdId);
+  const [linhaOriginal] = await sql`SELECT * FROM transactions WHERE id = ${p.transactionId}`;
+  const splits = await sql`
+    SELECT * FROM transaction_splits
+    WHERE household_id = ${householdId} AND transaction_id = ${p.transactionId}
+  `;
+  const campos = montarEstornoAutomatico(
+    {
+      id: original.id,
+      description: original.description,
+      amountCents: Number(original.amount_cents),
+      accountId: original.account_id,
+      contaTipo: original.account_type,
+      paidAt: original.paid_at ?? null,
+      installmentGroupId: original.installment_group_id ?? null,
+      installmentNumber: original.installment_number ?? null,
+      installmentTotal: original.installment_total ?? null,
+    },
+    (categoria.id as string) ?? null,
+    dataDeHojeSP()
+  );
+  const estornoId = newId();
+  let exclusaoId = "";
+  await inTransaction(async (tx) => {
+    // Retrato ANTES de mexer em qualquer coisa - e' ele que o
+    // Desfazer restaura inteiro (data original inclusa).
+    exclusaoId = await gravarRetrato(tx, householdId, p.createdById, "estorno", {
+      tabelas: {},
+      saldos: [],
+      estorno: {
+        estornoId,
+        original: retratoDaLinha(linhaOriginal as Record<string, unknown>) as Row,
+        splits: splits.map((s) => retratoDaLinha(s as Record<string, unknown>) as Row),
+      },
+    });
+    await tx`INSERT INTO transactions
+      (id, account_id, category_id, description, type, amount_cents, date, source,
+       installment_group_id, installment_number, installment_total,
+       estorno_of_id, paid_at, is_manual, created_by_id, created_at)
+      VALUES (${estornoId}, ${campos.accountId}, ${campos.categoryId}, ${campos.description}, 'estorno',
+              ${campos.amountCents}, ${campos.date}, 'manual',
+              ${campos.installmentGroupId}, ${campos.installmentNumber}, ${campos.installmentTotal},
+              ${campos.estornoOfId}, ${campos.paidAt}, true, ${p.createdById ?? null}, ${nowIso()})`;
+    // Saldo: o estorno devolve o que a despesa tirou - so quando ela
+    // de fato moveu o saldo (cartao sem parcela; conta paga). Parcela
+    // e conta pendente nunca moveram, entao tambem nao devolvem.
+    if (
+      lancamentoMoveuSaldo({
+        type: "expense",
+        paidAt: original.paid_at,
+        installmentGroupId: original.installment_group_id,
+        contaTipo: original.account_type,
+      })
+    ) {
+      await applyBalanceDelta(tx, original.account_id, campos.amountCents);
+    }
+    // Acerto recalculado como no estorno manual: cada pessoa passa a
+    // dever proporcionalmente menos; o delta fica registrado para o
+    // Desfazer devolver.
+    if (splits.length > 0) {
+      const ajustes = reduzirSplitsPorEstorno(
+        splits.map((s) => ({ id: s.id, shareCents: Number(s.share_cents) })),
+        Number(original.amount_cents),
+        campos.amountCents
+      );
+      for (const ajuste of ajustes) {
+        if (ajuste.deltaCents === 0) continue;
+        await tx`UPDATE transaction_splits SET share_cents = ${ajuste.novaParteCents} WHERE id = ${ajuste.id}`;
+        await tx`INSERT INTO estorno_split_adjustments
+          (id, household_id, estorno_id, split_id, delta_cents, created_at)
+          VALUES (${newId()}, ${householdId}, ${estornoId}, ${ajuste.id}, ${ajuste.deltaCents}, ${nowIso()})`;
+      }
+    }
+  });
+  const [row] = await sql`SELECT * FROM transactions WHERE id = ${estornoId}`;
+  return { estorno: await shapeTransaction(row), exclusaoId };
 }
 
 // Registra um estorno: credito no cartao ligado a compra original.
@@ -6478,7 +6704,6 @@ export async function extratoParaExportacao(
     LIMIT 20000
   `;
 
-  const dataPorId = new Map<string, string>(rows.map((r) => [r.id as string, r.date as string]));
   const cfgPorConta = new Map<string, ConfigCartao | null>();
   const cfgDaConta = (r: Row): ConfigCartao | null => {
     if (!cfgPorConta.has(r.account_id)) {
@@ -6516,11 +6741,8 @@ export async function extratoParaExportacao(
               ? ("parcela" as const)
               : ("avulso" as const);
     const cfg = cfgDaConta(r);
-    // Estorno segue a fatura da compra original (mesma regra de cartao.ts).
-    const dataFatura =
-      r.type === "estorno" && r.estorno_of_id
-        ? (dataPorId.get(r.estorno_of_id) ?? r.date)
-        : r.date;
+    // Estorno cai na fatura da propria data (mesma regra de cartao.ts).
+    const dataFatura = r.date;
     return {
       id: r.id,
       data: r.date,

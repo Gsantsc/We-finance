@@ -10,6 +10,7 @@ const repo = vi.hoisted(() => ({
   pagarFatura: vi.fn(),
   createEstorno: vi.fn(),
   deleteEstorno: vi.fn(),
+  estornarLancamento: vi.fn(),
 }));
 
 vi.mock("@/lib/repo", () => repo);
@@ -120,6 +121,26 @@ describe("POST /api/estornos", () => {
     const res = await postEstorno(req("http://x/api/estornos", { amount: 75, date: "2026-08-12" }, "POST"));
     expect(res.status).toBe(400);
     expect(repo.createEstorno).not.toHaveBeenCalled();
+  });
+
+  it("so com transactionId faz o estorno AUTOMATICO em 1 toque", async () => {
+    repo.estornarLancamento.mockResolvedValue({ estorno: { id: "est9" }, exclusaoId: "exc9" });
+    const res = await postEstorno(req("http://x/api/estornos", { transactionId: "tx1" }, "POST"));
+    expect(res.status).toBe(200);
+    expect(repo.estornarLancamento).toHaveBeenCalledWith("casa1", {
+      transactionId: "tx1",
+      createdById: "u1",
+    });
+    expect(repo.createEstorno).not.toHaveBeenCalled();
+    const body = await res.json();
+    expect(body.exclusaoId).toBe("exc9");
+  });
+
+  it("valor sem data (ou o contrario) e' recusado", async () => {
+    const res = await postEstorno(req("http://x/api/estornos", { transactionId: "tx1", amount: 75 }, "POST"));
+    expect(res.status).toBe(400);
+    expect(repo.createEstorno).not.toHaveBeenCalled();
+    expect(repo.estornarLancamento).not.toHaveBeenCalled();
   });
 
   it("sem sessao responde 401", async () => {

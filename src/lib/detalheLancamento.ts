@@ -15,6 +15,8 @@ export type LancamentoDetalheDados = {
   transferGroupId?: string | null;
   transferDirection?: string | null;
   estornoOfId?: string | null;
+  /** Ja existe estorno vinculado a este lancamento (varredura do servidor). */
+  temEstorno?: boolean | null;
   installmentNumber?: number | null;
   installmentTotal?: number | null;
   accountName?: string | null;

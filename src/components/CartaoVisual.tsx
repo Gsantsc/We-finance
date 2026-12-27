@@ -10,6 +10,7 @@ import Money from "./Money";
 import ErroBanner from "./ErroBanner";
 import OpcoesContasAgrupadas from "./OpcoesContas";
 import { avisarSemAcao } from "./AvisoSemAcao";
+import { estornarLancamentoCliente } from "@/lib/estornarLancamento";
 import { BotaoPreviaPdf } from "./PreviaPdf";
 
 export type ItemFatura = {
@@ -21,6 +22,8 @@ export type ItemFatura = {
   parcela?: number | null;
   parcelaTotal?: number | null;
   estornoDeId?: string | null;
+  /** Compra ja estornada (existe estorno vinculado, em qualquer fatura). */
+  estornado?: boolean;
   categoria?: string | null;
   categoriaIcone?: string | null;
   /** Legado importado futuro/pré-D0: some ao restaurar o backup de novo. */
@@ -114,7 +117,6 @@ export default function CartaoVisual({
   const mostrandoVerso = virado || hover;
   const [erro, setErro] = useState("");
   const [pagandoFatura, setPagandoFatura] = useState<string | null>(null);
-  const [estornando, setEstornando] = useState<ItemFatura | null>(null);
   const [filtroFatura, setFiltroFatura] = useState<"a_pagar"|"pagos"|"todas">("a_pagar");
   const [mesSel, setMesSel] = useState<string>("");
 
@@ -342,56 +344,42 @@ export default function CartaoVisual({
                       >
                         Estornar
                       </button>
-                    ) : (() => {
-                      const jaEstornado = f.itens
-                        .filter((i) => i.tipo === "estorno" && i.estornoDeId === item.id)
-                        .reduce((soma, i) => soma + Math.abs(i.valor), 0);
-                      const faltaEstornar = item.valor - jaEstornado;
-                      return faltaEstornar <= 0.001 ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            avisarSemAcao(
-                              "Esta compra já foi estornada por completo — não há mais valor para devolver."
-                            )
+                    ) : item.estornado ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          avisarSemAcao(
+                            "Esta compra já foi estornada — o dinheiro já voltou. Para refazer, apague o estorno dela no Extrato."
+                          )
+                        }
+                        className="btn-ghost text-xs"
+                      >
+                        ↩ Estornar
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setPagandoFatura(null);
+                          setErro("");
+                          try {
+                            await estornarLancamentoCliente(item.id);
+                            aoAtualizar?.();
+                          } catch (err) {
+                            setErro(mensagemDeErro(err));
                           }
-                          className="btn-ghost text-xs"
-                        >
-                          Estornar
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEstornando(item);
-                            setPagandoFatura(null);
-                            setErro("");
-                          }}
-                          className="btn-ghost text-xs"
-                        >
-                          Estornar
-                        </button>
-                      );
-                    })()}
+                        }}
+                        className="btn-ghost text-xs"
+                      >
+                        ↩ Estornar
+                      </button>
+                    )}
                   </li>
                 ))}
                 {f.itens.length === 0 && (
                   <li className="px-5 py-3 text-sm text-sage">Sem compras nesta fatura.</li>
                 )}
               </ul>
-
-              {estornando && f.itens.some((i) => i.id === estornando.id) && (
-                <EstornoForm
-                  item={estornando}
-                  fatura={f}
-                  aoSalvar={() => {
-                    setEstornando(null);
-                    aoAtualizar?.();
-                  }}
-                  aoCancelar={() => setEstornando(null)}
-                  aoErrar={setErro}
-                />
-              )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-pine/8 px-5 py-3 text-sm">
                 <span className="text-sage">
@@ -418,7 +406,6 @@ export default function CartaoVisual({
                       type="button"
                       onClick={() => {
                         setPagandoFatura(pagandoFatura === f.mesFatura ? null : f.mesFatura);
-                        setEstornando(null);
                         setErro("");
                       }}
                       className="btn-primary"
@@ -555,97 +542,6 @@ export function PagarFaturaForm({
         Pagar a fatura só move o dinheiro da conta para o cartão — as compras já contaram como
         gasto no mês em que foram feitas.
       </p>
-    </form>
-  );
-}
-
-export function EstornoForm({
-  item,
-  fatura,
-  aoSalvar,
-  aoCancelar,
-}: {
-  item: ItemFatura;
-  fatura: Fatura;
-  aoSalvar: () => void;
-  aoCancelar: () => void;
-  /** Legado: o erro agora mora dentro do formulario (Pacote 1). */
-  aoErrar?: (m: string) => void;
-}) {
-  const jaEstornado = fatura.itens
-    .filter((i) => i.tipo === "estorno" && i.estornoDeId === item.id)
-    .reduce((s, i) => s + Math.abs(i.valor), 0);
-  const maximo = Math.max(item.valor - jaEstornado, 0);
-  const [valor, setValor] = useState(String(maximo));
-  const [data, setData] = useState(dataDeHojeSP());
-  const [salvando, setSalvando] = useState(false);
-  const [erro, setErro] = useState("");
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (salvando) return;
-    const v = lerValorBR(valor);
-    if (v == null || v <= 0) {
-      setErro("Informe o valor que o banco devolveu.");
-      return;
-    }
-    if (v > maximo + 0.001) {
-      setErro("O estorno não pode passar do valor que falta estornar desta compra.");
-      return;
-    }
-    setErro("");
-    setSalvando(true);
-    try {
-      await postJson("/api/estornos", {
-        transactionId: item.id,
-        amount: v,
-        date: data,
-      });
-      aoSalvar();
-    } catch (err) {
-      setErro(mensagemDeErro(err));
-    } finally {
-      setSalvando(false);
-    }
-  }
-
-  return (
-    <form onSubmit={handleSubmit} className="grid gap-3 border-t border-pine/8 bg-pine/[0.03] px-5 py-4 sm:grid-cols-3">
-      {erro && (
-        <div className="sm:col-span-3">
-          <ErroBanner
-            mensagem={erro}
-            aoTentarDeNovo={() =>
-              handleSubmit({ preventDefault: () => {} } as React.FormEvent)
-            }
-          />
-        </div>
-      )}
-      <p className="text-sm text-ink sm:col-span-3">
-        Estornar <strong>{item.descricao}</strong> — o banco devolveu o dinheiro (compra
-        cancelada, por exemplo). O valor sai da fatura e não conta como receita.
-        {jaEstornado > 0 && (
-          <>
-            {" "}Já foram estornados <Money valor={jaEstornado} fluxo="neutro" semCor /> desta compra.
-          </>
-        )}
-      </p>
-      <label className="text-sm">
-        <span className="mb-1 block text-sage">Valor devolvido</span>
-        <CampoMoeda valor={valor} aoMudar={setValor} className="input w-full" />
-      </label>
-      <label className="text-sm">
-        <span className="mb-1 block text-sage">Data do estorno</span>
-        <input type="date" value={data} onChange={(e) => setData(e.target.value)} className="input w-full" />
-      </label>
-      <div className="flex items-end gap-2">
-        <button type="submit" disabled={salvando} className="btn-primary disabled:opacity-60">
-          {salvando ? "Registrando…" : "Confirmar estorno"}
-        </button>
-        <button type="button" onClick={aoCancelar} className="btn-ghost">
-          Cancelar
-        </button>
-      </div>
     </form>
   );
 }

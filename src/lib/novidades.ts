@@ -41,7 +41,7 @@ export const NOVIDADES_3_0: Novidade[] = [
   {
     titulo: "Sinal pelo tipo, sem digitar menos",
     texto:
-      "Despesa, Receita, Transferência e Estorno são tipos visíveis no Lançar; salário e receita fixa entram positivos, estorno abate a despesa original e não vira receita comum. Todo lançamento em cartão entra na fatura — fixa de cartão não aparece solta no A pagar nem no sininho.",
+      "Despesa, Receita e Transferência são os tipos visíveis no Lançar; salário e receita fixa entram positivos. Estorno não é tipo do Lançar: nasce do botão ↩ numa despesa já lançada, com o valor integral e a data do dia, abate a despesa original e não vira receita comum — e dá para desfazer pelo aviso que aparece em seguida. Todo lançamento em cartão entra na fatura — fixa de cartão não aparece solta no A pagar nem no sininho.",
   },
   {
     titulo: "Sininho só com o que vence",

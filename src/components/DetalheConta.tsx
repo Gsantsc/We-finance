@@ -16,6 +16,9 @@ import { formatDateBR } from "@/lib/formato";
 import { resumoMovimentos, rotuloMovimento } from "@/lib/contasCartoes";
 import { FolhaLancamento, type LancamentoDetalheDados } from "@/components/DetalheLancamento";
 import { apagarLancamento } from "@/lib/apagarLancamento";
+import BotaoEstorno from "@/components/BotaoEstorno";
+import { motivoNaoEstornar, podeEstornar } from "@/lib/estorno";
+import { estornarLancamentoCliente } from "@/lib/estornarLancamento";
 import EditarLancamentoFolha from "@/components/EditarLancamento";
 import { BotaoPreviaPdf } from "@/components/PreviaPdf";
 
@@ -41,6 +44,7 @@ type Movimento = {
   transferGroupId?: string | null;
   transferDirection?: string | null;
   estornoOfId?: string | null;
+  temEstorno?: boolean;
   installmentNumber?: number | null;
   installmentTotal?: number | null;
   category?: { name: string; icon?: string | null } | null;
@@ -302,12 +306,12 @@ export function FolhaConta({
       {movimentos !== null && movimentos.length > 0 && (
         <ul className="card order-8 mt-3 divide-y divide-pine/8 overflow-hidden">
           {movimentos.map((m) => (
-            <li key={m.id}>
+            <li key={m.id} className="flex items-start gap-1 px-4 py-3 transition-colors hover:bg-pine/[0.03]">
               <button
                 type="button"
                 onClick={() => setDetalhe(m)}
                 aria-label={`Ver detalhe de ${m.description}`}
-                className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 px-4 py-3 text-left text-sm transition-colors hover:bg-pine/[0.03] active:bg-pine/[0.05]"
+                className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 text-left text-sm active:bg-pine/[0.05]"
               >
                 <span className="min-w-0">
                   <span className="block break-normal font-medium leading-snug text-ink [hyphens:none]">
@@ -332,6 +336,17 @@ export function FolhaConta({
                   <Money valor={m.amount} fluxo="auto" />
                 </span>
               </button>
+              {podeEstornar({ type: m.type, temEstorno: m.temEstorno }) && (
+                <BotaoEstorno
+                  id={m.id}
+                  descricao={m.description}
+                  aoEstornou={() => {
+                    void carregar(0).catch((e) => setErro(mensagemDeErro(e)));
+                    aoMudar?.();
+                  }}
+                  aoErro={setErro}
+                />
+              )}
             </li>
           ))}
         </ul>
@@ -369,6 +384,7 @@ export function FolhaConta({
             transferGroupId: detalhe.transferGroupId,
             transferDirection: detalhe.transferDirection,
             estornoOfId: detalhe.estornoOfId,
+            temEstorno: detalhe.temEstorno,
             installmentNumber: detalhe.installmentNumber,
             installmentTotal: detalhe.installmentTotal,
             accountName: conta.name,
@@ -379,10 +395,22 @@ export function FolhaConta({
           } satisfies LancamentoDetalheDados}
           aoFechar={() => setDetalhe(null)}
           aoEditar={() => setEditando(detalhe)}
-          motivoEstornar={
-            detalhe.type === "estorno"
-              ? "Isso já é o estorno — o dinheiro já voltou para a fatura. Para desfazer, apague esta linha."
+          aoEstornar={
+            podeEstornar({ type: detalhe.type, temEstorno: detalhe.temEstorno })
+              ? async () => {
+                  try {
+                    await estornarLancamentoCliente(detalhe.id);
+                    setDetalhe(null);
+                    await carregar(0);
+                    aoMudar?.();
+                  } catch (e) {
+                    setErro(mensagemDeErro(e));
+                  }
+                }
               : undefined
+          }
+          motivoEstornar={
+            motivoNaoEstornar({ type: detalhe.type, temEstorno: detalhe.temEstorno }) ?? undefined
           }
           aoApagar={async () => {
             const exclusaoId = await apagarLancamento({

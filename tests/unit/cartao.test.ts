@@ -94,7 +94,10 @@ describe("montarFaturas", () => {
     expect(paga[0].restanteCents).toBe(0);
   });
 
-  it("estorno abate a fatura da compra original", () => {
+  it("estorno cai na fatura da propria data (regra do estorno em 1 toque)", () => {
+    // Compra de 05/12 esta na fatura de dezembro; o estorno de 20/12
+    // (depois do fechamento, dia 10) cai na fatura de janeiro, nas
+    // regras normais de fechamento - nao volta para a da compra.
     const faturas = montarFaturas(
       [
         compra("a", "2026-12-05", 20000),
@@ -103,6 +106,26 @@ describe("montarFaturas", () => {
       [],
       cfg,
       "2026-12-21"
+    );
+    expect(faturas).toHaveLength(2);
+    const dez = faturas.find((f) => f.mesFatura === "2026-12")!;
+    const jan = faturas.find((f) => f.mesFatura === "2027-01")!;
+    expect(dez.totalCents).toBe(20000);
+    expect(dez.restanteCents).toBe(20000);
+    // Janeiro so tem o credito: nada a pagar nela.
+    expect(jan.totalCents).toBe(-20000);
+    expect(jan.restanteCents).toBe(0);
+  });
+
+  it("estorno no mesmo ciclo abate a fatura da compra", () => {
+    const faturas = montarFaturas(
+      [
+        compra("a", "2026-12-05", 20000),
+        { id: "e1", descricao: "Estorno Shopee", data: "2026-12-08", valorCents: -20000, tipo: "estorno", estornoDeId: "a" },
+      ],
+      [],
+      cfg,
+      "2026-12-09"
     );
     expect(faturas).toHaveLength(1);
     expect(faturas[0].totalCents).toBe(0);

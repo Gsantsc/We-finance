@@ -281,10 +281,13 @@ const valorPositivoEstrito = valor.refine(
   "informe um valor maior que zero"
 );
 
+// Sem amount/date = estorno AUTOMATICO em 1 toque (valor integral,
+// data de hoje, retrato para o Desfazer). Com amount+date = caminho
+// legado de valor/data digitados (importacao/voz/clientes antigos).
 export const estornoCreateSchema = z.object({
   transactionId: id,
-  amount: valorPositivoEstrito,
-  date: data,
+  amount: valorPositivoEstrito.optional(),
+  date: data.optional(),
   description: z.string().trim().max(120).nullish(),
 });
 

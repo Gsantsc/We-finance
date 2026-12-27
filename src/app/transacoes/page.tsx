@@ -20,7 +20,7 @@ import { useSearchParams } from "next/navigation";
 import NavBar from "@/components/NavBar";
 import ErroBanner from "@/components/ErroBanner";
 import { EstadoCarregando, EstadoErro, EstadoVazio } from "@/components/EstadoLista";
-import { getJson, postJson, mensagemDeErro } from "@/lib/http";
+import { getJson, mensagemDeErro } from "@/lib/http";
 import { formatDateBR } from "@/lib/formato";
 import { t as tr, tituloDoMes } from "@/lib/i18n";
 import { addMonthKey, dataDeHojeSP, lerValorBR, mesDeHojeSP } from "@/lib/rules";
@@ -33,6 +33,9 @@ import { idiomaAtual, moedaAtual } from "@/lib/dinheiro";
 import { BotaoPreviaPdf } from "@/components/PreviaPdf";
 import { FolhaLancamento, type LancamentoDetalheDados } from "@/components/DetalheLancamento";
 import { apagarLancamento } from "@/lib/apagarLancamento";
+import BotaoEstorno from "@/components/BotaoEstorno";
+import { motivoNaoEstornar, podeEstornar } from "@/lib/estorno";
+import { estornarLancamentoCliente } from "@/lib/estornarLancamento";
 import { motivoNaoEditar } from "@/lib/detalheLancamento";
 import FolhaDetalhe from "@/components/FolhaDetalhe";
 import EditarLancamentoFolha from "@/components/EditarLancamento";
@@ -68,6 +71,7 @@ type Transaction = {
   transferGroupId?: string | null;
   transferDirection?: string | null;
   estornoOfId?: string | null;
+  temEstorno?: boolean;
   account: Account;
   category?: Category | null;
   installmentNumber?: number | null;
@@ -140,10 +144,6 @@ function TransacoesLista() {
   const [lancando, setLancando] = useState(false);
   const [editando, setEditando] = useState<Transaction | null>(null);
   const [detalhe, setDetalhe] = useState<Transaction | null>(null);
-  const [estornando, setEstornando] = useState<Transaction | null>(null);
-  const [estornoForm, setEstornoForm] = useState({ valor: "", data: dataDeHojeSP() });
-  const [salvandoEstorno, setSalvandoEstorno] = useState(false);
-  const [erroEstorno, setErroEstorno] = useState("");
   const [editarAberto, setEditarAberto] = useState(false);
   const pedidoRef = useRef(0);
 
@@ -343,6 +343,7 @@ function TransacoesLista() {
       transferGroupId: t.transferGroupId,
       transferDirection: t.transferDirection,
       estornoOfId: t.estornoOfId,
+      temEstorno: t.temEstorno,
       installmentNumber: t.installmentNumber,
       installmentTotal: t.installmentTotal,
       accountId: t.account?.id,
@@ -382,31 +383,17 @@ function TransacoesLista() {
     setEditando(t);
   }
 
-  async function confirmarEstorno(e: React.FormEvent) {
-    e.preventDefault();
-    if (!estornando || salvandoEstorno) return;
-    const valor = lerValorBR(estornoForm.valor);
-    if (valor == null || valor <= 0) {
-      setErroEstorno(tr("extrato.erroValorDevolvido"));
-      return;
-    }
-    setErroEstorno("");
-    setSalvandoEstorno(true);
+  // Estorno em 1 toque: sem formulario - a API cria o estorno pronto
+  // (valor integral, data de hoje) e o aviso "Estornado · Desfazer"
+  // aparece pelo retrato devolvido.
+  async function estornar(t: Transaction) {
     try {
-      await postJson("/api/estornos", {
-        transactionId: estornando.id,
-        amount: valor,
-        date: estornoForm.data,
-      });
-      setEstornando(null);
+      await estornarLancamentoCliente(t.id);
       setDetalhe(null);
       await load();
       setErro("");
     } catch (err) {
-      // Dentro da folha do estorno, nao atras dela (Pacote 1).
-      setErroEstorno(mensagemDeErro(err));
-    } finally {
-      setSalvandoEstorno(false);
+      setErro(mensagemDeErro(err));
     }
   }
 
@@ -468,51 +455,6 @@ function TransacoesLista() {
         <ErroBanner mensagem={erro} />
         {aviso && (
           <p className="rounded-xl bg-pine/10 px-4 py-3 text-sm font-medium text-pine">{aviso}</p>
-        )}
-
-        {estornando && (
-          <FolhaDetalhe tamanho="media" eyebrow="Estorno" titulo="Estornar compra" aoFechar={() => setEstornando(null)}>
-          <form onSubmit={confirmarEstorno} className="grid gap-3">
-            {erroEstorno && (
-              <ErroBanner
-                mensagem={erroEstorno}
-                aoTentarDeNovo={() =>
-                  confirmarEstorno({ preventDefault: () => {} } as React.FormEvent)
-                }
-              />
-            )}
-            <p className="text-sm text-ink">
-              Estornar <strong>{estornando.description}</strong> — o banco devolveu o dinheiro
-              (compra cancelada, por exemplo). O valor sai da fatura do cartão, o acerto de quem
-              dividiu é recalculado e o estorno não conta como receita.
-            </p>
-            <label className="text-sm">
-              <span className="mb-1 block text-sage">{tr("extrato.valorDevolvido")}</span>
-              <CampoMoeda
-                valor={estornoForm.valor}
-                aoMudar={(v) => setEstornoForm({ ...estornoForm, valor: v })}
-                className="input w-full"
-              />
-            </label>
-            <label className="text-sm">
-              <span className="mb-1 block text-sage">{tr("extrato.dataEstorno")}</span>
-              <input
-                type="date"
-                value={estornoForm.data}
-                onChange={(e) => setEstornoForm({ ...estornoForm, data: e.target.value })}
-                className="input w-full"
-              />
-            </label>
-            <div className="flex items-end gap-2">
-              <button type="submit" disabled={salvandoEstorno} className="btn-primary disabled:opacity-60">
-                {salvandoEstorno ? tr("extrato.registrando") : tr("extrato.confirmarEstorno")}
-              </button>
-              <button type="button" onClick={() => setEstornando(null)} className="btn-ghost">
-                {tr("comum.cancelar")}
-              </button>
-            </div>
-          </form>
-          </FolhaDetalhe>
         )}
 
         {/* Mesma navegação do painel e de contas a pagar. */}
@@ -1052,20 +994,27 @@ function TransacoesLista() {
                               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5A5.5 5.5 0 0 1 20 14.5 5.5 5.5 0 0 1 14.5 20H11" /></svg>
                             </button>
                           )}
-                          {t.type === "expense" && t.account?.type === "CARTAO" && (
+                          {t.type === "expense" && t.temEstorno && (
                             <button
-                              onClick={() => {
-                                setErroEstorno("");
-                                setEstornando(t);
-                                setEstornoForm({ valor: String(Math.abs(t.amount)), data: dataDeHojeSP() });
-                                setErro("");
-                              }}
+                              onClick={() =>
+                                avisarSemAcao(
+                                  "Esta despesa já foi estornada — o dinheiro já voltou. Para refazer, apague o estorno dela."
+                                )
+                              }
                               aria-label={`${tr("extrato.estornar")} ${t.description}`}
                               title={tr("extrato.estornar")}
                               className="flex h-9 w-9 items-center justify-center rounded-full text-sage transition-colors hover:bg-pine/6 hover:text-pine"
                             >
                               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5A5.5 5.5 0 0 1 20 14.5 5.5 5.5 0 0 1 14.5 20H11" /></svg>
                             </button>
+                          )}
+                          {podeEstornar({ type: t.type, temEstorno: t.temEstorno }) && (
+                            <BotaoEstorno
+                              id={t.id}
+                              descricao={t.description}
+                              aoEstornou={() => { void load(); }}
+                              aoErro={setErro}
+                            />
                           )}
                           <AcoesDaLinha
                             icones
@@ -1159,18 +1108,12 @@ function TransacoesLista() {
           ocupado={apagandoId === detalhe.id}
           aoEditar={() => abrirEdicao(detalhe)}
           aoEstornar={
-            detalhe.type === "expense" && detalhe.account?.type === "CARTAO"
-              ? () => {
-                  setErroEstorno(""); setEstornando(detalhe);
-                  setEstornoForm({ valor: String(Math.abs(detalhe.amount)), data: dataDeHojeSP() });
-                  setErro("");
-                }
+            podeEstornar({ type: detalhe.type, temEstorno: detalhe.temEstorno })
+              ? () => { void estornar(detalhe); }
               : undefined
           }
           motivoEstornar={
-            detalhe.type === "estorno"
-              ? "Isso já é o estorno — o dinheiro já voltou para a fatura. Para desfazer, apague esta linha."
-              : undefined
+            motivoNaoEstornar({ type: detalhe.type, temEstorno: detalhe.temEstorno }) ?? undefined
           }
           aoApagar={() => apagar(detalhe)}
         />

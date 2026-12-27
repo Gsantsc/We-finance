@@ -145,7 +145,7 @@ export function FolhaLancamento({
               aoEstornar?.();
             }}
           >
-            Estornar
+            ↩ Estornar
           </button>
         )}
 
