@@ -312,19 +312,19 @@ function BrandPanel() {
       </Link>
 
       <div className="relative hidden max-w-md lg:block">
-        <p className="eyebrow text-honey-soft/80">Finanças a dois</p>
+        <p className="eyebrow text-honey-soft/80">Finanças da casa</p>
         <p className="mt-4 font-serif text-4xl leading-tight">
-          As contas <span className="italic text-honey-soft">da casa</span>, as suas e as dele
-          &mdash; no mesmo lugar, em paz.
+          As contas <span className="italic text-honey-soft">da casa</span> e as de cada
+          pessoa &mdash; no mesmo lugar, em paz.
         </p>
         <p className="mt-5 text-sm leading-relaxed text-cream/70">
-          Casa, Pessoal e PJ separados com clareza. Cada um enxerga o conjunto,
-          sem planilha perdida no WhatsApp.
+          Casa, Pessoal e PJ separados com clareza. Quem é da casa enxerga o
+          conjunto, sem planilha perdida no WhatsApp.
         </p>
       </div>
 
       <p className="relative hidden text-xs text-cream/40 lg:block">
-        Seus dados são privados da sua casa. Só vocês dois enxergam.
+        Seus dados são privados: só quem é da sua casa enxerga.
       </p>
     </div>
   );

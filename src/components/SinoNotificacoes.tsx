@@ -702,7 +702,7 @@ export default function SinoNotificacoes() {
               onClick={() => setAberto(false)}
               className="block shrink-0 border-t border-pine/10 px-3 py-2.5 text-center text-sm font-semibold text-honey-deep hover:bg-pine/[0.03]"
             >
-              Ver em A pagar / Fixos e Recorrentes
+              Ver em Contas a pagar
             </Link>
           </div>
         </>

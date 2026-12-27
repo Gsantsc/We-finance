@@ -259,7 +259,7 @@ function ContasAPagar() {
       <NavBar />
       <main className="mx-auto max-w-6xl space-y-5 px-3 py-5 sm:space-y-6 sm:px-4 sm:py-8">
         <div>
-          <h1 className="font-serif text-3xl text-ink">A pagar / Fixos e Recorrentes</h1>
+          <h1 className="font-serif text-3xl text-ink">Contas a pagar</h1>
           <p className="mt-1 text-sm text-sage">
             O que vence no mês e os cadastros que se repetem: salário, aluguel,
             assinaturas, parcelas e gastos avulsos — tudo numa tela só.
@@ -751,6 +751,7 @@ function ContasAPagar() {
               aria-label="Descrição"
             />
             <CampoMoeda
+              ajudaCentavos
               valor={edicao.amount}
               aoMudar={(v) => setEdicao({ ...edicao, amount: v })}
               className="input w-full"
@@ -1178,10 +1179,16 @@ function Recorrencias({ aoMudar, abrirInicial = false }: { aoMudar: () => void; 
         <option value="">Sem categoria</option>
         {categorias.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
       </select>
-      <CampoMoeda required placeholder="Valor" valor={form.amount}
-        aoMudar={(v) => setForm({ ...form, amount: v })} className="input" />
-      <input required type="number" min="1" max="31" placeholder="Dia" value={form.dueDay}
-        onChange={(e) => setForm({ ...form, dueDay: e.target.value })} className="input" />
+      <label className="text-xs text-sage">
+        Valor
+        <CampoMoeda ajudaCentavos required valor={form.amount}
+          aoMudar={(v) => setForm({ ...form, amount: v })} className="input mt-1 w-full" />
+      </label>
+      <label className="text-xs text-sage">
+        Dia do vencimento
+        <input required type="number" min="1" max="31" placeholder="Ex: 10" value={form.dueDay}
+          onChange={(e) => setForm({ ...form, dueDay: e.target.value })} className="input mt-1 w-full" />
+      </label>
       <label className="text-xs text-sage">
         Começa em
         <input type="month" value={form.inicio} onChange={(e) => setForm({ ...form, inicio: e.target.value })} className="input mt-1 w-full" />

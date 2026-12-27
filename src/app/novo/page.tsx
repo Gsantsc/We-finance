@@ -13,6 +13,11 @@ import { normalizarTextoBusca } from "@/lib/filtrosExtrato";
 import { formatDateBR } from "@/lib/formato";
 import { t } from "@/lib/i18n";
 import { estadoInicialLancar } from "@/lib/navegacao";
+import { agruparParcelasUltimos, rotuloParcela } from "@/lib/ultimosLancamentos";
+import { FolhaLancamento, type LancamentoDetalheDados } from "@/components/DetalheLancamento";
+import EditarLancamentoFolha from "@/components/EditarLancamento";
+import { apagarLancamento } from "@/lib/apagarLancamento";
+import { avisarSemAcao } from "@/components/AvisoSemAcao";
 
 // Lancar: o formulario principal e o foco, primeiro e maior. Frase/voz e
 // boleto/cupom sao extras recolhidos (+/-); no desktop ficam ao lado do
@@ -47,6 +52,10 @@ function Lancar() {
   const [busca, setBusca] = useState("");
   const [qtd, setQtd] = useState(50);
   const [fraseAberta, setFraseAberta] = useState(false);
+  // UX-05: tocar num ultimo lancamento abre o detalhe DELE (nao o Extrato).
+  const [detalhe, setDetalhe] = useState<any | null>(null);
+  const [editando, setEditando] = useState<any | null>(null);
+  const [apagandoId, setApagandoId] = useState<string | null>(null);
   const [leitorAberto, setLeitorAberto] = useState(false);
   // Erro nunca vira lista vazia (Pacote 2): ultimos e as listas dos
   // extras tem estado proprio com tentar de novo.
@@ -77,6 +86,47 @@ function Lancar() {
   useEffect(() => { carregarExtras(); }, [carregarExtras]);
   useEffect(() => { carregarUltimos(); }, [carregarUltimos]);
   const ok = (m: string) => { setSalvo(m); setTimeout(() => setSalvo(""), 3000); carregarUltimos(); };
+  function paraDetalhe(x: any): LancamentoDetalheDados & { accountId?: string; categoryId?: string } {
+    return {
+      id: x.id,
+      description: x.description,
+      amount: x.amount,
+      date: x.date,
+      type: x.type,
+      accountId: x.account?.id,
+      categoryId: x.category?.id,
+      transferGroupId: x.transferGroupId,
+      transferDirection: x.transferDirection,
+      estornoOfId: x.estornoOfId,
+      installmentNumber: x.installmentNumber,
+      installmentTotal: x.installmentTotal,
+      accountName: x.account?.name,
+      accountType: x.account?.type,
+      entityName: x.account?.entity?.name,
+      categoryName: x.category?.name,
+      categoryIcon: x.category?.icon,
+      divisoes: x.divisoes,
+    };
+  }
+  function abrirEdicao(x: any) {
+    if (x.type === "estorno") {
+      avisarSemAcao("Estorno não se edita: apague e registre de novo se o valor estiver errado.");
+      return;
+    }
+    setDetalhe(null);
+    setEditando(x);
+  }
+  async function apagar(x: any) {
+    setApagandoId(x.id);
+    try {
+      const r = await apagarLancamento(paraDetalhe(x));
+      if (r !== null) { setDetalhe(null); carregarUltimos(); }
+    } catch {
+      // A folha de detalhe mostra o erro pelo canal dela; aqui basta nao travar.
+    } finally {
+      setApagandoId(null);
+    }
+  }
   const buscaNorm = normalizarTextoBusca(busca);
   const filtrados = ultimos.filter((x) => !buscaNorm ||
     normalizarTextoBusca(`${x.description} ${x.account?.name ?? ""} ${x.category?.name ?? ""}`).includes(buscaNorm));
@@ -144,18 +194,24 @@ function Lancar() {
                     <button type="button" onClick={carregarUltimos} className="font-semibold underline underline-offset-2">Tentar de novo</button>
                   </div>
                 )}
-                {filtrados.map((x) => (
-                  <Link key={x.id} href="/extrato" className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-pine/[0.03]">
+                {agruparParcelasUltimos(filtrados).map(({ item: x, parcelasDoGrupo }) => (
+                  <button
+                    key={x.id}
+                    type="button"
+                    onClick={() => setDetalhe(x)}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-pine/[0.03]"
+                  >
                     <span className="min-w-0">
                       <span className="block truncate text-sm font-medium">
-                        {x.description}{x.installmentTotal > 1 ? ` ${x.installmentNumber}/${x.installmentTotal}` : ""}
+                        {x.description}{rotuloParcela(x) ? ` ${rotuloParcela(x)}` : ""}
                       </span>
                       <span className="block text-xs text-sage">
                         {formatDateBR(x.date)} · {x.account?.name}{x.category ? ` · ${x.category.name}` : ""}
+                        {parcelasDoGrupo > 1 ? ` · compra em ${x.installmentTotal}x (toque para ver)` : ""}
                       </span>
                     </span>
                     <Money valor={x.amount} fluxo="auto" />
-                  </Link>
+                  </button>
                 ))}
                 {!carregandoUltimos && !erroUltimos && filtrados.length === 0 && (
                   buscaNorm ? (
@@ -169,6 +225,27 @@ function Lancar() {
           </div>
         </div>
       </main>
+      {detalhe && (
+        <FolhaLancamento
+          lancamento={paraDetalhe(detalhe)}
+          aoFechar={() => setDetalhe(null)}
+          ocupado={apagandoId === detalhe.id}
+          aoEditar={() => abrirEdicao(detalhe)}
+          motivoEstornar={
+            detalhe.type === "estorno"
+              ? "Isso já é o estorno — o dinheiro já voltou para a fatura. Para desfazer, apague esta linha."
+              : undefined
+          }
+          aoApagar={() => apagar(detalhe)}
+        />
+      )}
+      {editando && (
+        <EditarLancamentoFolha
+          lancamento={paraDetalhe(editando)}
+          aoFechar={() => setEditando(null)}
+          aoSalvar={carregarUltimos}
+        />
+      )}
     </div>
   );
 }

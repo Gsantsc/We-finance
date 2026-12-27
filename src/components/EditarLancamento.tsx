@@ -216,6 +216,7 @@ export default function EditarLancamentoFolha({
           <label className="text-sm">
             <span className="mb-1 block text-sage">Valor</span>
             <CampoMoeda
+              ajudaCentavos
               required
               valor={form.amount}
               aoMudar={(v) => setForm({ ...form, amount: v })}

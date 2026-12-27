@@ -300,7 +300,20 @@ export default function Dashboard() {
       {erro && <ErroBanner mensagem={erro} />}
       {!dados && !erro && <p className="card mt-4 p-8 text-center text-sm text-sage">Carregando visões…</p>}
 
-      {dados && (
+      {/* UX-14: sem lancamento no periodo, nada de grafico de zeros
+          ("▲ 0% vs anterior", eixo 0-1): convite para o primeiro gasto. */}
+      {dados && dados.itens.length === 0 && dados.totais.receitas === 0 && dados.totais.despesas === 0 && (
+        <section className="card mt-4 p-8 text-center">
+          <h2 className="font-serif text-2xl text-ink">Lance seu primeiro gasto</h2>
+          <p className="mx-auto mt-2 max-w-md text-sm text-sage">
+            Ainda não há lançamentos neste período. Quando você lançar, os gráficos,
+            comparações e visões aparecem aqui — sem zeros de mentira.
+          </p>
+          <Link href="/novo" className="btn-primary mt-5 inline-block">+ Lançar agora</Link>
+        </section>
+      )}
+
+      {dados && !(dados.itens.length === 0 && dados.totais.receitas === 0 && dados.totais.despesas === 0) && (
         <>
           <section className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
             {([["Entradas", dados.totais.receitas, dados.totais.receitasAnterior, "entrada"],
@@ -520,7 +533,7 @@ export default function Dashboard() {
                         linha("Parcelas pagas", `${r.pagas} de ${r.totalParcelas}`),
                         linha("Faltam", `${r.faltam} × ${formatarDinheiro(r.valor)} = ${formatarDinheiro(r.faltam * r.valor)}`),
                       ] : [linha("Em 12 meses", formatarDinheiro(r.valor * 12))]),
-                    ], undefined, "Clique/toque de novo para abrir A pagar / Fixos e Recorrentes.")}>
+                    ], undefined, "Clique/toque de novo para abrir Contas a pagar.")}>
                     <span className="flex items-baseline justify-between gap-3">
                       <span className="min-w-0"><span className="block truncate">🔁 {r.nome} ›</span>
                         <span className="text-xs text-sage">dia {r.dia} · {r.estado}{r.conta ? ` · ${r.conta}` : ""}

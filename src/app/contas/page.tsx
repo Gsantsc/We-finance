@@ -377,43 +377,65 @@ export default function ContasPage() {
             onSubmit={handleSalvar}
             className={editandoId ? "grid gap-3 sm:grid-cols-2" : "grid gap-3 card p-5 sm:grid-cols-4"}
           >
-            <input
-              required
-              placeholder={t("contas.nomePlaceholder")}
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              className="input sm:col-span-2"
-            />
-            <select
-              value={form.type}
-              onChange={(e) => setForm({ ...form, type: e.target.value })}
-              className="input"
-            >
-              {accountTypes.map((tipo) => (
-                <option key={tipo} value={tipo}>
-                  {accountTypeLabel[tipo] ? t(accountTypeLabel[tipo]) : tipo}
-                </option>
-              ))}
-            </select>
-            <select
-              value={form.entityId}
-              onChange={(e) => setForm({ ...form, entityId: e.target.value })}
-              className="input"
-            >
-              <option value="">{t("contas.semDivisao")}</option>
-              {entities.map((en) => (
-                <option key={en.id} value={en.id}>
-                  {en.name}
-                </option>
-              ))}
-            </select>
-            <CampoMoeda
-              placeholder={t("contas.saldoInicial")}
-              permitirNegativo
-              valor={form.balance}
-              aoMudar={(v) => setForm({ ...form, balance: v })}
-              className="input"
-            />
+            {/* UX-07: rotulo fixo acima de cada campo (o placeholder
+                some ao digitar e o campo ficava sem nome). */}
+            <label className="text-sm sm:col-span-2">
+              <span className="mb-1 block text-sage">Nome da conta ou cartão</span>
+              <input
+                required
+                placeholder={t("contas.nomePlaceholder")}
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                className="input w-full"
+              />
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Tipo</span>
+              <select
+                value={form.type}
+                onChange={(e) => setForm({ ...form, type: e.target.value })}
+                className="input w-full"
+              >
+                {accountTypes.map((tipo) => (
+                  <option key={tipo} value={tipo}>
+                    {accountTypeLabel[tipo] ? t(accountTypeLabel[tipo]) : tipo}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Divisão</span>
+              <select
+                value={form.entityId}
+                onChange={(e) => setForm({ ...form, entityId: e.target.value })}
+                className="input w-full"
+              >
+                <option value="">{t("contas.semDivisao")}</option>
+                {entities.map((en) => (
+                  <option key={en.id} value={en.id}>
+                    {en.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {/* UX-12: cartao de credito nao tem "saldo inicial" - quem
+                usa le aquilo como divida. No cartao o campo some e a
+                fatura nasce dos lancamentos; nas contas segue o saldo. */}
+            {form.type !== "CARTAO" && (
+              <label className="text-sm">
+                <span className="mb-1 block text-sage">{t("contas.saldoInicial")}</span>
+                <CampoMoeda
+                  ajudaCentavos
+                  permitirNegativo
+                  valor={form.balance}
+                  aoMudar={(v) => setForm({ ...form, balance: v })}
+                  className="input w-full"
+                />
+                <span className="mt-1 block text-xs text-sage">
+                  Quanto a conta tem hoje. Pode ser negativo se ela já começa devendo.
+                </span>
+              </label>
+            )}
             {form.type === "CARTAO" && (
               <>
                 <p className={`text-sm text-sage ${editandoId ? "sm:col-span-2" : "sm:col-span-4"}`}>
@@ -423,6 +445,7 @@ export default function ContasPage() {
                 <label className="text-sm">
                   <span className="mb-1 block text-sage">{t("contas.limiteCartao")}</span>
                   <CampoMoeda
+                    ajudaCentavos
                     valor={form.cardLimit}
                     aoMudar={(v) => setForm({ ...form, cardLimit: v })}
                     className="input w-full"

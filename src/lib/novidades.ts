@@ -1,6 +1,6 @@
 // Novidades por versao mostradas no sininho DEPOIS dos vencimentos:
 // vencido/proximos 7 dias sempre vem primeiro (prioridade do Cleyton,
-// regra do Meu Controle). O badge do sino continua contando so
+// regra da casa). O badge do sino continua contando so
 // vencimentos; novidade nao lida ganha um pontinho discreto.
 
 export const VERSAO_ATUAL = "3.0.0";
@@ -29,9 +29,9 @@ export const NOVIDADES_3_0: Novidade[] = [
       "Tocar em conta, cartão, cofrinho ou em qualquer linha do extrato abre a folha de detalhe por cima, explicando onde o valor entra nos números. Editar também abre sobreposto no local — nada volta para o topo da página.",
   },
   {
-    titulo: "Cálculos espelho do Meu Controle",
+    titulo: "Números que batem com o banco",
     texto:
-      "Disponível = contas sem cofrinho − pendentes − faturas; cofrinho fora do disponível e dentro do patrimônio; transferência e pagamento de fatura fora do resultado do mês; fatura completa sempre; compra no dia do fechamento cai na fatura seguinte; resto do parcelado nas primeiras parcelas.",
+      "O saldo disponível já desconta o que está pendente e as faturas do cartão, para você saber quanto pode gastar de verdade. O cofrinho fica fora do disponível (é dinheiro guardado), transferência entre suas contas e pagamento de fatura não inflam o resultado do mês, e a fatura vem sempre completa, com todos os itens.",
   },
   {
     titulo: "Start de controle (D0)",
@@ -84,9 +84,9 @@ export const NOVIDADES_3_0: Novidade[] = [
       "Extrato em grade fixa compacta sem campo sobrepondo outro, agrupado por dia e decrescente; fatura completa no Extrato/PDF/CSV; PDF profissional de extrato/fatura com cabeçalho, cards, composição conferida, gráfico de categorias, segregação por contas/cartões, pagos/pendentes e dias, fontes embutidas e compartilhamento pelo celular; Mais agrupado com busca e ícones; Ajustes em grupos recolhidos com +; tema claro/escuro/automático; PIN/Face ID; tour de primeiro acesso; Adicionar app no fim do Mais e da barra lateral.",
   },
   {
-    titulo: "Base WeFinance mantida",
+    titulo: "Tudo o que você já usava, no lugar",
     texto:
-      "Casa e divisões (Casa/Pessoal/PJ), colaboração com convite, isolamento entre casas (RLS), metas, limites, regras de categorização, reparo assistido de importação e contador anônimo de ativação desligável seguem como estavam — a 3.0 junta as ideias do Meu Controle com as do WeFinance.",
+      "Divisões Casa/Pessoal/PJ, convite para outras pessoas da casa, cada casa só enxerga os próprios dados, metas, limites, categorias automáticas, reparo assistido de importação e o contador anônimo de uso (desligável em Minha casa) seguem como estavam.",
   },
 ];
 

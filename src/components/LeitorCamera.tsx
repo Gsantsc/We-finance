@@ -474,6 +474,7 @@ export default function LeitorCamera({
               <div className="space-y-1.5">
                 <label htmlFor="leitor-valor" className="eyebrow">Valor</label>
                 <CampoMoeda
+                  ajudaCentavos
                   id="leitor-valor"
                   valor={form.valor}
                   aoMudar={(v) => setForm({ ...form, valor: v })}

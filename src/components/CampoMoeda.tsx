@@ -26,16 +26,28 @@ type Props = Omit<
   aoMudar: (valorCanonico: string) => void;
   /** Saldo pode ser negativo de verdade; gasto/receita nao (sinal vem do tipo). */
   permitirNegativo?: boolean;
+  /**
+   * UX-02: a mascara anda pelos centavos e quem digita "4000" esperando
+   * quatro mil reais ve R$ 40,00 sem ninguem avisar. Com esta opcao o
+   * campo mostra a explicacao fixa logo abaixo dele.
+   */
+  ajudaCentavos?: boolean;
 };
+
+/** Texto do aviso da mascara de centavos (UX-02). */
+export const AJUDA_CENTAVOS =
+  "Digite só os números: os centavos entram sozinhos (4000 vira R$ 40,00).";
 
 export default function CampoMoeda({
   valor,
   aoMudar,
   permitirNegativo = false,
+  ajudaCentavos = false,
   placeholder,
+  className,
   ...resto
 }: Props) {
-  return (
+  const campo = (
     <input
       {...resto}
       type="text"
@@ -46,6 +58,14 @@ export default function CampoMoeda({
       onChange={(e) =>
         aoMudar(canonicoDosCentavos(centavosDoTextoCampo(e.target.value, permitirNegativo)))
       }
+      className={ajudaCentavos ? `${className ?? ""} w-full`.trim() : className}
     />
+  );
+  if (!ajudaCentavos) return campo;
+  return (
+    <span className="block min-w-0">
+      {campo}
+      <span className="mt-1 block text-xs font-normal text-sage">{AJUDA_CENTAVOS}</span>
+    </span>
   );
 }

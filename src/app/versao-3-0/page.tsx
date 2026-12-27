@@ -5,7 +5,7 @@ import LogoWe from "@/components/LogoWe";
 export const metadata = {
   title: `WeFinance ${VERSAO_ATUAL} — o que mudou`,
   description:
-    "Documentação da versão 3.0 do WeFinance: ideias do Meu Controle Financeiro juntas com as ideias do WeFinance.",
+    "Documentação da versão 3.0 do WeFinance: o que mudou para você, em linguagem simples.",
 };
 
 export default function Versao30() {
@@ -14,16 +14,16 @@ export default function Versao30() {
       <LogoWe variante="fundo-claro" className="h-9 w-auto" />
       <p className="eyebrow mt-5">WeFinance · versão {VERSAO_ATUAL}</p>
       <h1 className="mt-2 font-serif text-3xl leading-tight">
-        A 3.0 junta as ideias do Meu Controle Financeiro com as ideias do
-        WeFinance
+        A 3.0 deixa o WeFinance mais simples de usar, no celular e no
+        computador
       </h1>
       <p className="mt-4 text-sm leading-relaxed text-sage">
-        O comportamento de cálculos, faturas, cartões e lançamento que já
-        estava validado no Meu Controle foi aplicado aqui, mantendo a base
-        do WeFinance: casa e divisões, colaboração, isolamento entre casas,
-        metas, limites e a estrutura para assinatura. O que não fazia
-        sentido ou duplicava foi retirado da frente; nomes de menus viraram
-        linguagem do dia a dia.
+        Cálculos, faturas, cartões e lançamento foram refeitos para bater
+        com o banco e caber na rotina: saldo disponível de verdade, fatura
+        sempre completa e lançamento em poucos toques. A base continua a
+        mesma: casa e divisões, colaboração, isolamento entre casas, metas
+        e limites. O que não fazia sentido ou duplicava foi retirado da
+        frente; nomes de menus viraram linguagem do dia a dia.
       </p>
 
       <div className="mt-6 rounded-2xl border border-pine/10 bg-cream p-4">
@@ -34,7 +34,7 @@ export default function Versao30() {
           <li>Toque em conta, cartão, cofrinho e numa linha do extrato: tudo abre por cima.</li>
           <li>Lance uma despesa dividida e veja o pop-up de cobrança no WhatsApp.</li>
           <li>Abra o sininho: vencimentos primeiro, novidades da 3.0 depois.</li>
-          <li>Gere o extrato em PDF e importe um CSV/OFX de exemplo.</li>
+          <li>Gere o extrato em PDF e importe um extrato de exemplo.</li>
         </ol>
         <Link
           href="/login"

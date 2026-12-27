@@ -11,6 +11,7 @@ import AcoesDaLinha from "@/components/AcoesDaLinha";
 import FolhaDetalhe from "@/components/FolhaDetalhe";
 import { dataDeHojeSP, lerValorBR } from "@/lib/rules";
 import { metaComPrazoVencido, prazoDeMetaValido } from "@/lib/metas";
+import { frasePrevisaoMeta, previsaoMeta, ritmoMensalMeta } from "@/lib/metaPrevisao";
 import Money from "@/components/Money";
 import Modal from "@/components/Modal";
 
@@ -247,54 +248,70 @@ export default function MetasPage() {
             onSubmit={handleCreate}
             className={editandoId ? "grid gap-3 sm:grid-cols-2" : "grid gap-3 card p-5 sm:grid-cols-6"}
           >
-            <input
-              required
-              placeholder="Nome (ex: Viagem)"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              className="input sm:col-span-2"
-            />
-            <select
-              required
-              value={form.entityId}
-              onChange={(e) => setForm({ ...form, entityId: e.target.value })}
-              className="input"
-            >
-              <option value="" disabled>
-                Divisão
-              </option>
-              {entities.map((en) => (
-                <option key={en.id} value={en.id}>
-                  {en.name}
+            {/* UX-07: rotulo fixo acima de cada campo. */}
+            <label className="text-sm sm:col-span-2">
+              <span className="mb-1 block text-sage">Nome da meta</span>
+              <input
+                required
+                placeholder="Ex: Viagem"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                className="input w-full"
+              />
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Divisão</span>
+              <select
+                required
+                value={form.entityId}
+                onChange={(e) => setForm({ ...form, entityId: e.target.value })}
+                className="input w-full"
+              >
+                <option value="" disabled>
+                  Divisão
                 </option>
-              ))}
-            </select>
-            <CampoMoeda
-              required
-              placeholder="Objetivo"
-              valor={form.targetAmount}
-              aoMudar={(v) => setForm({ ...form, targetAmount: v })}
-              className="input"
-            />
-            <CampoMoeda
-              placeholder="Já guardado"
-              valor={form.currentAmount}
-              aoMudar={(v) => setForm({ ...form, currentAmount: v })}
-              className="input"
-            />
-            <CampoMoeda
-              placeholder="Investimento/mês"
-              valor={form.monthlyAmount}
-              aoMudar={(v) => setForm({ ...form, monthlyAmount: v })}
-              className="input"
-            />
-            <label className="flex items-center gap-2 text-sm text-sage sm:col-span-2">
-              Prazo (opcional)
+                {entities.map((en) => (
+                  <option key={en.id} value={en.id}>
+                    {en.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Objetivo (valor total)</span>
+              <CampoMoeda
+                ajudaCentavos
+                required
+                valor={form.targetAmount}
+                aoMudar={(v) => setForm({ ...form, targetAmount: v })}
+                className="input w-full"
+              />
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Já guardado</span>
+              <CampoMoeda
+                ajudaCentavos
+                valor={form.currentAmount}
+                aoMudar={(v) => setForm({ ...form, currentAmount: v })}
+                className="input w-full"
+              />
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Guardar por mês</span>
+              <CampoMoeda
+                ajudaCentavos
+                valor={form.monthlyAmount}
+                aoMudar={(v) => setForm({ ...form, monthlyAmount: v })}
+                className="input w-full"
+              />
+            </label>
+            <label className="text-sm text-sage sm:col-span-2">
+              <span className="mb-1 block">Prazo (opcional)</span>
               <input
                 type="date"
                 value={form.targetDate}
                 onChange={(e) => setForm({ ...form, targetDate: e.target.value })}
-                className="input"
+                className="input w-full"
               />
             </label>
             <button
@@ -322,8 +339,8 @@ export default function MetasPage() {
         </div>
 
         <p className="text-sm text-sage">
-          Junte dinheiro com um objetivo (viagem, reserva de emergencia, um bem). Use
-          "Guardar" para registrar quanto ja separou.
+          Junte dinheiro com um objetivo (viagem, reserva de emergência, um bem). Use
+          "Guardar" para registrar quanto já separou.
         </p>
 
         <ErroBanner mensagem={erro} />
@@ -355,7 +372,7 @@ export default function MetasPage() {
                 </div>
                 {concluida && (
                   <span className="rounded-full bg-pine/10 px-2.5 py-0.5 text-xs font-semibold text-pine">
-                    Concluida
+                    Concluída
                   </span>
                 )}
                 {/* BUG-07: meta antiga que venceu sem concluir ganha o selo. */}
@@ -395,8 +412,33 @@ export default function MetasPage() {
               </div>
               <div className="mt-1 flex items-center justify-between text-xs text-sage">
                 <span>{percent}%</span>
-                {g.targetDate && <span>ate {formatDateBR(g.targetDate)}</span>}
+                {g.targetDate && <span>até {formatDateBR(g.targetDate)}</span>}
               </div>
+
+              {/* UX-13: previsao pelo ritmo (planejado/mes ou aporte
+                  deste mes) e aviso quando o prazo nao fecha. */}
+              {(() => {
+                const ritmo = ritmoMensalMeta(g.monthlyAmount || 0, p?.contributedThisMonth ?? 0);
+                const prev = previsaoMeta({
+                  restante,
+                  ritmoMensal: ritmo,
+                  prazo: g.targetDate?.slice(0, 10) ?? null,
+                  hoje: dataDeHojeSP(),
+                });
+                if (!prev) return null;
+                return (
+                  <div className="mt-2 text-xs leading-relaxed">
+                    <p className="text-sage">{frasePrevisaoMeta(prev, ritmo)}</p>
+                    {prev.alcancaNoPrazo === false && (
+                      <p className="mt-1 rounded-lg bg-clay/10 px-2 py-1.5 font-medium text-clay">
+                        Nesse ritmo o prazo não fecha: faltariam{" "}
+                        <Money valor={prev.faltaNoPrazo} fluxo="neutro" semCor /> na data.
+                        Aumente o valor por mês ou ajuste o prazo.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="mt-4 flex items-center justify-between gap-3 text-sm">
                 <button
@@ -489,6 +531,7 @@ export default function MetasPage() {
               <label className="mt-4 block text-sm text-ink">
                 {modoAporte === "tirar" ? "Quanto tirar?" : "Quanto guardar?"}
                 <CampoMoeda
+                  ajudaCentavos
                   valor={valorGuardar}
                   aoMudar={(v) => {
                     setValorGuardar(v);

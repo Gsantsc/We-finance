@@ -96,7 +96,7 @@ describe("navegacao - busca do Mais", () => {
 
   it("rotas antigas acendem o item unico", () => {
     const item = ITENS_MAIS.find((i) => i.href === "/vencimentos")!;
-    expect(pt(item.label)).toBe("A pagar / Fixos e Recorrentes");
+    expect(pt(item.label)).toBe("Contas a pagar");
     for (const rota of ["/vencimentos", "/a-pagar", "/recorrencias"]) {
       expect(itemNavAtivo(item, rota)).toBe(true);
     }

@@ -524,7 +524,7 @@ export function PagarFaturaForm({
       </label>
       <label className="text-sm">
         <span className="mb-1 block text-sage">Valor (pode ser parte da fatura)</span>
-        <CampoMoeda valor={valor} aoMudar={setValor} className="input w-full" />
+        <CampoMoeda ajudaCentavos valor={valor} aoMudar={setValor} className="input w-full" />
       </label>
       <label className="text-sm">
         <span className="mb-1 block text-sage">Data do pagamento</span>

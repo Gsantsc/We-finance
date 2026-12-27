@@ -134,14 +134,16 @@ export default function OrcamentosPage() {
             onSubmit={handleCreate}
             className={editandoId ? "grid gap-3 sm:grid-cols-2" : "grid gap-3 card p-5 sm:grid-cols-4"}
           >
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Divisão</span>
             <select
               required
               value={form.entityId}
               onChange={(e) => setForm({ ...form, entityId: e.target.value })}
-              className="input"
+              className="input w-full"
             >
               <option value="" disabled>
-                Entidade
+                Divisão
               </option>
               {entities.map((en) => (
                 <option key={en.id} value={en.id}>
@@ -149,6 +151,9 @@ export default function OrcamentosPage() {
                 </option>
               ))}
             </select>
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Categoria</span>
             <select
               required
               value={form.categoryId}
@@ -164,13 +169,17 @@ export default function OrcamentosPage() {
                 </option>
               ))}
             </select>
+            </label>
+            <label className="text-sm">
+              <span className="mb-1 block text-sage">Limite do mês</span>
             <CampoMoeda
+              ajudaCentavos
               required
-              placeholder="Valor do mês"
               valor={form.amount}
               aoMudar={(v) => setForm({ ...form, amount: v })}
-              className="input"
+              className="input w-full"
             />
+            </label>
             <button
               type="submit"
               className="btn-primary"
@@ -214,14 +223,14 @@ export default function OrcamentosPage() {
               onClick={() => (showForm ? cancelarEdicao() : (setErroForm(""), setShowForm(true)))}
               className="btn-primary"
             >
-              {showForm ? "Cancelar" : "Novo orçamento"}
+              {showForm ? "Cancelar" : "Novo limite"}
             </button>
           </div>
         </div>
 
         <p className="text-sm text-sage">
-          Defina quanto pretende gastar por categoria no mes. O app compara com o que
-          ja foi gasto (a partir das transacoes daquela entidade e categoria).
+          Defina quanto pretende gastar por categoria no mês. O app compara com o que
+          já foi gasto (a partir das transações daquela divisão e categoria).
         </p>
 
         <ErroBanner mensagem={erro} />
@@ -258,7 +267,7 @@ export default function OrcamentosPage() {
                   <p className="text-xs text-sage">{b.entity?.name}</p>
                 </div>
                 <AcoesDaLinha
-                  tipo="o orçamento de"
+                  tipo="o limite de"
                   nome={b.category.name}
                   aoEditar={() => editar(b)}
                   aoApagar={() => remover(b.id)}
@@ -282,7 +291,7 @@ export default function OrcamentosPage() {
           ))}
           {budgets.length === 0 && (
             <p className="text-sm text-sage">
-              Nenhum orcamento neste mes. Crie um em "Novo orçamento".
+              Nenhum limite neste mês. Crie um em "Novo limite".
             </p>
           )}
         </div>

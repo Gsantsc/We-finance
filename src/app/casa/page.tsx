@@ -537,7 +537,7 @@ export default function CasaPage() {
                 {t("casa.baixarTudoJson")}
               </a>
               <p className="mt-1 text-xs text-sage">
-                Lançamentos, contas, metas, contas a pagar e orçamentos. Sem senhas.
+                Lançamentos, contas, metas, contas a pagar e limites. Sem senhas.
               </p>
 
               <div className="mt-6 border-t border-pine/10 pt-5">

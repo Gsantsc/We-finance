@@ -51,8 +51,8 @@ export default function TrocarSenhaPage() {
         <h1 className="mt-2 font-serif text-2xl text-ink">{primeiroAcesso ? "Crie a sua senha" : "Trocar a senha"}</h1>
         <p className="mt-1 text-sm text-sage">
           {primeiroAcesso
-            ? "Você entrou com a senha temporária. Escolha a definitiva: 8+ caracteres, com maiuscula, minuscula e numero. Ao salvar, você entra de novo com a senha nova — trocar a senha encerra as sessões abertas."
-            : "Confirme a senha atual e escolha a nova: 8+ caracteres, com maiuscula, minuscula e numero. Ao salvar, você entra de novo com a senha nova — trocar a senha encerra as sessões abertas."}
+            ? "Você entrou com a senha temporária. Escolha a definitiva: 8+ caracteres, com maiúscula, minúscula e número. Ao salvar, você entra de novo com a senha nova — trocar a senha encerra as sessões abertas."
+            : "Confirme a senha atual e escolha a nova: 8+ caracteres, com maiúscula, minúscula e número. Ao salvar, você entra de novo com a senha nova — trocar a senha encerra as sessões abertas."}
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">

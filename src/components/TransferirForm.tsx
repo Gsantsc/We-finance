@@ -213,6 +213,7 @@ export default function TransferirForm({
         <div className="space-y-1.5">
           <label htmlFor="valorTransf" className="eyebrow">Valor</label>
           <CampoMoeda
+            ajudaCentavos
             id="valorTransf"
             required
             valor={form.valor}

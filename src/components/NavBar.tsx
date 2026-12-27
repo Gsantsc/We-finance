@@ -7,6 +7,7 @@ import { signOut, useSession } from "next-auth/react";
 import SinoNotificacoes, { limparCacheSino } from "./SinoNotificacoes";
 import AvisoDesfazer from "./AvisoDesfazer";
 import SeloSalvo from "./SeloSalvo";
+import AvisoLancado from "./AvisoLancado";
 import AdicionarApp from "./AdicionarApp";
 import TemaToggle from "./TemaToggle";
 import NavIcon from "./NavIcons";
@@ -490,6 +491,7 @@ export default function NavBar() {
       )}
       <style>{`@media (min-width:1024px){ body{ padding-left:${sidebarAberta ? 14 : 4.25}rem; transition:padding-left .2s ease; } }`}</style>
       <AvisoDesfazer />
+      <AvisoLancado />
       <SeloSalvo />
     </>
   );

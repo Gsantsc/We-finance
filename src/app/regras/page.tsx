@@ -33,9 +33,9 @@ type Rule = {
 };
 
 const matchLabel: Record<Rule["matchType"], string> = {
-  contains: "contem",
-  starts_with: "comeca com",
-  regex: "regex",
+  contains: "contém",
+  starts_with: "começa com",
+  regex: "regex (avançado)",
 };
 
 export default function RegrasPage() {
@@ -43,6 +43,8 @@ export default function RegrasPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [erro, setErro] = useState("");
   const [form, setForm] = useState({ matchType: "contains", pattern: "", categoryId: "", priority: "0" });
+  // UX-16: "Regex" assusta quem nao programa - fica atras do modo avancado.
+  const [avancado, setAvancado] = useState(false);
   const [editandoId, setEditandoId] = useState<string | null>(null);
   const [catForm, setCatForm] = useState({ name: "", icon: "💸", isIncome: false, painelFatia: "" });
   const [editandoCatId, setEditandoCatId] = useState<string | null>(null);
@@ -50,6 +52,8 @@ export default function RegrasPage() {
   // Edita no MESMO formulario de cima, que ja esta na tela - abrir um segundo
   // lugar para editar seria pedir para a pessoa reaprender o layout.
   function editar(r: Rule) {
+    // Regra regex existente: abre ja no modo avancado, senao a opcao some.
+    if (r.matchType === "regex") setAvancado(true);
     setEditandoId(r.id);
     setForm({
       matchType: r.matchType,
@@ -157,10 +161,11 @@ export default function RegrasPage() {
             value={form.matchType}
             onChange={(e) => setForm({ ...form, matchType: e.target.value })}
             className="input sm:col-span-1"
+            aria-label="Como o texto casa"
           >
-            <option value="contains">Contem</option>
-            <option value="starts_with">Comeca com</option>
-            <option value="regex">Regex</option>
+            <option value="contains">Contém</option>
+            <option value="starts_with">Começa com</option>
+            {avancado && <option value="regex">Regex (avançado)</option>}
           </select>
           <input
             required
@@ -183,6 +188,18 @@ export default function RegrasPage() {
           <button type="submit" className="btn-primary sm:col-span-1">
             {editandoId ? "Salvar" : "Criar"}
           </button>
+          <label className="flex items-center gap-2 text-sm text-sage sm:col-span-2">
+            <input
+              type="checkbox"
+              checked={avancado}
+              onChange={(e) => {
+                setAvancado(e.target.checked);
+                if (!e.target.checked && form.matchType === "regex")
+                  setForm({ ...form, matchType: "contains" });
+              }}
+            />
+            Avançado
+          </label>
           {editandoId && (
             <button type="button" onClick={cancelarEdicao} className={`btn-ghost ${editandoId ? "sm:col-span-2" : "sm:col-span-6"}}`}>
               Cancelar edição
@@ -274,7 +291,7 @@ export default function RegrasPage() {
               <div key={r.id} className={`flex flex-wrap items-center gap-3 px-5 py-3.5 ${r.active ? "" : "opacity-50"}`}>
                 <div className="min-w-0 flex-1">
                   <p className="text-sm text-ink">
-                    Descricao <span className="text-sage">{matchLabel[r.matchType]}</span>{" "}
+                    Descrição <span className="text-sage">{matchLabel[r.matchType]}</span>{" "}
                     <strong>&ldquo;{r.pattern}&rdquo;</strong>{" "}
                     <span className="text-sage">→</span>{" "}
                     {cat ? `${cat.icon} ${cat.name}` : "categoria removida"}
@@ -352,7 +369,7 @@ export default function RegrasPage() {
 
         <p className="text-sm text-sage">
           Dica: importe uma planilha em{" "}
-          <Link href="/importar-extrato" className="link-honey">Importar CSV</Link> e as regras
+          <Link href="/importar-extrato" className="link-honey">Importar extrato</Link> e as regras
           categorizam tudo de uma vez.
         </p>
       </main>

@@ -4,7 +4,8 @@ import DivisaoForm, { payloadDivisao, type ParticipanteForm } from "./DivisaoFor
 import TransferirForm from "./TransferirForm";
 import ErroBanner from "./ErroBanner";
 import { getJson, postJson, mensagemDeErro } from "@/lib/http";
-import { dataDeHojeSP, lerValorBR, resumirParcelamento, installmentPlanCents } from "@/lib/rules";
+import { dataDeHojeSP, lerValorBR, resumirParcelamento, installmentPlanCents, modoPadraoDaCategoria } from "@/lib/rules";
+import { avisarLancado, textoConfirmacaoLancamento } from "@/lib/confirmacao";
 import { faturaDoLancamento, previaParcelasCartao } from "@/lib/cartao";
 import { formatDateBR } from "@/lib/formato";
 import { t, mesPorExtenso, type ChaveI18n } from "@/lib/i18n";
@@ -38,6 +39,12 @@ export default function LancamentoForm({contaInicialId="",aoSalvar,duasColunas=f
  const carregarListas=useCallback(async()=>{setCarregandoListas(true);const [a,c]=await Promise.allSettled([getJson<ContaLancamento[]>("/api/contas"),getJson<Categoria[]>("/api/categorias")]);const falhas:string[]=[];if(a.status==="fulfilled")setContas(a.value);else falhas.push("as contas e cartões");if(c.status==="fulfilled")setCategorias(c.value);else falhas.push("as categorias");setErroCarga(falhas.length?`Não consegui carregar ${falhas.join(", ")}. Isso não quer dizer que esteja vazio.`:"");setCarregandoListas(false);},[]);
  useEffect(()=>{carregarListas();},[carregarListas]);
  useEffect(()=>{if(contaInicialId)setForm(f=>({...f,accountId:contaInicialId}));},[contaInicialId]);
+ // UX-03: Emprestimo/Financiamento/Consorcio ja nascem parcelados com
+ // "valor de cada parcela" - dividir o valor nesses casos esta errado.
+ function escolherCategoria(c:Categoria){
+  const fixo=modoPadraoDaCategoria(c.name)==="fixed";
+  setForm(f=>({...f,categoryId:c.id,...(fixo&&tipo==="despesa"?{modoParcela:"fixed" as const,parcelas:f.parcelas==="1"?"2":f.parcelas}:{})}));
+ }
  const conta=contas.find(a=>a.id===form.accountId);
  const valor=lerValorBR(form.amount)??0;
  // Parcelado e' so' despesa (receita parcelada virava gasto no servidor).
@@ -55,7 +62,12 @@ export default function LancamentoForm({contaInicialId="",aoSalvar,duasColunas=f
   if(parcelas>1&&form.modoParcela==="split"&&cents<parcelas){setErro(t("lancar.erroParcelaMinima"));return;}
   setSalvando(true);
   try{
-   await postJson("/api/transacoes",{accountId:form.accountId,categoryId:form.categoryId||null,description:form.description,amount:tipo==="despesa"?-cents/100:cents/100,date:form.date,pago:conta?.type==="CARTAO"?undefined:form.pago,divisao:tipo==="despesa"?payloadDivisao(dividir,participantes):null,...(parcelas>1?{installments:parcelas,installmentMode:form.modoParcela}:{})});
+   const r:any=await postJson("/api/transacoes",{accountId:form.accountId,categoryId:form.categoryId||null,description:form.description,amount:tipo==="despesa"?-cents/100:cents/100,date:form.date,pago:conta?.type==="CARTAO"?undefined:form.pago,divisao:tipo==="despesa"?payloadDivisao(dividir,participantes):null,...(parcelas>1?{installments:parcelas,installmentMode:form.modoParcela}:{})});
+   // Parcelado devolve {groupId,...} sem um id unico: sem Desfazer/Editar.
+   const criadoId=parcelas>1?"":(r?.id??""); const criadoTipoApi=tipo==="despesa"?"expense":"income";
+   // UX-06: confirmacao com o que foi lancado + Desfazer/Editar na faixa.
+   const totalLancado=parcelasCents?parcelasCents.reduce((a,b)=>a+b,0)/100:Math.abs(valor);
+   avisarLancado({texto:textoConfirmacaoLancamento(tipo,brl(totalLancado),parcelas),...(criadoId?{id:criadoId,tipoApi:criadoTipoApi}:{})});
    const payloadDiv=payloadDivisao(dividir,participantes);
    if(tipo==="despesa"&&payloadDiv){
     const totalCents=parcelasCents?parcelasCents.reduce((a,b)=>a+b,0):cents;
@@ -76,19 +88,19 @@ export default function LancamentoForm({contaInicialId="",aoSalvar,duasColunas=f
   <form onSubmit={salvar} className={duasColunas?"card grid gap-4 p-5 lg:grid-cols-2 lg:gap-x-6":"card space-y-4 p-5"}>
    <div className={duasColunas?"lg:col-span-2":undefined}><label className="eyebrow" htmlFor="lf-valor">{t("lancar.quantoFoi")}</label>
     <div className="rounded-xl border border-pine/15 bg-white/70 px-4 py-3">
-    <CampoMoeda id="lf-valor" required autoFocus valor={form.amount} aoMudar={v=>setForm({...form,amount:v})} className="w-full bg-transparent font-serif text-4xl text-ink tnum focus:outline-none"/></div>
+    <CampoMoeda ajudaCentavos id="lf-valor" required autoFocus valor={form.amount} aoMudar={v=>setForm({...form,amount:v})} className="w-full bg-transparent font-serif text-4xl text-ink tnum focus:outline-none"/></div>
     <div className="mt-2 flex gap-2">{[10,50,100].map(v=><button key={v} type="button" onClick={()=>setForm(f=>({...f,amount:((lerValorBR(f.amount)??0)+v).toFixed(2)}))} className="chip bg-pine/[0.06] text-pine">+{v}</button>)}</div>
    </div>
    <div><label className="eyebrow" htmlFor="lf-desc">{tipo==="receita"?t("lancar.deOndeVeio"):t("lancar.comOQue")}</label>
    <input id="lf-desc" required placeholder={tipo==="receita"?t("lancar.exSalario"):t("lancar.exMercado")} value={form.description} onChange={e=>setForm({...form,description:e.target.value})} className="input"/></div>
    <>
-   <div className={`flex flex-wrap gap-1.5 ${duasColunas?"lg:col-span-2":""}`} aria-label={t("lancar.categoriasRapidasAria")}>{cats.slice(0,10).map(c=><button key={c.id} type="button" onClick={()=>setForm({...form,categoryId:c.id})} className={`chip ${form.categoryId===c.id?"bg-pine text-cream":"bg-pine/[0.06] text-ink/75"}`}>{c.icon} {c.name}</button>)}<NovaCategoriaRapida isIncome={tipo==="receita"} aoCriar={c=>{setCategorias(cs=>cs.some(x=>x.id===c.id)?cs:[...cs,c]);setForm(f=>({...f,categoryId:c.id}));}}/></div>
+   <div className={`flex flex-wrap gap-1.5 ${duasColunas?"lg:col-span-2":""}`} aria-label={t("lancar.categoriasRapidasAria")}>{cats.slice(0,10).map(c=><button key={c.id} type="button" onClick={()=>escolherCategoria(c)} className={`chip ${form.categoryId===c.id?"bg-pine text-cream":"bg-pine/[0.06] text-ink/75"}`}>{c.icon} {c.name}</button>)}<NovaCategoriaRapida isIncome={tipo==="receita"} aoCriar={c=>{setCategorias(cs=>cs.some(x=>x.id===c.id)?cs:[...cs,c]);escolherCategoria(c);}}/></div>
    <div className={`grid gap-3 sm:grid-cols-2 ${duasColunas?"lg:col-span-2":""}`}>
     <div><label className="eyebrow" htmlFor="lf-data">{t("comum.data")}</label><input id="lf-data" type="date" required value={form.date} onChange={e=>setForm({...form,date:e.target.value})} className="input"/></div>
     <div><label className="eyebrow" htmlFor="lf-conta">{t("lancar.contaOuCartao")}</label>
      <select id="lf-conta" required value={form.accountId} onChange={e=>setForm({...form,accountId:e.target.value})} className="input"><option value="" disabled>{t("comum.escolher")}</option><OpcoesContasAgrupadas contas={tipo==="receita"?contas.filter(c=>c.type!=="CARTAO"):contas}/></select></div>
    </div>
-   {conta?.type!=="CARTAO"&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.pago} onChange={e=>setForm({...form,pago:e.target.checked})}/> {parcelas>1?t("lancar.primeiraParcelaPaga"):t("lancar.jaPago")}</label>}
+   {conta?.type!=="CARTAO"&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.pago} onChange={e=>setForm({...form,pago:e.target.checked})}/> {tipo==="receita"?t("lancar.jaRecebi"):parcelas>1?t("lancar.primeiraParcelaPaga"):t("lancar.jaPago")}</label>}
    {tipo==="despesa"&&<fieldset><legend className="eyebrow">{t("lancar.aVistaOuParcelado")}</legend>
     <div className="mt-1 flex flex-wrap items-center gap-3 text-sm">
      <label className="flex gap-2"><input type="radio" checked={parcelas===1} onChange={()=>setForm({...form,parcelas:"1"})}/> {t("lancar.aVista")}</label>

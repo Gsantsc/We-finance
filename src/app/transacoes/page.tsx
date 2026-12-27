@@ -145,6 +145,9 @@ function TransacoesLista() {
   const [editando, setEditando] = useState<Transaction | null>(null);
   const [detalhe, setDetalhe] = useState<Transaction | null>(null);
   const [editarAberto, setEditarAberto] = useState(false);
+  // UX-01: exportacao nao mora mais aberta na pagina - abre numa
+  // folha pelo botao Exportar, e a lista fica logo abaixo da busca.
+  const [exportando, setExportando] = useState(false);
   const pedidoRef = useRef(0);
 
   const qsBase = (verTudo ? "" : `&mes=${mes}`) + queryDosFiltros(filtros);
@@ -443,7 +446,7 @@ function TransacoesLista() {
           <h1 className="font-serif text-3xl text-ink">{tr("nav.extrato")}</h1>
           <div className="flex flex-wrap items-center gap-2">
             <Link href="/categorias" className="btn-ghost">{tr("nav.categorias")}</Link>
-            <a href="#exportar-extrato" className="btn-ghost">Exportar ↓</a>
+            <button type="button" onClick={() => setExportando(true)} className="btn-ghost">Exportar ↓</button>
             <Link href="/importar-extrato" className="btn-ghost">{tr("nav.importarExtrato")}</Link>
             <Link href="/novo?modo=transferir" className="btn-ghost">{tr("comum.transferir")}</Link>
             <button onClick={() => setLancando(true)} className="btn-primary">
@@ -506,7 +509,7 @@ function TransacoesLista() {
               type="button"
               onClick={() => setFiltrosAbertos((v) => !v)}
               aria-expanded={filtrosAbertos}
-              className="btn-ghost shrink-0 lg:hidden"
+              className="btn-ghost shrink-0"
             >
               Filtros{filtrosAtivos > 0 ? ` (${filtrosAtivos})` : ""}{" "}
               <span aria-hidden="true">{filtrosAbertos ? "−" : "+"}</span>
@@ -525,7 +528,7 @@ function TransacoesLista() {
             </div>
           )}
 
-          <div className={`${filtrosAbertos ? "block" : "hidden"} border-t border-pine/8 px-4 py-4 lg:block`}>
+          <div className={`${filtrosAbertos ? "block" : "hidden"} border-t border-pine/8 px-4 py-4`}>
             {erroFiltros && (
               <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-clay/25 bg-clay/8 px-3 py-2 text-sm text-clay">
                 <span>⚠ {erroFiltros}</span>
@@ -619,20 +622,10 @@ function TransacoesLista() {
               </label>
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs leading-relaxed text-sage">
-                <p>
-                  <strong className="text-ink">Como os filtros funcionam:</strong> todos valem
-                  juntos (E) e recortam a lista e a exportação nos modos Geral, Conta e Cartão.
-                  Busca acha por descrição/categoria, sem acento. Conta ou cartão limita a uma
-                  origem. Tipo separa despesa, receita, transferência e estorno. Valor de/até é
-                  faixa pelo valor absoluto, sem sinal.
-                </p>
-                <p className="mt-1">
-                  Pago ou pendente: pendente é o que ainda não moveu dinheiro (boleto a pagar,
-                  receita a receber). Compra no cartão já está na fatura — pendente é a fatura,
-                  em A pagar. <strong className="text-ink">Nenhum filtro corta a Fatura completa.</strong>
-                </p>
-              </div>
+              <p className="text-xs leading-relaxed text-sage">
+                Os filtros valem juntos e recortam a lista e a exportação.{" "}
+                <strong className="text-ink">Nenhum filtro corta a Fatura completa.</strong>
+              </p>
               {filtrosAtivos > 0 && (
                 <button type="button" onClick={limparFiltros} className="btn-ghost shrink-0 text-sm">
                   Limpar filtros
@@ -643,12 +636,12 @@ function TransacoesLista() {
         </section>
 
 
-        {/* Exportar claro: 4 modos, cada um explicado, com previa de
-            contagem/total antes de gerar. Fatura completa ignora
-            periodo e filtros - todos os itens, total oficial. */}
-        <section id="exportar-extrato" className="card scroll-mt-24 px-4 py-4" aria-label="Exportar extrato">
-          <h2 className="font-serif text-xl text-ink">Exportar extrato</h2>
-          <p className="mt-1 text-sm text-sage">
+        {/* Exportar (UX-01): folha aberta pelo botao Exportar. 4 modos,
+            cada um explicado, com previa de contagem/total antes de
+            gerar. Fatura completa ignora periodo e filtros. */}
+        {exportando && (
+        <FolhaDetalhe eyebrow="Extrato" titulo="Exportar extrato" aoFechar={() => setExportando(false)}>
+          <p className="text-sm text-sage">
             Escolha o que vai no arquivo. A prévia abaixo mostra quantos itens e qual total
             saem, antes de gerar.
           </p>
@@ -817,7 +810,8 @@ function TransacoesLista() {
               </button>
             )}
           </div>
-        </section>
+        </FolhaDetalhe>
+        )}
 
         {/* Total do recorte inteiro (não só da página), conferindo com a
             lista filtrada. Enquanto recarrega ou se falhou, nenhum zero

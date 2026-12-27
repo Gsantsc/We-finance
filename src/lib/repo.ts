@@ -2012,6 +2012,7 @@ async function shapeTransaction(row: Row): Promise<Row> {
     source: row.source,
     installmentNumber: row.installment_number,
     installmentTotal: row.installment_total,
+    installmentGroupId: row.installment_group_id ?? null,
     notes: row.notes,
     account: account ? await shapeAccount(account) : null,
     category: category
@@ -2040,6 +2041,7 @@ function shapeJoinedTransaction(r: Row): Row {
     source: r.source,
     installmentNumber: r.installment_number,
     installmentTotal: r.installment_total,
+    installmentGroupId: r.installment_group_id ?? null,
     notes: r.notes,
     divisoes: r.divisoes ?? [],
     account: {
@@ -6854,7 +6856,6 @@ export async function estadoSetup(householdId: string, userId?: string): Promise
   const dispensado = casa[0]?.setup_dismissed_at != null;
   const nContas = Number(contas[0]?.n ?? 0);
   const nLancamentos = Number(contagens[0]?.n_lancamentos ?? 0);
-  const casaNova = nContas === 0 || nLancamentos === 0;
   // Sem userId (chamadas internas), a Pessoal de qualquer membro conta.
   const falta = userId
     ? oQueFaltaDivisoesPadrao(divisoes, userId)
@@ -6864,19 +6865,23 @@ export async function estadoSetup(householdId: string, userId?: string): Promise
       };
   const divisoesFaltando = falta.casa || falta.pessoal;
 
+  const passos = [
+    { id: "divisoes", feito: !divisoesFaltando },
+    { id: "conta", feito: nContas > 0 },
+    { id: "cartao", feito: Number(cartoes[0]?.n ?? 0) > 0 },
+    { id: "lancamento", feito: nLancamentos > 0 },
+    { id: "convite", feito: Number(membros[0]?.n ?? 0) > 1 },
+    { id: "limites", feito: Number(limites[0]?.n ?? 0) > 0 },
+  ];
   return {
-    mostrar: (casaNova || divisoesFaltando) && !concluido && !dispensado,
+    // UX-15: o card fica ate TODOS os passos estarem feitos (ou a
+    // pessoa concluir/dispensar). Antes ele sumia assim que existia
+    // conta + lancamento, com convite/limites pendentes.
+    mostrar: passos.some((p) => !p.feito) && !concluido && !dispensado,
     concluido,
     dispensado,
     divisoes: { casa: !falta.casa, pessoal: !falta.pessoal },
-    passos: [
-      { id: "divisoes", feito: !divisoesFaltando },
-      { id: "conta", feito: nContas > 0 },
-      { id: "cartao", feito: Number(cartoes[0]?.n ?? 0) > 0 },
-      { id: "lancamento", feito: nLancamentos > 0 },
-      { id: "convite", feito: Number(membros[0]?.n ?? 0) > 1 },
-      { id: "limites", feito: Number(limites[0]?.n ?? 0) > 0 },
-    ],
+    passos,
   };
 }
 

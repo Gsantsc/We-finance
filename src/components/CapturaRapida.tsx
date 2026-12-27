@@ -273,7 +273,7 @@ export default function CapturaRapida({
           dueDay: dia,
           recurring: true,
         });
-        aoSalvar("Recorrência criada. Ela fica em A pagar / Fixos e Recorrentes e entra nos vencimentos todo mês. ✓");
+        aoSalvar("Recorrência criada. Ela fica em Contas a pagar e entra nos vencimentos todo mês. ✓");
       } else {
         if (!form.accountId) {
           setErro("Escolha a conta do lançamento.");
@@ -395,6 +395,7 @@ export default function CapturaRapida({
             <div className="space-y-1.5">
               <label htmlFor="cap-valor" className="eyebrow">Valor</label>
               <CampoMoeda
+                ajudaCentavos
                 id="cap-valor"
                 valor={form.valor}
                 aoMudar={(v) => setForm({ ...form, valor: v })}
