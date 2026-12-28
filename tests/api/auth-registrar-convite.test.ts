@@ -25,6 +25,8 @@ import {
   registrarEntradaPendente,
 } from "@/lib/repo";
 import { POST } from "@/app/api/auth/registrar/route";
+import { sendConviteDefinirSenhaEmail } from "@/lib/email";
+import bcrypt from "bcryptjs";
 
 const URL = "http://localhost/api/auth/registrar";
 const CONVITE = "aabbccddeeff0011";
@@ -37,7 +39,7 @@ function postRequest(body: unknown) {
   });
 }
 
-const cadastro = { tipo: "UNICA", name: "Bia", email: "bia@exemplo.com", inviteCode: CONVITE };
+const cadastro = { tipo: "UNICA", name: "Bia", email: "bia@exemplo.com", inviteCode: CONVITE, password: "SenhaForte1" };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -85,6 +87,41 @@ describe("cadastro por convite de casa (com expiracao)", () => {
     expect(consumirConviteDaCasa).toHaveBeenCalledWith(CONVITE);
     // ...e o dono precisa aprovar antes de a pessoa ver a casa.
     expect(registrarEntradaPendente).toHaveBeenCalledWith("casa-1", "u-bia");
+  });
+
+  it("senha na tela: hash da senha dela, sem token nem email, sem troca forcada", async () => {
+    vi.mocked(findHouseholdByInviteCode).mockResolvedValue({ id: "casa-1" } as any);
+    vi.mocked(countHouseholdMembers).mockResolvedValue(1);
+    const res = await POST(postRequest(cadastro));
+    expect(res.status).toBe(200);
+    const arg = vi.mocked(createPendingUser).mock.calls[0][0] as any;
+    expect(arg.mustChangePassword).toBe(false);
+    await expect(bcrypt.compare("SenhaForte1", arg.passwordHash)).resolves.toBe(true);
+    // Nenhum email no caminho do convite: e' o ponto da mudanca.
+    expect(createPasswordResetToken).not.toHaveBeenCalled();
+    expect(sendConviteDefinirSenhaEmail).not.toHaveBeenCalled();
+    const corpo = await res.json();
+    expect(corpo.message).toContain("quando quem te convidou aprovar");
+  });
+
+  it("convite sem senha na tela: 400 e nenhum usuario criado", async () => {
+    const { password, ...semSenha } = cadastro;
+    const res = await POST(postRequest(semSenha));
+    expect(res.status).toBe(400);
+    expect(createPendingUser).not.toHaveBeenCalled();
+  });
+
+  it("senha fraca no convite: 400", async () => {
+    const res = await POST(postRequest({ ...cadastro, password: "fraca" }));
+    expect(res.status).toBe(400);
+    expect(createPendingUser).not.toHaveBeenCalled();
+  });
+
+  it("senha na tela SEM convite: 400 (cadastro comum segue pelo email)", async () => {
+    const { inviteCode, ...semConvite } = cadastro;
+    const res = await POST(postRequest(semConvite));
+    expect(res.status).toBe(400);
+    expect(createPendingUser).not.toHaveBeenCalled();
   });
 
   it("SEG-05: casa cheia NAO consome o convite", async () => {

@@ -19,7 +19,7 @@ function RegistrarForm() {
   // individual - a outra pessoa ja esta la.
   const convite = useSearchParams().get("convite")?.trim().toLowerCase() || "";
   const [tipo, setTipo] = useState<"CASAL" | "UNICA">(convite ? "UNICA" : "CASAL");
-  const [form, setForm] = useState({ name: "", email: "", partnerName: "", partnerEmail: "" });
+  const [form, setForm] = useState({ name: "", email: "", partnerName: "", partnerEmail: "", password: "", passwordConfirm: "" });
   const [erro, setErro] = useState("");
   const [enviado, setEnviado] = useState("");
   const [enviando, setEnviando] = useState(false);
@@ -27,13 +27,17 @@ function RegistrarForm() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErro("");
+    if (convite && form.password !== form.passwordConfirm) {
+      setErro("As senhas não conferem.");
+      return;
+    }
     setEnviando(true);
     try {
       const res = await postJson<{ message: string }>("/api/auth/registrar", {
         tipo,
         name: form.name,
         email: form.email,
-        ...(convite ? { inviteCode: convite } : {}),
+        ...(convite ? { inviteCode: convite, password: form.password } : {}),
         ...(tipo === "CASAL"
           ? { partnerName: form.partnerName, partnerEmail: form.partnerEmail }
           : {}),
@@ -51,12 +55,14 @@ function RegistrarForm() {
       <div className="flex min-h-dvh items-center justify-center px-6 py-14">
         <div className="card w-full max-w-md animate-rise p-8 text-center">
           <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-pine/8 text-2xl">
-            ✉
+            {convite ? "✓" : "✉"}
           </div>
-          <h1 className="font-serif text-2xl text-ink">Confira o email</h1>
+          <h1 className="font-serif text-2xl text-ink">{convite ? "Conta criada" : "Confira o email"}</h1>
           <p className="mt-2 text-sm text-sage">{enviado}</p>
           <p className="mt-4 rounded-xl bg-honey/10 px-4 py-3 text-sm text-pine">
-            Cada pessoa recebe um <strong>link único</strong> no próprio e-mail para definir a sua senha. Ninguém entra com senha temporária.
+            {convite
+              ? "Você já definiu sua senha. Assim que quem te convidou aprovar sua entrada, entre com seu e-mail e senha."
+              : <>Cada pessoa recebe um <strong>link único</strong> no próprio e-mail para definir a sua senha. Ninguém entra com senha temporária.</>}
           </p>
           <Link href="/login" className="btn-primary mt-6 w-full">
             Ir para o login
@@ -116,6 +122,24 @@ function RegistrarForm() {
                 onChange={(e) => setForm({ ...form, email: e.target.value })} className="input" />
             </div>
 
+            {convite && (
+              <>
+                <div className="space-y-1.5">
+                  <label htmlFor="password" className="eyebrow">Crie sua senha</label>
+                  <input id="password" type="password" required autoComplete="new-password"
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })} className="input" />
+                  <p className="text-xs text-sage">Mínimo 8 caracteres, com maiúscula, minúscula e número.</p>
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="passwordConfirm" className="eyebrow">Repita a senha</label>
+                  <input id="passwordConfirm" type="password" required autoComplete="new-password"
+                    value={form.passwordConfirm}
+                    onChange={(e) => setForm({ ...form, passwordConfirm: e.target.value })} className="input" />
+                </div>
+              </>
+            )}
+
             {tipo === "CASAL" && (
               <div className="space-y-4 rounded-xl border border-pine/10 bg-pine/[0.03] p-4">
                 <p className="eyebrow text-honey-deep">Parceiro(a)</p>
@@ -133,7 +157,9 @@ function RegistrarForm() {
             )}
 
             <p className="text-xs leading-relaxed text-sage">
-              {tipo === "CASAL"
+              {convite
+                ? "Sua entrada fica pendente até quem te convidou aprovar. Guarde sua senha: por enquanto, não há recuperação por e-mail para quem entra por convite."
+                : tipo === "CASAL"
                 ? "Vocês dois recebem, cada um no próprio e-mail, um link único para definir a sua senha."
                 : "Você recebe no seu e-mail um link único para definir a sua senha."}
             </p>
