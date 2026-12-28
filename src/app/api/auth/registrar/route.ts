@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
 import { handle, readJson, validate, ApiError } from "@/lib/api";
-import { registerSchema } from "@/lib/schemas";
+import { registerSchema, SENHA_PROIBIDA } from "@/lib/schemas";
 import {
   createPendingUser,
   createHousehold,
@@ -38,10 +38,14 @@ function emailPermitido(email: string): boolean {
 }
 
 // Cadastro de conta CASAL (titular + parceiro(a)) ou UNICA (so o titular).
-// Ninguem nasce com senha conhecida: cada pessoa recebe no proprio email
-// um link unico (hash no banco, 7 dias, uso unico) para definir a sua.
-// Antes era uma senha temporaria unica exibida na tela - quem soubesse o
-// email confirmado entrava primeiro e trocava a senha (Pacote 1).
+// Ninguem nasce com senha conhecida de terceiros: sem convite, cada pessoa
+// recebe no proprio email um link unico (hash no banco, 7 dias, uso unico)
+// para definir a sua. Com convite valido da casa, a pessoa define a senha
+// na propria tela do cadastro - o link do dono (uso unico, expira, entrada
+// pendente ate o dono aprovar) e' a credencial, e o email deixa de ser o
+// gargalo de quem foi convidado. Antes era uma senha temporaria unica
+// exibida na tela - quem soubesse o email confirmado entrava primeiro e
+// trocava a senha (Pacote 1).
 export async function POST(req: NextRequest) {
   return handle(async () => {
     // Cadastro dispara emails - sem limite viraria ferramenta de spam.
@@ -51,6 +55,10 @@ export async function POST(req: NextRequest) {
     }
 
     const body = validate(registerSchema, await readJson(req));
+
+    if (body.password && body.password === SENHA_PROIBIDA) {
+      throw new ApiError("Escolha outra senha.", 400);
+    }
 
     // Convite e' autorizacao por si so: quem ja esta dentro chamou. Sem esta
     // excecao, a allowlist de beta fechado mataria o convite de parceiro, que e'
@@ -94,10 +102,16 @@ export async function POST(req: NextRequest) {
     // confira ate a pessoa definir a dela pelo link do email.
     const hashSemSenha = () => bcrypt.hash(randomBytes(32).toString("hex"), 10);
 
+    // Com convite, o hash e' da senha que a pessoa acabou de definir na
+    // tela (schema garante password presente e forte nesse caminho) e nao
+    // ha troca forcada. Sem convite, segue o segredo aleatorio + email.
     const titular = await createPendingUser({
       name: body.name,
       email: body.email,
-      passwordHash: await hashSemSenha(),
+      passwordHash: body.inviteCode
+        ? await bcrypt.hash(body.password!, 10)
+        : await hashSemSenha(),
+      mustChangePassword: !body.inviteCode,
     });
 
     // Com convite valido, entra na casa que ja existe. Sem convite, cria a dela.
@@ -131,8 +145,12 @@ export async function POST(req: NextRequest) {
     // responder erro fazia a pessoa tentar de novo e receber "E-mail ja
     // cadastrado". O token fica gravado e a tela de entrada oferece
     // reenviar a confirmacao.
+    // Quem entrou por convite ja tem senha: nenhum token/email para ela.
+    // A conta ativa quando o dono aprovar (decidirEntradaPendente marca
+    // email_verified_at); ate la o login recusa e a casa nao aparece.
+    const pessoasSemSenha = body.inviteCode ? [] : pessoas;
     let emailEnviado = true;
-    for (const p of pessoas) {
+    for (const p of pessoasSemSenha) {
       // Convite unico por pessoa (7 dias, como o da migration 0041).
       const token = await createPasswordResetToken(p.user.id, ip, 7 * 24 * 60 * 60 * 1000);
       try {
@@ -148,7 +166,7 @@ export async function POST(req: NextRequest) {
       message: !emailEnviado
         ? "Conta criada. Não conseguimos enviar o e-mail agora — na tela de entrada, use \"Reenviar link para definir a senha\"."
         : body.inviteCode
-        ? "Conta criada. Abra o link do seu e-mail para definir sua senha; sua entrada na casa fica ativa quando quem te convidou aprovar."
+        ? "Conta criada com a sua senha. Sua entrada na casa fica ativa quando quem te convidou aprovar — aí é só entrar com seu e-mail e senha."
         : body.tipo === "CASAL"
         ? "Contas criadas. Cada um de vocês recebe no próprio e-mail um link único para definir a sua senha."
         : "Conta criada. Você recebe no seu e-mail um link único para definir sua senha.",

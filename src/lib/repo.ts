@@ -268,12 +268,15 @@ export async function createPendingUser(u: {
   name: string;
   email: string;
   passwordHash: string;
+  // Cadastro por convite define a senha na tela: nao ha troca forcada.
+  // Sem convite, nasce true (a senha so nasce pelo link do email).
+  mustChangePassword?: boolean;
 }): Promise<Row> {
   const existing = await getUserByEmail(u.email);
   if (existing) throw new ApiError("Email ja cadastrado", 409);
   const id = newId();
   await comAuth((tx) => tx`INSERT INTO users (id, name, email, password_hash, created_at, must_change_password)
-    VALUES (${id}, ${u.name}, ${u.email}, ${u.passwordHash}, ${nowIso()}, true)`);
+    VALUES (${id}, ${u.name}, ${u.email}, ${u.passwordHash}, ${nowIso()}, ${u.mustChangePassword ?? true})`);
   return (await getUserById(id))!;
 }
 
@@ -1088,6 +1091,31 @@ export async function decidirEntradaPendente(
   const pendente = await entradaPendenteDaCasa(householdId);
   if (!pendente) return null;
   const alvo = pendente.userId as string;
+  // A linha em users e' de OUTRA pessoa: a policy users_proprio so deixa
+  // mexer no proprio registro ou em contexto auth. Dentro da transacao da
+  // casa (sessao do dono) o UPDATE afetava 0 linhas em silencio - a
+  // recusa nunca derrubou sessao nenhuma. Por isso a parte em users roda
+  // em comAuth, ANTES da transacao da casa: se ela falhar, a entrada
+  // continua pendente e o dono pode tentar de novo; se a da casa falhar
+  // depois, o pior caso e' conta ativa mas ainda pendente (requireHousehold
+  // segue barrando os dados) ou sessao derrubada de quem ja estava fora.
+  if (aprovar) {
+    // Quem entrou por convite definiu a senha na tela, sem email: a
+    // aprovacao do dono e' o ato que ativa a conta, entao e' ela que
+    // marca email_verified_at (o login exige a marca). Nao e' prova de
+    // posse da caixa de email - e' o dono atestando a pessoa, que e'
+    // exatamente a garantia que o convite+aprovacao oferecem. Quem veio
+    // pelo fluxo antigo (link do email) ja tem a marca ou a ganha ao
+    // definir a senha pelo token; COALESCE nao sobrescreve.
+    await comAuth((tx) => tx`
+      UPDATE users SET email_verified_at = COALESCE(email_verified_at, ${nowIso()})
+      WHERE id = ${alvo}
+    `, alvo);
+  } else {
+    await comAuth((tx) => tx`
+      UPDATE users SET session_version = session_version + 1 WHERE id = ${alvo}
+    `, alvo);
+  }
   await inTransaction(async (tx) => {
     await tx`
       UPDATE households SET convite_pendente_user_id = NULL, convite_pendente_em = NULL
@@ -1102,9 +1130,6 @@ export async function decidirEntradaPendente(
       await tx`
         DELETE FROM household_members
         WHERE household_id = ${householdId} AND user_id = ${alvo}
-      `;
-      await tx`
-        UPDATE users SET session_version = session_version + 1 WHERE id = ${alvo}
       `;
     }
   }, { householdId, userId: donoUserId });

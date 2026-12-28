@@ -38,6 +38,14 @@ export const SENHA_PROIBIDA = "Muda@123";
 
 const email = z.string().trim().toLowerCase().email("email inválido");
 
+// Senha forte: minimo 8, com letra maiuscula, minuscula e numero.
+const senhaForte = z
+  .string()
+  .min(8, "mínimo 8 caracteres")
+  .regex(/[a-z]/, "precisa de letra minúscula")
+  .regex(/[A-Z]/, "precisa de letra maiúscula")
+  .regex(/[0-9]/, "precisa de número");
+
 // Conta "CASAL" cadastra duas pessoas de uma vez (cada uma recebe o SEU
 // link unico para definir a senha); "UNICA" cadastra so o titular.
 export const registerSchema = z
@@ -55,6 +63,12 @@ export const registerSchema = z
       .toLowerCase()
       .regex(/^[a-f0-9]{8}([a-f0-9]{8})?$/, "código de convite inválido")
       .optional(),
+    // Senha definida na tela SO no caminho do convite: o link do dono e'
+    // a credencial forte (uso unico, expira, aprovacao do dono), entao a
+    // pessoa nao depende do email para nascer com senha. Sem convite, o
+    // cadastro continua pelo link unico do email - senha aqui e' recusada
+    // para nao existir meio-estado.
+    password: senhaForte.optional(),
   })
   .superRefine((v, ctx) => {
     // Convite e cadastro de casal se contradizem: um entra numa casa que ja
@@ -66,6 +80,20 @@ export const registerSchema = z
         message: "quem entra por convite se cadastra sozinho",
       });
     }
+    if (v.inviteCode && !v.password) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["password"],
+        message: "defina sua senha para entrar pelo convite",
+      });
+    }
+    if (!v.inviteCode && v.password) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["password"],
+        message: "senha na tela só com convite; sem convite, pelo link do e-mail",
+      });
+    }
     if (v.tipo === "CASAL") {
       if (!v.partnerName)
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["partnerName"], message: "obrigatório para conta casal" });
@@ -75,14 +103,6 @@ export const registerSchema = z
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["partnerEmail"], message: "use um email diferente do titular" });
     }
   });
-
-// Senha forte na troca: minimo 8, com letra maiuscula, minuscula e numero.
-const senhaForte = z
-  .string()
-  .min(8, "mínimo 8 caracteres")
-  .regex(/[a-z]/, "precisa de letra minúscula")
-  .regex(/[A-Z]/, "precisa de letra maiúscula")
-  .regex(/[0-9]/, "precisa de número");
 
 export const changePasswordSchema = z.object({
   newPassword: senhaForte,
