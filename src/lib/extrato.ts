@@ -16,6 +16,13 @@
 // Transferencia e estorno sao NEUTROS nos totais de receita/gasto:
 // aparecem no extrato identificados, mas nao inflam nenhum dos dois
 // lados - igual ao resumo do mes.
+//
+// O RESULTADO do periodo segue a fonte unica de resultadoMes.ts
+// (NOVO-05): mesma regra do Inicio (v_monthly_overview) e do
+// Dashboard - valor liquido da divisao com outra pessoa, estorno
+// abatendo a despesa, transferencia e pagamento de fatura fora.
+
+import { resultadoDoMes } from "./resultadoMes";
 
 export type TipoExtrato = "receita" | "gasto" | "transferencia" | "estorno";
 export type NaturezaExtrato = "fixa" | "parcela" | "avulso" | "transferencia" | "estorno";
@@ -44,6 +51,14 @@ export type ItemExtrato = {
   parcelaTotal?: number | null;
   /** Fatura (mes do vencimento) quando o item e' de cartao configurado. */
   mesFatura?: string | null;
+  /**
+   * Parte do valor dividida com outra pessoa (transaction_splits),
+   * em centavos. So' entra no RESULTADO canonico (resultadoMes.ts);
+   * os totais de extrato/fatura continuam com o valor cheio do item.
+   */
+  divisaoCents?: number | null;
+  /** So' estorno: ajuste da divisao (estorno_split_adjustments). */
+  ajusteDivisaoCents?: number | null;
 };
 
 // Sinal do item no saldo do periodo: receita e estorno entram (+),
@@ -127,6 +142,18 @@ export type TotaisExtrato = {
   transferenciasCents: number;
   /** Saldo do periodo: receitas − gastos liquidos (transferencia fora). */
   saldoPeriodoCents: number;
+  /**
+   * Resultado canonico do periodo (NOVO-05, resultadoMes.ts): a
+   * MESMA regra do Inicio e do Dashboard - receitas/despesas pelo
+   * valor da casa (liquido da divisao), estorno abatendo a despesa
+   * com piso zero, transferencia/ajuste fora. No escopo geral e' ele
+   * que a previa/PDF/CSV mostram como resultado do periodo.
+   */
+  receitasMesCents: number;
+  despesasBrutasMesCents: number;
+  estornosMesCents: number;
+  despesasMesCents: number;
+  resultadoMesCents: number;
   quantidade: number;
 };
 
@@ -150,6 +177,24 @@ export function totalizarExtrato(itens: ItemExtrato[]): TotaisExtrato {
   }
   const transferencias = Math.max(transferenciasSaida, transferenciasEntrada);
   const gastosLiquidos = gastos - estornos;
+  // Resultado canonico (NOVO-05): os mesmos itens, lidos pela regra
+  // unica de resultadoMes.ts - e' o numero que tem que bater com o
+  // Inicio e com o Dashboard para o mesmo mes.
+  const canonico = resultadoDoMes(
+    itens.map((i) => ({
+      type:
+        i.tipo === "receita"
+          ? "income"
+          : i.tipo === "gasto"
+            ? "expense"
+            : i.tipo === "estorno"
+              ? "estorno"
+              : "transfer",
+      amountCents: i.valorCents,
+      divisaoCents: i.divisaoCents ?? 0,
+      ajusteDivisaoCents: i.ajusteDivisaoCents ?? 0,
+    }))
+  );
   return {
     receitasCents: receitas,
     gastosCents: gastos,
@@ -157,6 +202,11 @@ export function totalizarExtrato(itens: ItemExtrato[]): TotaisExtrato {
     estornosCents: estornos,
     transferenciasCents: transferencias,
     saldoPeriodoCents: receitas - gastosLiquidos,
+    receitasMesCents: canonico.receitasCents,
+    despesasBrutasMesCents: canonico.despesasBrutasCents,
+    estornosMesCents: canonico.estornosCents,
+    despesasMesCents: canonico.despesasCents,
+    resultadoMesCents: canonico.resultadoCents,
     quantidade: itens.length,
   };
 }

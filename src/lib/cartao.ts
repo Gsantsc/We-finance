@@ -281,7 +281,12 @@ export type ResumoCartao = {
   faturaAberta: Fatura | null;
   /** A fatura fechada/vencida mais antiga aguardando pagamento. */
   faturaAPagar: Fatura | null;
-  /** Soma das faturas futuras (parcelas que ainda vem). */
+  /**
+   * Soma das faturas que ainda vem: a PROXIMA (a em aberto atual)
+   * mais as futuras (parcelas que ainda vem) - NOVO-16. Antes somava
+   * so' as futuras e o total ficava R$ 0,00 para quem so' tinha a
+   * fatura atual em aberto.
+   */
   futurasCents: number;
 };
 
@@ -310,8 +315,11 @@ export function resumirCartao(faturas: Fatura[], cfg: ConfigCartao, hoje?: strin
     faturas.find(
       (f) => f.restanteRealCents > 0 && ["vencida", "fechada", "parcial"].includes(f.status)
     ) ?? null;
+  // NOVO-16: "Futuras" = a proxima fatura (a em aberto atual) + as
+  // futuras. So' as seguintes dava R$ 0,00 quando nao ha parcelamento
+  // alem da fatura atual.
   const futurasCents = faturas
-    .filter((f) => f.status === "futura")
+    .filter((f) => f.status === "futura" || f.status === "aberta")
     .reduce((s, f) => s + f.restanteCents, 0);
   return { devidoCents, limiteDisponivelCents, usoLimitePct, faturaAberta, faturaAPagar, futurasCents };
 }

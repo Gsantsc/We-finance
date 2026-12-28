@@ -118,6 +118,7 @@ import {
   valorComSinalDoTipo,
 } from "./inicioControle";
 import { contadorRecorrencia } from "./contadorRecorrencia";
+import { agruparProjecaoPorMes, mesDaFixaNoMes } from "./projecao";
 import { prazoDeMetaValido } from "./metas";
 import {
   detectarParesNoArquivo,
@@ -3574,6 +3575,83 @@ export async function createGoalContribution(householdId: string, c: {
   };
 }
 
+// Ingredientes das projecoes (NOVO-09): lancamentos sem fixa ja'
+// agrupados pelo MES DO COMPROMISSO (projecao.ts - cartao cai no mes
+// do vencimento da fatura, igual a tela A pagar) e os moldes de fixa
+// com a conta de destino, para a fixa de cartao tambem cair pela
+// fatura. A janela de leitura comeca 2 meses antes do mes base
+// porque compra/fixa de cartao datada antes pode vencer dentro da
+// janela; quem corta no mes certo e' o agrupamento.
+async function ingredientesProjecao(
+  householdId: string,
+  mesBase: string,
+  n: number
+): Promise<{
+  porMes: Map<string, number>;
+  fixasPorMes: Map<string, { despesaCents: number; receitaCents: number }>;
+}> {
+  const desde = addMonthKey(mesBase, -2);
+  const ultimo = addMonthKey(mesBase, n);
+  const [lancamentos, bills] = await Promise.all([
+    sql`
+      SELECT t.date,
+             CASE WHEN t.type = 'estorno' THEN -t.amount_cents ELSE t.amount_cents END AS cents,
+             a.type AS conta_tipo, a.closing_day, a.due_day
+      FROM transactions t JOIN accounts a ON a.id = t.account_id
+      WHERE a.household_id = ${householdId} AND t.type IN ('expense', 'estorno')
+        AND t.bill_id IS NULL
+        AND substr(t.date, 1, 7) > ${desde} AND substr(t.date, 1, 7) <= ${ultimo}
+    `,
+    sql`
+      SELECT b.amount, b.tipo, b.inicio, b.fim, b.gerar_a_partir_de, b.due_day,
+             a.type AS conta_tipo, a.closing_day, a.due_day AS cartao_due_day
+      FROM bills b LEFT JOIN accounts a ON a.id = b.account_id
+      WHERE b.household_id = ${householdId} AND b.ativa = true
+    `,
+  ]);
+  const cfgDe = (tipo: unknown, fechamento: unknown, vencimento: unknown): ConfigCartao | null =>
+    tipo === "CARTAO" && fechamento != null && vencimento != null
+      ? { limiteCents: null, diaFechamento: Number(fechamento), diaVencimento: Number(vencimento) }
+      : null;
+
+  const porMes = agruparProjecaoPorMes(
+    lancamentos.map((r) => ({
+      data: String(r.date).slice(0, 10),
+      cents: Number(r.cents),
+      cartao: cfgDe(r.conta_tipo, r.closing_day, r.due_day),
+    })),
+    mesBase,
+    n
+  );
+
+  // Fixas por mes ALVO: a fixa vale no mes de ORIGEM (inicio/fim/
+  // gerar a partir de), mas a de cartao so' e' paga no mes da fatura
+  // da ocorrencia - por isso varre as origens da janela (comecando
+  // um mes antes: a ocorrencia do mes base pode vencer no seguinte).
+  const fixasPorMes = new Map<string, { despesaCents: number; receitaCents: number }>();
+  const valeNaOrigem = (b: Row, m: string) =>
+    (!b.inicio || b.inicio <= m) &&
+    (!b.fim || b.fim >= m) &&
+    (!b.gerar_a_partir_de || b.gerar_a_partir_de <= m);
+  for (let i = -1; i <= n; i++) {
+    const origem = addMonthKey(mesBase, i);
+    for (const b of bills) {
+      if (!valeNaOrigem(b, origem)) continue;
+      const alvo = mesDaFixaNoMes(
+        origem,
+        Number(b.due_day) || 1,
+        cfgDe(b.conta_tipo, b.closing_day, b.cartao_due_day)
+      );
+      if (alvo <= mesBase || alvo > ultimo) continue;
+      const balde = fixasPorMes.get(alvo) ?? { despesaCents: 0, receitaCents: 0 };
+      if (b.tipo === "receita") balde.receitaCents += Math.abs(Number(b.amount));
+      else balde.despesaCents += Math.abs(Number(b.amount));
+      fixasPorMes.set(alvo, balde);
+    }
+  }
+  return { porMes, fixasPorMes };
+}
+
 // Projecao dos meses FUTUROS: so o que ja e' compromisso assumido.
 //
 // Nao ha chute de receita aqui. Projetar entrada exigiria supor que o salario se
@@ -3589,38 +3667,15 @@ export async function projecaoMeses(
   const n = Math.min(Math.max(quantos, 0), 24);
   if (n === 0) return [];
 
-  const ultimo = addMonthKey(mesBase, n);
-  const [parcelas, bills] = await Promise.all([
-    sql`
-      SELECT substr(t.date, 1, 7) AS month,
-             sum(CASE WHEN t.type = 'estorno' THEN -t.amount_cents ELSE t.amount_cents END)::bigint AS saidas
-      FROM transactions t JOIN accounts a ON a.id = t.account_id
-      WHERE a.household_id = ${householdId} AND t.type IN ('expense', 'estorno')
-        AND t.bill_id IS NULL
-        AND substr(t.date, 1, 7) > ${mesBase} AND substr(t.date, 1, 7) <= ${ultimo}
-      GROUP BY 1
-    `,
-    sql`SELECT amount, tipo, inicio, fim, gerar_a_partir_de FROM bills
-        WHERE household_id = ${householdId} AND ativa = true`,
-  ]);
-
-  const porMes = new Map(parcelas.map((r) => [r.month as string, Number(r.saidas ?? 0)]));
-  const valeNoMes = (b: Row, m: string) =>
-    (!b.inicio || b.inicio <= m) &&
-    (!b.fim || b.fim >= m) &&
-    (!b.gerar_a_partir_de || b.gerar_a_partir_de <= m);
+  const { porMes, fixasPorMes } = await ingredientesProjecao(householdId, mesBase, n);
 
   const serie: Row[] = [];
   for (let i = 1; i <= n; i++) {
     const m = addMonthKey(mesBase, i);
-    const fixasCents = bills
-      .filter((b) => b.tipo !== "receita" && valeNoMes(b, m))
-      .reduce((sum, b) => sum + Math.abs(Number(b.amount)), 0);
+    const fixasCents = fixasPorMes.get(m)?.despesaCents ?? 0;
     // Receita conhecida: so a recorrente cadastrada e ativa no mes.
     // A projecao continua sem chutar receita nao cadastrada.
-    const receitasCents = bills
-      .filter((b) => b.tipo === "receita" && valeNoMes(b, m))
-      .reduce((sum, b) => sum + Math.abs(Number(b.amount)), 0);
+    const receitasCents = fixasPorMes.get(m)?.receitaCents ?? 0;
     const saidas = (porMes.get(m) ?? 0) + fixasCents;
     serie.push({
       month: m,
@@ -4351,42 +4406,20 @@ export async function excluirLancamento(
 }
 
 // Projecao dos proximos meses: quando as parcelas acabam e quanto pesa ate la.
+// NOVO-09: cartao entra pelo mes do VENCIMENTO da fatura (ingredientesProjecao),
+// para o total do mes bater com Contas a pagar e com o Inicio.
 export async function projecaoContasAPagar(
   householdId: string,
   mesBase: string,
   meses = 12
 ): Promise<Row[]> {
   const n = Math.min(Math.max(meses, 1), 24);
-  const ultimo = addMonthKey(mesBase, n);
-
-  const [parcelas, bills] = await Promise.all([
-    sql`
-      SELECT substr(t.date, 1, 7) AS mes,
-             sum(CASE WHEN t.type = 'estorno' THEN -t.amount_cents ELSE t.amount_cents END)::bigint AS cents
-      FROM transactions t JOIN accounts a ON a.id = t.account_id
-      WHERE a.household_id = ${householdId} AND t.type IN ('expense', 'estorno')
-        AND t.bill_id IS NULL
-        AND substr(t.date, 1, 7) > ${mesBase} AND substr(t.date, 1, 7) <= ${ultimo}
-      GROUP BY 1
-    `,
-    sql`SELECT name, amount, tipo, inicio, fim, gerar_a_partir_de FROM bills
-        WHERE household_id = ${householdId} AND ativa = true`,
-  ]);
-
-  const porMes = new Map(parcelas.map((r) => [r.mes as string, Number(r.cents)]));
+  const { porMes, fixasPorMes } = await ingredientesProjecao(householdId, mesBase, n);
 
   return Array.from({ length: n }, (_, i) => {
     const m = addMonthKey(mesBase, i + 1);
-    const vale = (b: Row) =>
-      (!b.inicio || b.inicio <= m) &&
-      (!b.fim || b.fim >= m) &&
-      (!b.gerar_a_partir_de || b.gerar_a_partir_de <= m);
-    const fixasCents = bills
-      .filter((b) => b.tipo !== "receita" && vale(b))
-      .reduce((s, b) => s + Math.abs(Number(b.amount)), 0);
-    const receitasCents = bills
-      .filter((b) => b.tipo === "receita" && vale(b))
-      .reduce((s, b) => s + Math.abs(Number(b.amount)), 0);
+    const fixasCents = fixasPorMes.get(m)?.despesaCents ?? 0;
+    const receitasCents = fixasPorMes.get(m)?.receitaCents ?? 0;
     const parcelasCents = porMes.get(m) ?? 0;
     return {
       month: m,
@@ -6724,12 +6757,43 @@ export async function extratoParaExportacao(
            c.name AS categoria_nome
     FROM transactions t
     JOIN accounts a ON a.id = t.account_id
+    JOIN households h ON h.id = a.household_id
     LEFT JOIN entities e ON e.id = a.entity_id
     LEFT JOIN categories c ON c.id = t.category_id
     WHERE a.household_id = ${householdId}
+      -- NOVO-05: mesmo recorte do Inicio/Dashboard (v_transaction_scope):
+      -- nada de antes do inicio do controle (D0) entra no extrato.
+      AND (h.inicio_controle IS NULL OR substr(t.date, 1, 7) >= h.inicio_controle)
     ORDER BY t.date ASC, t.id ASC
     LIMIT 20000
   `;
+
+  // Divisao com outra pessoa e ajuste de estorno dividido, por
+  // lancamento: alimentam o resultado canonico (resultadoMes.ts) sem
+  // mudar o valor cheio exibido de cada item.
+  const idsExtrato = rows.map((r) => r.id as string);
+  const [divisoesRows, ajustesEstornoRows] = idsExtrato.length
+    ? await Promise.all([
+        sql`
+          SELECT transaction_id, sum(share_cents)::bigint AS cents
+          FROM transaction_splits
+          WHERE household_id = ${householdId} AND transaction_id = ANY(${idsExtrato})
+          GROUP BY transaction_id
+        `,
+        sql`
+          SELECT estorno_id, sum(delta_cents)::bigint AS cents
+          FROM estorno_split_adjustments
+          WHERE household_id = ${householdId} AND estorno_id = ANY(${idsExtrato})
+          GROUP BY estorno_id
+        `,
+      ])
+    : [[], []];
+  const divisaoPorLancamento = new Map(
+    divisoesRows.map((r) => [r.transaction_id as string, Number(r.cents)])
+  );
+  const ajustePorEstorno = new Map(
+    ajustesEstornoRows.map((r) => [r.estorno_id as string, Number(r.cents)])
+  );
 
   const cfgPorConta = new Map<string, ConfigCartao | null>();
   const cfgDaConta = (r: Row): ConfigCartao | null => {
@@ -6749,16 +6813,20 @@ export async function extratoParaExportacao(
   };
 
   const itens: ItemExtrato[] = rows.map((r) => {
+    // NOVO-05: ajuste de saldo e' movimento neutro como a
+    // transferencia (so' muda o saldo da conta) - antes caia no
+    // balde "estorno" e abatia o gasto do periodo no extrato, sem
+    // abater no Inicio/Dashboard.
     const tipo =
       r.type === "expense"
         ? ("gasto" as const)
         : r.type === "income"
           ? ("receita" as const)
-          : r.type === "transfer"
+          : r.type === "transfer" || r.type === "ajuste"
             ? ("transferencia" as const)
             : ("estorno" as const);
     const natureza =
-      r.type === "transfer"
+      r.type === "transfer" || r.type === "ajuste"
         ? ("transferencia" as const)
         : r.type === "estorno"
           ? ("estorno" as const)
@@ -6789,11 +6857,29 @@ export async function extratoParaExportacao(
       parcela: r.installment_number ?? null,
       parcelaTotal: r.installment_total ?? null,
       mesFatura: cfg ? faturaDoLancamento(dataFatura, cfg).mesFatura : null,
+      divisaoCents: divisaoPorLancamento.get(r.id) ?? 0,
+      ajusteDivisaoCents: ajustePorEstorno.get(r.id) ?? 0,
     };
   });
 
   const filtrados = aplicarFiltrosExtrato(itens, filtros);
-  const totais = totalizarExtrato(filtrados);
+  const totaisBrutos = totalizarExtrato(filtrados);
+  // NOVO-05: no escopo GERAL, os totais exibidos (previa, PDF e CSV)
+  // sao os canonicos de resultadoMes.ts - os mesmos do Inicio e do
+  // Dashboard. Nos recortes de conta/cartao/fatura/divisao o extrato
+  // continua sendo extrato: valor cheio dos itens daquele recorte
+  // (na fatura, a soma tem que bater com o total oficial dela).
+  const totais =
+    filtros.escopo === "geral"
+      ? {
+          ...totaisBrutos,
+          receitasCents: totaisBrutos.receitasMesCents,
+          gastosCents: totaisBrutos.despesasBrutasMesCents,
+          gastosLiquidosCents: totaisBrutos.despesasMesCents,
+          estornosCents: totaisBrutos.estornosMesCents,
+          saldoPeriodoCents: totaisBrutos.resultadoMesCents,
+        }
+      : totaisBrutos;
 
   let escopoRotulo = "Geral do período";
   if (filtros.escopo === "conta") escopoRotulo = `Conta ${contaEscopo?.name ?? ""}`;

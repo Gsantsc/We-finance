@@ -50,6 +50,38 @@ describe("faturaDoLancamento", () => {
   });
 });
 
+describe("resumirCartao · Futuras (NOVO-16)", () => {
+  it("soma tambem a proxima fatura (a em aberto atual), nao so as seguintes", () => {
+    // So' a fatura atual em aberto, sem parcelamento futuro: o total
+    // "Futuras" era R$ 0,00; agora e' o restante da fatura aberta.
+    const faturas = montarFaturas(
+      [compra("a", "2026-12-12", 7000), compra("b", "2026-12-14", 3000)],
+      [],
+      cfg,
+      "2026-12-15"
+    );
+    const resumo = resumirCartao(faturas, cfg, "2026-12-15");
+    expect(resumo.faturaAberta?.mesFatura).toBe("2027-01");
+    expect(resumo.futurasCents).toBe(10000);
+  });
+
+  it("com parcelas futuras, soma aberta + futuras uma vez so", () => {
+    const faturas = montarFaturas(
+      [
+        compra("a", "2026-11-20", 10000), // fatura 2026-12 (fechada)
+        compra("c", "2026-12-12", 7000), // fatura 2027-01 (aberta)
+        compra("d", "2027-01-15", 9000), // fatura 2027-02 (futura)
+      ],
+      [],
+      cfg,
+      "2026-12-15"
+    );
+    const resumo = resumirCartao(faturas, cfg, "2026-12-15");
+    expect(resumo.futurasCents).toBe(7000 + 9000);
+    expect(resumo.devidoCents).toBe(10000 + 7000 + 9000);
+  });
+});
+
 describe("montarFaturas", () => {
   it("agrupa compras por fatura e marca aberta/fechada/futura", () => {
     const faturas = montarFaturas(

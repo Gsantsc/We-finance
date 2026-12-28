@@ -119,6 +119,26 @@ describe("faturaPrincipal", () => {
     expect(faturaPrincipal({ resumo: null, faturas: [aPagar, aberta] })).toBe(aberta);
     expect(faturaPrincipal({ resumo: null, faturas: [] })).toBeNull();
   });
+
+  it("NOVO-08: sem resumo, abre na fatura em aberto - nunca na ultima fatura do parcelamento", () => {
+    const paga = fatura({ mesFatura: "2026-11", status: "paga", restante: 0 });
+    const aberta = fatura({ mesFatura: "2027-01", status: "aberta", restante: 50 });
+    const futuras = [
+      fatura({ mesFatura: "2027-02", status: "futura", restante: 30 }),
+      fatura({ mesFatura: "2027-03", status: "futura", restante: 30 }),
+      fatura({ mesFatura: "2027-12", status: "futura", restante: 30 }),
+    ];
+    const escolhida = faturaPrincipal({ resumo: null, faturas: [paga, aberta, ...futuras] });
+    expect(escolhida?.mesFatura).toBe("2027-01");
+  });
+
+  it("NOVO-08: sem fatura aberta, abre na proxima a vencer com valor a pagar", () => {
+    const paga = fatura({ mesFatura: "2026-12", status: "paga", restante: 0 });
+    const fechada = fatura({ mesFatura: "2027-01", status: "fechada", restante: 80 });
+    const futura = fatura({ mesFatura: "2027-06", status: "futura", restante: 30 });
+    const escolhida = faturaPrincipal({ resumo: null, faturas: [futura, paga, fechada] });
+    expect(escolhida?.mesFatura).toBe("2027-01");
+  });
 });
 
 describe("legado importado futuro/pré-D0 nunca vira vencida", () => {

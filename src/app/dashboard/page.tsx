@@ -430,11 +430,11 @@ export default function Dashboard() {
                           `${formatarDinheiro(fp.restante, "saida")} · vence ${dataBR(fp.vencimento)}`)] : []),
                         ...(fa ? [linha(`Fatura aberta (${tituloDoMes(fa.mesFatura)})`,
                           `${formatarDinheiro(fa.total, "saida")} · fecha ${dataBR(fa.fechamento)}`)] : []),
-                        linha("Parcelas futuras", formatarDinheiro(c.resumo?.futuras ?? 0, "saida")),
+                        linha("Futuras (inclui a aberta)", formatarDinheiro(c.resumo?.futuras ?? 0, "saida")),
                         linha("Limite total", c.cardLimit != null ? formatarDinheiro(c.cardLimit) : "sem limite cadastrado"),
                         linha("Limite disponível", formatarDinheiro(c.resumo?.limiteDisponivel ?? 0, "entrada")),
                         ...(uso != null ? [linha("Uso do limite", `${uso.toFixed(1)}%`)] : []),
-                      ], "Devido = fatura a pagar + aberta + futuras ainda não pagas.",
+                      ], "Devido = tudo que ainda falta pagar no cartão. Futuras incluem a fatura aberta (a próxima) e as parcelas que ainda vêm.",
                       "Clique/toque de novo para ver os lançamentos.")}>
                       <span className="flex justify-between gap-3 text-sm"><span>{c.name} ›</span>
                         <span><Money valor={c.resumo?.devido ?? 0} fluxo="saida" />

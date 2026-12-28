@@ -48,9 +48,16 @@ export type FaturaSimples = {
 const cents = (reais: number) => Math.round(reais * 100);
 
 /**
- * A fatura que o card compacto mostra: a que está para pagar; senão a
- * aberta (recebendo compras); senão a mais recente com valor a pagar;
- * senão a mais recente de todas. Legado sozinho não vira "a pagar".
+ * A fatura que o card compacto mostra e que a folha de fatura abre
+ * por padrao: a que está para pagar; senão a aberta (recebendo
+ * compras). Sem resumo, a mesma ideia direto da lista: a fatura EM
+ * ABERTO que vence primeiro; senão a proxima a vencer com valor a
+ * pagar; senão a mais recente. Legado sozinho não vira "a pagar".
+ *
+ * NOVO-08: o desempate antigo ordenava da mais recente para a mais
+ * antiga e devolvia a primeira com restante - ou seja, com parcelas
+ * futuras o detalhe do cartao abria na ULTIMA fatura (a do fim do
+ * parcelamento), nao na fatura atual.
  */
 export function faturaPrincipal<T extends FaturaSimples>(cartao: {
   resumo?: { faturaAPagar: T | null; faturaAberta: T | null } | null;
@@ -58,9 +65,15 @@ export function faturaPrincipal<T extends FaturaSimples>(cartao: {
 }): T | null {
   if (cartao.resumo?.faturaAPagar) return cartao.resumo.faturaAPagar;
   if (cartao.resumo?.faturaAberta) return cartao.resumo.faturaAberta;
-  const ordenadas = [...cartao.faturas].sort((a, b) => b.mesFatura.localeCompare(a.mesFatura));
+  const porVencimento = [...cartao.faturas].sort(
+    (a, b) =>
+      a.vencimento.localeCompare(b.vencimento) || a.mesFatura.localeCompare(b.mesFatura)
+  );
   return (
-    ordenadas.find((f) => (f.restanteReal ?? f.restante) > 0) ?? ordenadas[0] ?? null
+    porVencimento.find((f) => f.status === "aberta") ??
+    porVencimento.find((f) => (f.restanteReal ?? f.restante) > 0) ??
+    porVencimento[porVencimento.length - 1] ??
+    null
   );
 }
 

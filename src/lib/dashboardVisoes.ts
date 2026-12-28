@@ -2,6 +2,14 @@
 // de mesmo tamanho, para graficos interativos com drill-down.
 // Regras: despesa liquida de estorno; transferencia nao e receita/despesa;
 // D0 respeitado via v_transaction_scope.
+//
+// RESULTADO DO MES (NOVO-05): a serie/totais leem a MESMA fonte do
+// Inicio - v_monthly_overview (linha do total da casa), que implementa
+// a regra unica de resultadoMes.ts. Antes a serie somava o valor CHEIO
+// de v_transaction_scope e divergia do Inicio em despesa dividida e
+// estorno com divisao. Fluxo, categorias e contas usam as expressoes
+// "da casa" abaixo, espelho das da view, para os recortes baterem com
+// o total.
 import { sql } from "./db";
 import { addMonthKey } from "./rules";
 import { janelaPeriodo, mesesDesdePrimeiroLancamento } from "./dashboardVisoesCalc";
@@ -9,50 +17,66 @@ import { listBills, listCartoes, listGoals, projecaoContasAPagar } from "./repo"
 
 const reais = (c: unknown) => Number(c ?? 0) / 100;
 
+// Valor da casa de um lancamento `s` de v_transaction_scope: cheio
+// menos a parte dividida com outra pessoa (espelho de meu_cents da
+// v_monthly_overview / valorDaCasa de resultadoMes.ts).
+const VALOR_DA_CASA = sql`greatest(s.amount_cents - coalesce((SELECT sum(sp.share_cents) FROM transaction_splits sp WHERE sp.transaction_id = s.id), 0), 0)`;
+// Estorno da casa: valor + ajuste da divisao (espelho de
+// meu_estorno_cents da view / estornoDaCasa de resultadoMes.ts).
+const ESTORNO_DA_CASA = sql`greatest(s.amount_cents + coalesce((SELECT sum(ea.delta_cents) FROM estorno_split_adjustments ea WHERE ea.estorno_id = s.id), 0), 0)`;
+
 
 export async function visoesDashboard(householdId: string, mesFim: string, meses: number) {
   const j = janelaPeriodo(mesFim, meses);
   const [serie, categorias, contas, fluxoDiario, itens, cartoes, metas, bills, projecao] =
     await Promise.all([
+      // NOVO-05: mesma fonte do Inicio (dashboardMonth) - a linha do
+      // total da casa da v_monthly_overview. income_cents/expense_cents
+      // ja sao liquidos de divisao e de estorno, com fixa pendente
+      // dentro e transferencia/pagamento de fatura fora.
       sql`SELECT month,
-            coalesce(sum(amount_cents) FILTER (WHERE type='income'),0)::bigint AS receitas,
-            greatest(coalesce(sum(amount_cents) FILTER (WHERE type='expense'),0)
-              - coalesce(sum(amount_cents) FILTER (WHERE type='estorno'),0),0)::bigint AS despesas
-          FROM v_transaction_scope
-          WHERE household_id=${householdId} AND month>=${j.inicioAnterior} AND month<=${j.fim}
-          GROUP BY month ORDER BY month`,
+            income_cents AS receitas,
+            expense_cents AS despesas
+          FROM v_monthly_overview
+          WHERE household_id=${householdId} AND is_household_total
+            AND month>=${j.inicioAnterior} AND month<=${j.fim}
+          ORDER BY month`,
       sql`SELECT s.category_id AS id, c.name AS nome, c.icon AS icone,
-            coalesce(sum(CASE WHEN s.type='expense' THEN s.amount_cents WHEN s.type='estorno' THEN -s.amount_cents ELSE 0 END)
+            coalesce(sum(CASE WHEN s.type='expense' THEN ${VALOR_DA_CASA} WHEN s.type='estorno' THEN -${ESTORNO_DA_CASA} ELSE 0 END)
               FILTER (WHERE s.month>=${j.inicio}),0)::bigint AS atual,
-            coalesce(sum(CASE WHEN s.type='expense' THEN s.amount_cents WHEN s.type='estorno' THEN -s.amount_cents ELSE 0 END)
+            coalesce(sum(CASE WHEN s.type='expense' THEN ${VALOR_DA_CASA} WHEN s.type='estorno' THEN -${ESTORNO_DA_CASA} ELSE 0 END)
               FILTER (WHERE s.month<${j.inicio}),0)::bigint AS anterior,
             count(*) FILTER (WHERE s.month>=${j.inicio} AND s.type IN ('expense','estorno'))::int AS qtd
           FROM v_transaction_scope s LEFT JOIN categories c ON c.id=s.category_id
           WHERE s.household_id=${householdId} AND s.month>=${j.inicioAnterior} AND s.month<=${j.fim}
             AND s.type IN ('expense','estorno')
           GROUP BY s.category_id, c.name, c.icon
-          HAVING coalesce(sum(CASE WHEN s.type='expense' THEN s.amount_cents ELSE -s.amount_cents END)
+          HAVING coalesce(sum(CASE WHEN s.type='expense' THEN ${VALOR_DA_CASA} ELSE -${ESTORNO_DA_CASA} END)
               FILTER (WHERE s.month>=${j.inicio}),0) > 0
           ORDER BY atual DESC LIMIT 15`,
       sql`SELECT a.id, a.name AS nome, a.type AS tipo, a.balance, a.card_limit_cents,
-            coalesce(sum(s.amount_cents) FILTER (WHERE s.type='income' AND s.month>=${j.inicio}),0)::bigint AS entradas,
-            greatest(coalesce(sum(s.amount_cents) FILTER (WHERE s.type='expense' AND s.month>=${j.inicio}),0)
-              - coalesce(sum(s.amount_cents) FILTER (WHERE s.type='estorno' AND s.month>=${j.inicio}),0),0)::bigint AS saidas,
-            greatest(coalesce(sum(s.amount_cents) FILTER (WHERE s.type='expense' AND s.month<${j.inicio}),0)
-              - coalesce(sum(s.amount_cents) FILTER (WHERE s.type='estorno' AND s.month<${j.inicio}),0),0)::bigint AS saidas_anterior,
+            coalesce(sum(${VALOR_DA_CASA}) FILTER (WHERE s.type='income' AND s.month>=${j.inicio}),0)::bigint AS entradas,
+            greatest(coalesce(sum(${VALOR_DA_CASA}) FILTER (WHERE s.type='expense' AND s.month>=${j.inicio}),0)
+              - coalesce(sum(${ESTORNO_DA_CASA}) FILTER (WHERE s.type='estorno' AND s.month>=${j.inicio}),0),0)::bigint AS saidas,
+            greatest(coalesce(sum(${VALOR_DA_CASA}) FILTER (WHERE s.type='expense' AND s.month<${j.inicio}),0)
+              - coalesce(sum(${ESTORNO_DA_CASA}) FILTER (WHERE s.type='estorno' AND s.month<${j.inicio}),0),0)::bigint AS saidas_anterior,
             coalesce(sum(s.amount_cents) FILTER (WHERE s.source='cofrinho'),0)::bigint AS rendimento
           FROM accounts a LEFT JOIN v_transaction_scope s
             ON s.account_id=a.id AND s.month>=${j.inicioAnterior} AND s.month<=${j.fim}
           WHERE a.household_id=${householdId} AND a.archived=false
           GROUP BY a.id, a.name, a.type, a.balance, a.card_limit_cents, a.created_at
           ORDER BY a.created_at`,
-      sql`SELECT date,
-            coalesce(sum(amount_cents) FILTER (WHERE type='income'),0)::bigint AS entradas,
-            greatest(coalesce(sum(amount_cents) FILTER (WHERE type='expense'),0)
-              - coalesce(sum(amount_cents) FILTER (WHERE type='estorno'),0),0)::bigint AS saidas
-          FROM v_transaction_scope
-          WHERE household_id=${householdId} AND month=${mesFim}
-          GROUP BY date ORDER BY date`,
+      // Fluxo diario com os valores da casa (NOVO-05): o acumulado do
+      // ultimo dia do mes bate com o resultado da serie/Inicio. O piso
+      // zero da despesa e' do MES (na view), nao do dia - por isso
+      // aqui o dia pode ficar negativo e quem fecha a conta e' a soma.
+      sql`SELECT s.date,
+            coalesce(sum(${VALOR_DA_CASA}) FILTER (WHERE s.type='income'),0)::bigint AS entradas,
+            (coalesce(sum(${VALOR_DA_CASA}) FILTER (WHERE s.type='expense'),0)
+              - coalesce(sum(${ESTORNO_DA_CASA}) FILTER (WHERE s.type='estorno'),0))::bigint AS saidas
+          FROM v_transaction_scope s
+          WHERE s.household_id=${householdId} AND s.month=${mesFim}
+          GROUP BY s.date ORDER BY s.date`,
       sql`SELECT s.id, s.date, s.type, s.amount_cents, s.category_id, s.account_id, s.month,
             t.description, c.name AS categoria, a.name AS conta
           FROM v_transaction_scope s
