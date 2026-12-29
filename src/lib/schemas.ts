@@ -309,6 +309,10 @@ export const estornoCreateSchema = z.object({
   amount: valorPositivoEstrito.optional(),
   date: data.optional(),
   description: z.string().trim().max(120).nullish(),
+  // NOVO-07: no estorno automatico de uma parcela, "compra" estorna
+  // todas as parcelas ainda nao estornadas da compra; ausente/"parcela"
+  // mantem o comportamento de sempre (so aquela parcela).
+  escopo: z.enum(["parcela", "compra"]).optional(),
 });
 
 export const pagarFaturaSchema = z.object({

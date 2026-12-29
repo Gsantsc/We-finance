@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   camposRemovidosAoRestaurar,
+  ehParcelaDeCompra,
   linhaRestaurada,
   montarEstornoAutomatico,
   motivoNaoEstornar,
+  parcelasParaEstornarCompra,
   podeEstornar,
   retratoDaLinha,
 } from "@/lib/estorno";
@@ -201,5 +203,29 @@ describe("ciclo estornar -> desfazer com retrato", () => {
     linha.date = "2026-12-27";
     expect(retrato.date).toBe("2026-12-25");
     expect((retrato.aninhado as { x: number }).x).toBe(1);
+  });
+});
+
+describe("estorno de compra parcelada: escopo (NOVO-07)", () => {
+  it("só parcela de compra (grupo + total > 1) pergunta o escopo", () => {
+    expect(ehParcelaDeCompra({ installmentGroupId: "g1", installmentTotal: 12 })).toBe(true);
+    expect(ehParcelaDeCompra({ installmentGroupId: "g1", installmentTotal: 1 })).toBe(false);
+    expect(ehParcelaDeCompra({ installmentGroupId: null, installmentTotal: 12 })).toBe(false);
+    expect(ehParcelaDeCompra({ installmentGroupId: null, installmentTotal: null })).toBe(false);
+  });
+
+  it("compra inteira: estorna só as parcelas ainda não estornadas e não legadas", () => {
+    const parcelas = [
+      { id: "p1", temEstorno: true }, // já estornada: fora
+      { id: "p2" },
+      { id: "p3", legado: true }, // legado: fora
+      { id: "p4", temEstorno: false, legado: false },
+    ];
+    expect(parcelasParaEstornarCompra(parcelas).map((p) => p.id)).toEqual(["p2", "p4"]);
+  });
+
+  it("compra inteira com tudo pendente devolve todas, na ordem", () => {
+    const parcelas = [{ id: "p1" }, { id: "p2" }, { id: "p3" }];
+    expect(parcelasParaEstornarCompra(parcelas).map((p) => p.id)).toEqual(["p1", "p2", "p3"]);
   });
 });

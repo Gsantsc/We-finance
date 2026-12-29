@@ -8,7 +8,8 @@
 // ja estornada tambem nao (a marca vem da varredura do vinculo no
 // servidor). Tocar cria o estorno AUTOMATICAMENTE - sem formulario:
 // valor integral, data de hoje, mesma conta/cartao, categoria
-// "Estorno" - e o aviso "Estornado · Desfazer" aparece.
+// "Estorno" - e o aviso "Estornado · Desfazer" aparece. Parcela de
+// compra parcelada (parcelado) pergunta o escopo antes (NOVO-07).
 
 import { useState } from "react";
 import { estornarLancamentoCliente } from "@/lib/estornarLancamento";
@@ -17,11 +18,16 @@ import { mensagemDeErro } from "@/lib/http";
 export default function BotaoEstorno({
   id,
   descricao,
+  parcelado = false,
+  parcelasTotal,
   aoEstornou,
   aoErro,
 }: {
   id: string;
   descricao: string;
+  /** NOVO-07: parcela de compra parcelada - pergunta o escopo antes. */
+  parcelado?: boolean;
+  parcelasTotal?: number | null;
   /** Recarregar a lista depois de estornar. */
   aoEstornou: () => void;
   aoErro?: (mensagem: string) => void;
@@ -38,8 +44,13 @@ export default function BotaoEstorno({
         if (ocupado) return;
         setOcupado(true);
         try {
-          await estornarLancamentoCliente(id);
-          aoEstornou();
+          const estornou = await estornarLancamentoCliente(id, {
+            parcelado,
+            descricao,
+            parcelasTotal,
+          });
+          // Cancelou na pergunta do escopo: nada mudou, nada recarrega.
+          if (estornou) aoEstornou();
         } catch (err) {
           aoErro?.(mensagemDeErro(err));
         } finally {

@@ -368,7 +368,12 @@ export function FolhaFatura({
   // hoje, e o aviso "Estornado · Desfazer" aparece pelo retrato.
   async function estornarItem(item: ItemFatura) {
     try {
-      await estornarLancamentoCliente(item.id);
+      const estornou = await estornarLancamentoCliente(item.id, {
+        parcelado: (item.parcelaTotal ?? 0) > 1,
+        descricao: item.descricao,
+        parcelasTotal: item.parcelaTotal,
+      });
+      if (!estornou) return; // cancelou na pergunta do escopo (NOVO-07)
       setDetalheItem(null);
       setErro("");
       aoAtualizar();

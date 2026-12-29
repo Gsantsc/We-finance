@@ -363,7 +363,12 @@ export default function CartaoVisual({
                           setPagandoFatura(null);
                           setErro("");
                           try {
-                            await estornarLancamentoCliente(item.id);
+                            const estornou = await estornarLancamentoCliente(item.id, {
+                              parcelado: (item.parcelaTotal ?? 0) > 1,
+                              descricao: item.descricao,
+                              parcelasTotal: item.parcelaTotal,
+                            });
+                            if (!estornou) return; // cancelou na pergunta do escopo (NOVO-07)
                             aoAtualizar?.();
                           } catch (err) {
                             setErro(mensagemDeErro(err));

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  alertaLimiteCartao,
   estornoMaximoCents,
   faturaDoLancamento,
   montarFaturas,
@@ -306,5 +307,29 @@ describe("paridade fatura/limite", () => {
     const r = resumirCartao(fats, cfg, "2026-12-22");
     expect(r.devidoCents).toBe(10000 + 3000 + 14162);
     expect(r.limiteDisponivelCents).toBe(100000 - (10000 + 14162));
+  });
+});
+
+describe("alertaLimiteCartao (NOVO-11)", () => {
+  it("compra acima do disponível avisa, com o excesso", () => {
+    expect(alertaLimiteCartao({ limiteDisponivelCents: 50000, valorCompraCents: 80000 })).toEqual({
+      disponivelCents: 50000,
+      valorCompraCents: 80000,
+      excessoCents: 30000,
+    });
+  });
+  it("compra dentro do limite (ou igual) não avisa", () => {
+    expect(alertaLimiteCartao({ limiteDisponivelCents: 50000, valorCompraCents: 49999 })).toBeNull();
+    expect(alertaLimiteCartao({ limiteDisponivelCents: 50000, valorCompraCents: 50000 })).toBeNull();
+  });
+  it("sem limite/disponível calculado, não avisa", () => {
+    expect(alertaLimiteCartao({ limiteDisponivelCents: null, valorCompraCents: 80000 })).toBeNull();
+    expect(alertaLimiteCartao({ limiteDisponivelCents: undefined, valorCompraCents: 80000 })).toBeNull();
+  });
+  it("cartão já estourado (disponível negativo) avisa qualquer compra", () => {
+    expect(alertaLimiteCartao({ limiteDisponivelCents: -1000, valorCompraCents: 5000 })?.excessoCents).toBe(6000);
+  });
+  it("valor zerado não avisa", () => {
+    expect(alertaLimiteCartao({ limiteDisponivelCents: 0, valorCompraCents: 0 })).toBeNull();
   });
 });

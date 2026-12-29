@@ -324,6 +324,28 @@ export function resumirCartao(faturas: Fatura[], cfg: ConfigCartao, hoje?: strin
   return { devidoCents, limiteDisponivelCents, usoLimitePct, faturaAberta, faturaAPagar, futurasCents };
 }
 
+/**
+ * NOVO-11: aviso de compra acima do limite, ANTES de lancar.
+ * A compra (no parcelado, o VALOR TOTAL dela - e' ele que o limite
+ * enxerga) passa do limite disponivel do cartao? Devolve os numeros
+ * para a tela montar o aviso; null = sem aviso (sem limite
+ * cadastrado, sem disponivel calculado ou compra dentro do limite).
+ * Avisar e' tudo que acontece - lancar continua permitido.
+ */
+export function alertaLimiteCartao(p: {
+  limiteDisponivelCents: number | null | undefined;
+  valorCompraCents: number;
+}): { disponivelCents: number; valorCompraCents: number; excessoCents: number } | null {
+  if (p.limiteDisponivelCents == null) return null;
+  if (!(p.valorCompraCents > 0)) return null;
+  if (p.valorCompraCents <= p.limiteDisponivelCents) return null;
+  return {
+    disponivelCents: p.limiteDisponivelCents,
+    valorCompraCents: p.valorCompraCents,
+    excessoCents: p.valorCompraCents - p.limiteDisponivelCents,
+  };
+}
+
 // Previa de parcelamento no cartao: em qual fatura cai a 1a parcela e
 // quanto vai cada uma. E' o que a tela mostra ANTES de salvar.
 export function previaParcelasCartao(

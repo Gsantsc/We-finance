@@ -12,8 +12,10 @@
 //   se perder numa sincronizacao;
 // - cartao: entra na fatura pela data de hoje, nas regras normais de
 //   fechamento, como nao pago; conta: herda o status pago do original;
-// - parcelado: o estorno e' por parcela individual (cada parcela e'
-//   um lancamento proprio).
+// - parcelado: o botao pergunta o escopo (NOVO-07) - "So esta
+//   parcela" ou "A compra inteira" (todas as parcelas ainda nao
+//   estornadas, cada uma com seu estorno proprio, no mesmo retrato
+//   de Desfazer).
 //
 // Desfazer com retrato: ANTES de estornar, guarda-se o retrato
 // COMPLETO do lancamento original. O Desfazer apaga o estorno e
@@ -105,6 +107,37 @@ export function montarEstornoAutomatico(
     installmentNumber: original.installmentNumber ?? null,
     installmentTotal: original.installmentTotal ?? null,
   };
+}
+
+// ---------- Estorno de compra parcelada: escopo (NOVO-07) ----------
+
+/**
+ * A linha faz parte de uma compra parcelada? So nesse caso o estorno
+ * pergunta o escopo ("So esta parcela" ou "A compra inteira").
+ */
+export function ehParcelaDeCompra(l: {
+  installmentGroupId?: string | null;
+  installmentTotal?: number | null;
+}): boolean {
+  return Boolean(l.installmentGroupId) && (l.installmentTotal ?? 0) > 1;
+}
+
+export type ParcelaParaEstorno = {
+  id: string;
+  /** Ja tem estorno vinculado (varredura) - fica fora da compra inteira. */
+  temEstorno?: boolean | null;
+  /** Item legado (pre-D0) nao entra nos numeros - fica fora tambem. */
+  legado?: boolean | null;
+};
+
+/**
+ * "A compra inteira" estorna todas as parcelas AINDA NAO estornadas
+ * (e nao legadas) da compra - parcela ja estornada nao ganha um
+ * segundo estorno, e a ordem de devolucao e' a da lista recebida
+ * (o servidor manda em ordem de parcela).
+ */
+export function parcelasParaEstornarCompra<T extends ParcelaParaEstorno>(parcelas: T[]): T[] {
+  return parcelas.filter((p) => !p.temEstorno && !p.legado);
 }
 
 // ---------- Retrato do original e restauracao (Desfazer) ----------

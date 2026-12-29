@@ -165,3 +165,24 @@ describe("DELETE /api/estornos", () => {
     expect(repo.deleteEstorno).not.toHaveBeenCalled();
   });
 });
+
+describe("POST /api/estornos - escopo da compra parcelada (NOVO-07)", () => {
+  it("escopo compra é repassado ao estorno automático", async () => {
+    repo.estornarLancamento.mockResolvedValue({ estorno: { id: "est9" }, exclusaoId: "exc9", estornados: 12 });
+    const res = await postEstorno(req("http://x/api/estornos", { transactionId: "tx1", escopo: "compra" }, "POST"));
+    expect(res.status).toBe(200);
+    expect(repo.estornarLancamento).toHaveBeenCalledWith("casa1", {
+      transactionId: "tx1",
+      createdById: "u1",
+      escopo: "compra",
+    });
+    const body = await res.json();
+    expect(body.estornados).toBe(12);
+  });
+
+  it("escopo fora da lista é recusado", async () => {
+    const res = await postEstorno(req("http://x/api/estornos", { transactionId: "tx1", escopo: "tudo" }, "POST"));
+    expect(res.status).toBe(400);
+    expect(repo.estornarLancamento).not.toHaveBeenCalled();
+  });
+});

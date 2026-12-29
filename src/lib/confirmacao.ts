@@ -10,10 +10,18 @@ export const EVENTO_LANCADO = "wefinance:lancado";
 
 export type ConfirmacaoLancamento = {
   texto: string;
-  /** Id do lancamento criado (so lancamento unico; parcelado nao tem um so). */
+  /**
+   * Id do lancamento criado. No parcelado (UX-06), e' o id da
+   * parcela 1 - ele ancora o Desfazer que apaga a compra inteira.
+   */
   id?: string;
   /** Tipo da API ("expense" | "income" | "estorno") para o Desfazer. */
   tipoApi?: string;
+  /**
+   * UX-06: compra parcelada - o Desfazer apaga TODAS as parcelas da
+   * compra (escopo "todas"), nao so a parcela do id.
+   */
+  parcelado?: boolean;
 };
 
 export function textoConfirmacaoLancamento(

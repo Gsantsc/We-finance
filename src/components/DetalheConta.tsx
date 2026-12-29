@@ -47,6 +47,7 @@ type Movimento = {
   temEstorno?: boolean;
   installmentNumber?: number | null;
   installmentTotal?: number | null;
+  installmentGroupId?: string | null;
   category?: { name: string; icon?: string | null } | null;
 };
 
@@ -340,6 +341,8 @@ export function FolhaConta({
                 <BotaoEstorno
                   id={m.id}
                   descricao={m.description}
+                  parcelado={Boolean(m.installmentGroupId) && (m.installmentTotal ?? 0) > 1}
+                  parcelasTotal={m.installmentTotal}
                   aoEstornou={() => {
                     void carregar(0).catch((e) => setErro(mensagemDeErro(e)));
                     aoMudar?.();
@@ -399,7 +402,12 @@ export function FolhaConta({
             podeEstornar({ type: detalhe.type, temEstorno: detalhe.temEstorno })
               ? async () => {
                   try {
-                    await estornarLancamentoCliente(detalhe.id);
+                    const estornou = await estornarLancamentoCliente(detalhe.id, {
+                      parcelado: (detalhe.installmentTotal ?? 0) > 1,
+                      descricao: detalhe.description,
+                      parcelasTotal: detalhe.installmentTotal,
+                    });
+                    if (!estornou) return; // cancelou na pergunta do escopo (NOVO-07)
                     setDetalhe(null);
                     await carregar(0);
                     aoMudar?.();

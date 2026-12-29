@@ -145,6 +145,16 @@ export function lerValorDecimal(entrada: string): number | null {
 // no mes errado. Pior, as views do banco usam now() at time zone 'America/
 // Sao_Paulo', entao servidor e cliente discordavam de qual mês e' "o corrente".
 // en-CA formata justamente como YYYY-MM-DD.
+/**
+ * NOVO-13: o "Ja pago" so nasce marcado quando a data do lancamento
+ * e' hoje ou anterior - lancamento futuro nasce em aberto (nada foi
+ * pago ainda). Datas 'YYYY-MM-DD' comparam como texto.
+ */
+export function pagoPadraoParaData(data: string, hoje: string): boolean {
+  if (!data) return false;
+  return data <= hoje;
+}
+
 export function dataDeHojeSP(agora = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Sao_Paulo",

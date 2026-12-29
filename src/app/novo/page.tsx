@@ -13,7 +13,7 @@ import { normalizarTextoBusca } from "@/lib/filtrosExtrato";
 import { formatDateBR } from "@/lib/formato";
 import { t } from "@/lib/i18n";
 import { estadoInicialLancar } from "@/lib/navegacao";
-import { agruparParcelasUltimos, rotuloParcela } from "@/lib/ultimosLancamentos";
+import { prepararUltimosLancamentos, rotuloParcela } from "@/lib/ultimosLancamentos";
 import { FolhaLancamento, type LancamentoDetalheDados } from "@/components/DetalheLancamento";
 import EditarLancamentoFolha from "@/components/EditarLancamento";
 import { apagarLancamento } from "@/lib/apagarLancamento";
@@ -65,7 +65,11 @@ function Lancar() {
   const carregarUltimos = useCallback(async () => {
     setCarregandoUltimos(true);
     try {
-      setUltimos(await getJson<any[]>(`/api/transacoes?limit=${qtd}`));
+      // NOVO-06: o limite da tela vale para LINHAS AGRUPADAS, nao para
+      // parcelas soltas - busca uma janela maior de linhas cruas e quem
+      // agrupa/corta e' prepararUltimosLancamentos, por hora de criacao.
+      const janela = Math.min(Math.max(qtd * 12, 300), 1000);
+      setUltimos(await getJson<any[]>(`/api/transacoes?limit=${janela}`));
       setErroUltimos("");
     } catch (e) {
       setErroUltimos(mensagemDeErro(e));
@@ -194,7 +198,7 @@ function Lancar() {
                     <button type="button" onClick={carregarUltimos} className="font-semibold underline underline-offset-2">Tentar de novo</button>
                   </div>
                 )}
-                {agruparParcelasUltimos(filtrados).map(({ item: x, parcelasDoGrupo }) => (
+                {prepararUltimosLancamentos(filtrados, qtd).map(({ item: x, parcelasDoGrupo }) => (
                   <button
                     key={x.id}
                     type="button"

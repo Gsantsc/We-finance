@@ -19,6 +19,7 @@ export async function POST(req: NextRequest) {
       return estornarLancamento(householdId, {
         transactionId: body.transactionId,
         createdById: session.user?.id ?? null,
+        escopo: body.escopo,
       });
     }
     if (body.amount == null || body.date == null) {

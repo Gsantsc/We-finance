@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { EVENTO_LANCADO, type ConfirmacaoLancamento } from "@/lib/confirmacao";
 import { apagarLancamento } from "@/lib/apagarLancamento";
-import { mensagemDeErro } from "@/lib/http";
+import { deleteJson, mensagemDeErro } from "@/lib/http";
 
 export default function AvisoLancado() {
   const [conf, setConf] = useState<ConfirmacaoLancamento | null>(null);
@@ -34,19 +34,30 @@ export default function AvisoLancado() {
 
   if (!conf) return null;
 
-  const podeDesfazer = !!conf.id && (conf.tipoApi === "expense" || conf.tipoApi === "income");
+  const podeDesfazer =
+    !!conf.id &&
+    (conf.tipoApi === "expense" || conf.tipoApi === "income" || conf.parcelado);
 
   async function desfazer() {
     if (!conf?.id || desfazendo) return;
     setDesfazendo(true);
     try {
-      await apagarLancamento({
-        id: conf.id,
-        description: "",
-        amount: 0,
-        date: "",
-        type: conf.tipoApi,
-      });
+      if (conf.parcelado) {
+        // UX-06: desfazer compra parcelada apaga TODAS as parcelas
+        // (escopo "todas" pelo id da parcela 1) - direto na API, sem
+        // a pergunta de escopo que o apagarLancamento faria.
+        await deleteJson(
+          `/api/contas-a-pagar/lancamento?id=${encodeURIComponent(conf.id)}&escopo=todas`
+        );
+      } else {
+        await apagarLancamento({
+          id: conf.id,
+          description: "",
+          amount: 0,
+          date: "",
+          type: conf.tipoApi,
+        });
+      }
       setConf(null);
       // Recarrega para as listas/saldos refletirem a remocao.
       setTimeout(() => window.location.reload(), 400);

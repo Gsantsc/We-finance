@@ -12,6 +12,7 @@ import {
   modoPadraoDaCategoria,
   resumirParcelamento,
   nextGoalAmount,
+  pagoPadraoParaData,
   percentUsado,
   resumoDoMes,
   repeatInstallmentCents,
@@ -468,5 +469,19 @@ describe("@regression lerValorDecimal (percentual/taxa)", () => {
     expect(lerValorDecimal("abc")).toBeNull();
     expect(lerValorDecimal("1.2.3")).toBeNull();
     expect(lerValorDecimal("")).toBeNull();
+  });
+});
+
+describe("pagoPadraoParaData (NOVO-13)", () => {
+  it("hoje ou anterior: já pago marcado", () => {
+    expect(pagoPadraoParaData("2026-12-27", "2026-12-27")).toBe(true);
+    expect(pagoPadraoParaData("2026-12-20", "2026-12-27")).toBe(true);
+  });
+  it("data futura: nasce desmarcado (em aberto)", () => {
+    expect(pagoPadraoParaData("2026-12-28", "2026-12-27")).toBe(false);
+    expect(pagoPadraoParaData("2027-01-05", "2026-12-27")).toBe(false);
+  });
+  it("sem data: desmarcado", () => {
+    expect(pagoPadraoParaData("", "2026-12-27")).toBe(false);
   });
 });
