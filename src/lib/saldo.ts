@@ -19,6 +19,16 @@
 // 2026-12-27: dividir ate o fim do mes com salario recem-recebido
 // inflava o valor/dia, porque a sobra precisa durar ate o proximo
 // salario, nao ate o dia 31).
+//
+// BUG-09, decisao do Cleyton (2026-12-27, ajustes 2): a BASE do "pode
+// gastar por dia" e' SO o saldo disponivel atual - dinheiro que ja
+// esta na conta (recebido/confirmado) menos o que ja tem destino.
+// Recebimento futuro NAO confirmado ("recebi" nao marcado) NAO entra
+// na base: nada de contar com dinheiro que ainda nao chegou. A data
+// do proximo recebimento serve apenas como HORIZONTE (quantos dias a
+// sobra precisa durar), nunca como valor somado. E se o recebimento
+// ja foi confirmado, ele ja esta dentro do saldo das contas - somar
+// de novo seria contar duas vezes.
 
 /**
  * Liquido projetado de um mes: receita fixa - contas fixas - parcelas.
@@ -40,8 +50,43 @@ export function liquidoProjecaoCents(
   );
 }
 
-export type EntradaSaldo = {
-  /** Soma dos saldos das contas que guardam dinheiro (sem cartoes). */
+/**
+ * NOVO-12 (decisao do Cleyton, 2026-12-27): quem decide se uma conta
+ * entra no saldo disponivel e' a pessoa, conta a conta - vale e
+ * poupanca NAO sao removidos automaticamente. A flag
+ * `entra_no_disponivel` (migration 0050) nasce LIGADA (true), que e' o
+ * comportamento que sempre existiu: nenhuma conta sai do calculo sem
+ * a pessoa desligar. Ausente/null (linha antiga, backup velho) tambem
+ * conta como ligada, pelo mesmo motivo.
+ */
+export type ContaParaDisponivel = {
+  saldoCents: number;
+  /** Tipo da conta (accounts.type). CARTAO nao guarda dinheiro: nunca entra. */
+  tipo?: string | null;
+  entraNoDisponivel?: boolean | null;
+};
+
+export function contaEntraNoDisponivel(c: ContaParaDisponivel): boolean {
+  if (c.tipo === "CARTAO") return false;
+  return c.entraNoDisponivel !== false;
+}
+
+/**
+ * Soma, em centavos, os saldos das contas que entram no saldo
+ * disponivel (a base do "posso gastar?"). Conta desligada pela pessoa
+ * fica fora; conta ligada (ou sem a flag) entra. E' esta soma - menos
+ * pendentes e faturas, em calcularSaldoComprometido - que vira o
+ * saldo disponivel, inclusive para o "pode gastar por dia" (BUG-09).
+ */
+export function somarSaldoNoDisponivelCents(contas: ContaParaDisponivel[]): number {
+  let total = 0;
+  for (const c of contas ?? []) {
+    if (contaEntraNoDisponivel(c)) total += Math.trunc(c.saldoCents);
+  }
+  return total;
+}
+
+export type EntradaSaldo = {  /** Soma dos saldos das contas que guardam dinheiro (sem cartoes). */
   saldoContasCents: number;
   /**
    * Compromissos ainda nao pagos com vencimento ate o fim do mes
@@ -61,6 +106,9 @@ export type EntradaSaldo = {
    * Data ('YYYY-MM-DD') da proxima receita fixa (salario etc.), estritamente
    * depois de hoje. Presente e futura, o "pode gastar por dia" divide a sobra
    * pelos dias ate ela (BUG-09); ausente/passada, cai no fim do mes.
+   * SO HORIZONTE: o VALOR dessa receita nao entra na base - enquanto
+   * nao for confirmada ("recebi"), ela nao e' dinheiro na conta
+   * (decisao do Cleyton, 2026-12-27). Confirmada, ja esta no saldo.
    */
   proximaReceitaEm?: string | null;
 };
@@ -87,6 +135,18 @@ export type SaldoComprometido = {
 function diasNoMesDe(hoje: string): number {
   const [ano, mes] = hoje.slice(0, 7).split("-").map(Number);
   return new Date(ano, mes, 0).getDate();
+}
+
+/**
+ * BUG-09 (decisao do Cleyton, 2026-12-27): "pode gastar por dia" =
+ * saldo disponivel atual / dias do horizonte. A assinatura e' a
+ * garantia: so entram o disponivel (dinheiro ja na conta, confirmado)
+ * e os dias - NAO existe parametro para receita futura nao confirmada
+ * somar na base. Sem sobra, o valor e' zero (nunca negativo).
+ */
+export function podeGastarPorDiaCents(disponivelCents: number, diasRestantes: number): number {
+  if (disponivelCents <= 0) return 0;
+  return Math.floor(disponivelCents / Math.max(1, Math.trunc(diasRestantes)));
 }
 
 export function calcularSaldoComprometido(e: EntradaSaldo): SaldoComprometido {
@@ -117,8 +177,7 @@ export function calcularSaldoComprometido(e: EntradaSaldo): SaldoComprometido {
   // Nao sobrou nada: "pode gastar por dia" e' zero, nao um numero
   // negativo disfarcado de permissao. O disponivel negativo continua
   // visivel na conta - e' ele que avisa que falta dinheiro.
-  const podeGastarPorDiaCents =
-    disponivelCents <= 0 ? 0 : Math.floor(disponivelCents / diasRestantes);
+  const podeGastarPorDia = podeGastarPorDiaCents(disponivelCents, diasRestantes);
 
   const comprometidoCents = e.pendentesCents + e.faturasFechadasCents + e.faturaAbertaCents;
   const comprometidoPct =
@@ -137,7 +196,7 @@ export function calcularSaldoComprometido(e: EntradaSaldo): SaldoComprometido {
     diasRestantes,
     basePodeGastar,
     proximaReceitaEm: basePodeGastar === "proximo_recebimento" ? proximaReceitaEm : null,
-    podeGastarPorDiaCents,
+    podeGastarPorDiaCents: podeGastarPorDia,
     comprometidoPct,
   };
 }

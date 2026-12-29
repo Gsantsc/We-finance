@@ -34,6 +34,9 @@ export async function POST(req: NextRequest) {
       cardLimit: body.cardLimit ?? null,
       closingDay: body.closingDay ?? null,
       dueDay: body.dueDay ?? null,
+      // NOVO-12: escolha por conta de entrar no saldo disponivel
+      // (ausente = padrao ligado, comportamento atual).
+      entraNoDisponivel: body.entraNoDisponivel ?? true,
     });
   });
 }

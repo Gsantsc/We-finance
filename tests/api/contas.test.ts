@@ -20,7 +20,7 @@ vi.mock("@/lib/repo", () => ({
 }));
 
 import { getServerSession } from "next-auth";
-import { createAccount, createTransaction } from "@/lib/repo";
+import { createAccount, createTransaction, updateAccount } from "@/lib/repo";
 import { POST as POST_CONTAS } from "@/app/api/contas/route";
 import { POST as POST_TRANSACOES } from "@/app/api/transacoes/route";
 
@@ -38,6 +38,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getServerSession).mockResolvedValue(session as any);
   vi.mocked(createAccount).mockResolvedValue({ id: "conta-1" } as any);
+  vi.mocked(updateAccount).mockResolvedValue({ id: "conta-1" } as any);
   vi.mocked(createTransaction).mockResolvedValue({ id: "tx-1" } as any);
 });
 
@@ -80,6 +81,46 @@ describe("@regression POST /api/contas (cartao nasce configurado)", () => {
     expect(arg.cardLimit ?? null).toBeNull();
     expect(arg.closingDay ?? null).toBeNull();
     expect(arg.dueDay ?? null).toBeNull();
+  });
+
+  it("NOVO-12: repassa entraNoDisponivel na criacao; sem o campo, padrao ligado", async () => {
+    const res = await POST_CONTAS(
+      postRequest("http://localhost/api/contas", {
+        name: "Vale alimentação",
+        type: "VALE_ALIMENTACAO",
+        entraNoDisponivel: false,
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(createAccount).toHaveBeenCalledWith(
+      "house-1",
+      expect.objectContaining({ entraNoDisponivel: false })
+    );
+
+    vi.mocked(createAccount).mockClear();
+    const res2 = await POST_CONTAS(
+      postRequest("http://localhost/api/contas", { name: "Poupança", type: "POUPANCA" })
+    );
+    expect(res2.status).toBe(200);
+    expect(createAccount).toHaveBeenCalledWith(
+      "house-1",
+      expect.objectContaining({ entraNoDisponivel: true })
+    );
+  });
+
+  it("NOVO-12: repassa entraNoDisponivel na edicao da conta", async () => {
+    const res = await POST_CONTAS(
+      postRequest("http://localhost/api/contas", {
+        id: "conta-1",
+        entraNoDisponivel: false,
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(updateAccount).toHaveBeenCalledWith(
+      "house-1",
+      "conta-1",
+      expect.objectContaining({ entraNoDisponivel: false })
+    );
   });
 
   it("401 sem sessao", async () => {

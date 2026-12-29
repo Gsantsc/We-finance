@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { baldeDaFatura, calcularSaldoComprometido, projetarSaldo } from "@/lib/saldo";
+import {
+  baldeDaFatura,
+  calcularSaldoComprometido,
+  contaEntraNoDisponivel,
+  projetarSaldo,
+  somarSaldoNoDisponivelCents,
+} from "@/lib/saldo";
 
 describe("calcularSaldoComprometido", () => {
   it("subtrai pendentes, faturas fechadas e fatura aberta do saldo", () => {
@@ -51,6 +57,44 @@ describe("calcularSaldoComprometido", () => {
     });
     expect(s.disponivelCents).toBe(0);
     expect(s.comprometidoPct).toBe(0);
+  });
+});
+
+describe("NOVO-12 conta no saldo disponivel (escolha por conta)", () => {
+  const contas = [
+    { saldoCents: 500000, tipo: "CORRENTE", entraNoDisponivel: true }, // R$ 5.000
+    { saldoCents: 80000, tipo: "VALE_ALIMENTACAO", entraNoDisponivel: false }, // R$ 800 de vale
+    { saldoCents: 200000, tipo: "POUPANCA", entraNoDisponivel: true }, // R$ 2.000
+  ];
+
+  it("conta marcada para NAO entrar fica fora do saldo disponivel", () => {
+    expect(somarSaldoNoDisponivelCents(contas)).toBe(700000);
+    // E o disponivel final acompanha: 7.000 - 1.000 de pendentes.
+    const s = calcularSaldoComprometido({
+      saldoContasCents: somarSaldoNoDisponivelCents(contas),
+      pendentesCents: 100000,
+      faturasFechadasCents: 0,
+      faturaAbertaCents: 0,
+      hoje: "2026-12-18",
+    });
+    expect(s.disponivelCents).toBe(600000);
+  });
+
+  it("conta marcada para entrar soma normalmente (vale/poupanca nao saem sozinhos)", () => {
+    const comValeDentro = contas.map((c) => ({ ...c, entraNoDisponivel: true }));
+    expect(somarSaldoNoDisponivelCents(comValeDentro)).toBe(780000);
+  });
+
+  it("padrao sem a flag e' entrar (comportamento atual preservado)", () => {
+    expect(contaEntraNoDisponivel({ saldoCents: 100, tipo: "POUPANCA" })).toBe(true);
+    expect(contaEntraNoDisponivel({ saldoCents: 100, tipo: "VALE_REFEICAO", entraNoDisponivel: null })).toBe(true);
+    expect(contaEntraNoDisponivel({ saldoCents: 100, tipo: "VALE_REFEICAO", entraNoDisponivel: false })).toBe(false);
+  });
+
+  it("cartao nunca entra, mesmo com a flag ligada", () => {
+    expect(
+      somarSaldoNoDisponivelCents([{ saldoCents: 99900, tipo: "CARTAO", entraNoDisponivel: true }])
+    ).toBe(0);
   });
 });
 

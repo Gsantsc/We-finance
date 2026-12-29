@@ -57,6 +57,7 @@ type Account = {
   cardLimit?: number | null;
   closingDay?: number | null;
   dueDay?: number | null;
+  entraNoDisponivel?: boolean;
 };
 
 const accountTypes = [
@@ -133,6 +134,9 @@ function ContaCompacta({
           ? "Toque para ver o rendimento e os movimentos"
           : "Toque para ver os movimentos"}
       </p>
+      {a.type !== "CARTAO" && a.entraNoDisponivel === false && (
+        <p className="mt-1 text-xs font-medium text-sage">Fora do saldo disponível</p>
+      )}
       </button>
       {acoes}
     </div>
@@ -145,7 +149,7 @@ export default function ContasPage() {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [erro, setErro] = useState("");
-  const [form, setForm] = useState({ name: "", type: "CORRENTE", entityId: "", balance: "", cardLimit: "", closingDay: "", dueDay: "" });
+  const [form, setForm] = useState({ name: "", type: "CORRENTE", entityId: "", balance: "", cardLimit: "", closingDay: "", dueDay: "", entraNoDisponivel: true });
   // BUG-05: erro por campo do dia do cartao (fechamento/vencimento).
   const [erroDia, setErroDia] = useState<{ closingDay?: string; dueDay?: string }>({});
   const [cartoes, setCartoes] = useState<CartaoResumo[]>([]);
@@ -181,13 +185,14 @@ export default function ContasPage() {
       cardLimit: a.cardLimit != null ? String(a.cardLimit) : "",
       closingDay: a.closingDay != null ? String(a.closingDay) : "",
       dueDay: a.dueDay != null ? String(a.dueDay) : "",
+      entraNoDisponivel: a.entraNoDisponivel !== false,
     });
     setShowForm(true);
   }
 
   function cancelarEdicao() {
     setEditandoId(null);
-    setForm({ name: "", type: "CORRENTE", entityId: "", balance: "", cardLimit: "", closingDay: "", dueDay: "" });
+    setForm({ name: "", type: "CORRENTE", entityId: "", balance: "", cardLimit: "", closingDay: "", dueDay: "", entraNoDisponivel: true });
     setShowForm(false);
   }
 
@@ -323,6 +328,8 @@ export default function ContasPage() {
         type: form.type,
         entityId: form.entityId || null,
         balance: lerValorBR(form.balance || "0") ?? 0,
+        // NOVO-12: escolha por conta de entrar no saldo disponivel.
+        entraNoDisponivel: form.entraNoDisponivel,
         ...(ehCartao
           ? {
               cardLimit: form.cardLimit ? lerValorBR(form.cardLimit) : null,
@@ -433,6 +440,26 @@ export default function ContasPage() {
                 />
                 <span className="mt-1 block text-xs text-sage">
                   Quanto a conta tem hoje. Pode ser negativo se ela já começa devendo.
+                </span>
+              </label>
+            )}
+            {/* NOVO-12: escolha por conta de entrar no saldo disponivel.
+                Cartao nao guarda dinheiro, entao a opcao nao aparece. */}
+            {form.type !== "CARTAO" && (
+              <label className="flex items-start gap-2 text-sm sm:col-span-2">
+                <input
+                  type="checkbox"
+                  checked={form.entraNoDisponivel}
+                  onChange={(e) => setForm({ ...form, entraNoDisponivel: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  Conta no saldo disponível
+                  <span className="block text-xs text-sage">
+                    Ligado, o saldo desta conta entra no saldo disponível do Início. Desligue
+                    para vale, poupança guardada e outras contas que você não quer contar como
+                    dinheiro livre para gastar.
+                  </span>
                 </span>
               </label>
             )}

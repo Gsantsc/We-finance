@@ -102,6 +102,7 @@ import {
   calcularSaldoComprometido,
   liquidoProjecaoCents,
   projetarSaldo,
+  somarSaldoNoDisponivelCents,
 } from "./saldo";
 import {
   aplicarFiltrosExtrato,
@@ -1601,6 +1602,10 @@ function montarShapeAccount(row: Row, entity: Row | null, comp: Row | undefined)
     cardLimit: row.card_limit_cents == null ? null : toReais(row.card_limit_cents),
     closingDay: row.closing_day ?? null,
     dueDay: row.due_day ?? null,
+    // NOVO-12: a conta entra no saldo disponivel? Coluna da 0050 nasce
+    // true; linha sem a coluna (backup antigo) tambem conta como true -
+    // o padrao preserva o comportamento que sempre existiu.
+    entraNoDisponivel: row.entra_no_disponivel !== false,
     entity: entity || null,
   };
 }
@@ -1696,6 +1701,7 @@ export async function createAccount(householdId: string, a: {
   cardLimit?: number | null;
   closingDay?: number | null;
   dueDay?: number | null;
+  entraNoDisponivel?: boolean;
 }): Promise<Row> {
   if (a.entityId) await assertEntityInHousehold(householdId, a.entityId);
   const id = newId();
@@ -1703,11 +1709,12 @@ export async function createAccount(householdId: string, a: {
   // Fechamento/vencimento/limite so existem para cartao; nas outras
   // contas ficam NULL mesmo se vierem no corpo.
   const ehCartao = a.type === "CARTAO";
-  await sql`INSERT INTO accounts (id, household_id, entity_id, name, type, institution, balance, initial_balance_cents, currency, is_manual, archived, created_at, updated_at, card_limit_cents, closing_day, due_day)
+  await sql`INSERT INTO accounts (id, household_id, entity_id, name, type, institution, balance, initial_balance_cents, currency, is_manual, archived, created_at, updated_at, card_limit_cents, closing_day, due_day, entra_no_disponivel)
     VALUES (${id}, ${householdId}, ${a.entityId ?? null}, ${a.name}, ${a.type}, ${a.institution ?? null}, ${toCents(a.balance ?? 0)}, ${toCents(a.balance ?? 0)}, 'BRL', true, false, ${ts}, ${ts},
             ${ehCartao && a.cardLimit != null ? toCents(Math.abs(a.cardLimit)) : null},
             ${ehCartao ? (a.closingDay ?? null) : null},
-            ${ehCartao ? (a.dueDay ?? null) : null})`;
+            ${ehCartao ? (a.dueDay ?? null) : null},
+            ${a.entraNoDisponivel ?? true})`;
   const [row] = await sql`SELECT * FROM accounts WHERE id = ${id}`;
   return shapeAccount(row);
 }
@@ -1809,7 +1816,12 @@ export async function updateAccount(householdId: string, id: string, patch: Row)
         : toCents(Math.abs(patch.cardLimit));
   const closingDay = !ehCartao ? null : patch.closingDay === undefined ? (cur.closing_day ?? null) : patch.closingDay;
   const dueDay = !ehCartao ? null : patch.dueDay === undefined ? (cur.due_day ?? null) : patch.dueDay;
-  await sql`UPDATE accounts SET name = ${next.name}, type = ${next.type}, entity_id = ${next.entityId}, balance = ${next.balance}, archived = ${next.archived}, card_limit_cents = ${cardLimitCents}, closing_day = ${closingDay}, due_day = ${dueDay}, updated_at = ${nowIso()} WHERE id = ${id}`;
+  // NOVO-12: escolha por conta de entrar no saldo disponivel. Sem o
+  // campo no patch, fica o que ja estava salvo (coluna da 0050 nasce
+  // true; linha antiga sem valor conta como true).
+  const entraNoDisponivel =
+    patch.entraNoDisponivel === undefined ? cur.entra_no_disponivel !== false : !!patch.entraNoDisponivel;
+  await sql`UPDATE accounts SET name = ${next.name}, type = ${next.type}, entity_id = ${next.entityId}, balance = ${next.balance}, archived = ${next.archived}, card_limit_cents = ${cardLimitCents}, closing_day = ${closingDay}, due_day = ${dueDay}, entra_no_disponivel = ${entraNoDisponivel}, updated_at = ${nowIso()} WHERE id = ${id}`;
   const [row] = await sql`SELECT * FROM accounts WHERE id = ${id}`;
   return shapeAccount(row);
 }
@@ -4559,7 +4571,10 @@ export async function patrimonioDaCasa(householdId: string, saldoPronto?: Row): 
   const hoje = dataDeHojeSP();
   const mes = hoje.slice(0, 7);
   const fimDoMes = vencimentoNoMes(mes, 31);
-  const contasCents = toCents(Number(saldo.saldoContas));
+  // NOVO-12: conta tirada do saldo disponivel pela pessoa continua no
+  // patrimonio - o dinheiro existe, so nao e' "livre para gastar".
+  const contasCents =
+    toCents(Number(saldo.saldoContas)) + toCents(Number(saldo.foraDoDisponivel ?? 0));
   const cofrinhoCents = toCents(Number(saldo.cofrinho));
   const faturasCents = toCents(Number(saldo.faturasFechadas) + Number(saldo.faturaAberta));
 
@@ -6638,9 +6653,11 @@ export async function saldoComprometidoDaCasa(householdId: string, opcoes: { car
   const [saldos, pendentesRows, estornosRows, cartoes, projecao] = await Promise.all([
     // Regua 1.1-5: cofrinho (INVESTIMENTO) e' dinheiro guardado -
     // fora do saldo disponivel, dentro do patrimonio.
+    // NOVO-12: a soma respeita a escolha POR CONTA (entra_no_disponivel,
+    // migration 0050) - por isso as linhas vem por conta e a soma e' a
+    // funcao pura somarSaldoNoDisponivelCents, nao um sum() cego.
     sql`
-      SELECT coalesce(sum(balance), 0)::bigint AS cents,
-             coalesce(sum(balance) filter (where type = 'INVESTIMENTO'), 0)::bigint AS cofrinho_cents
+      SELECT balance::bigint AS cents, type, entra_no_disponivel
       FROM accounts
       WHERE household_id = ${householdId} AND archived = false AND type <> 'CARTAO'
     `,
@@ -6739,11 +6756,37 @@ export async function saldoComprometidoDaCasa(householdId: string, opcoes: { car
   }
   vencendo.sort((a, b) => a.vencimento.localeCompare(b.vencimento));
 
-  const cofrinhoCents = Number(saldos[0]?.cofrinho_cents ?? 0);
+  // NOVO-12: cofrinho exibido segue somando todo INVESTIMENTO; ja o
+  // saldo que entra no disponivel so conta as contas que a pessoa nao
+  // tirou do calculo (vale/poupanca desligados ficam fora), e o
+  // cofrinho incluido sai uma vez so - desligar o cofrinho nao pode
+  // subtrair o que nunca entrou.
+  const contasSaldo = (saldos as Row[]).map((r) => ({
+    saldoCents: Number(r.cents),
+    tipo: r.type as string,
+    entraNoDisponivel: r.entra_no_disponivel !== false,
+  }));
+  const cofrinhoCents = contasSaldo
+    .filter((c) => c.tipo === "INVESTIMENTO")
+    .reduce((soma, c) => soma + c.saldoCents, 0);
+  const cofrinhoIncluidoCents = somarSaldoNoDisponivelCents(
+    contasSaldo.filter((c) => c.tipo === "INVESTIMENTO")
+  );
+  const saldoContasCents = somarSaldoNoDisponivelCents(contasSaldo) - cofrinhoIncluidoCents;
+  // NOVO-12: saldo das contas (sem INVESTIMENTO) que a pessoa tirou do
+  // disponivel. Fora do "posso gastar?", mas o dinheiro existe: o
+  // patrimonio soma de volta (patrimonioDaCasa) para nao encolher.
+  const foraDoDisponivelCents = contasSaldo
+    .filter((c) => c.tipo !== "INVESTIMENTO" && c.entraNoDisponivel === false)
+    .reduce((soma, c) => soma + c.saldoCents, 0);
 
   // BUG-09: proxima receita fixa (salario etc.) DEPOIS de hoje - e' ate
   // ela que o "pode gastar por dia" divide a sobra. Sem receita fixa
   // futura, calcularSaldoComprometido cai no fim do mes.
+  // Decisao do Cleyton (2026-12-27): daqui sai SO A DATA (horizonte de
+  // dias). O VALOR dessa receita nao entra na base do "pode gastar":
+  // enquanto nao for confirmada ("recebi"), nao e' dinheiro na conta;
+  // confirmada, ela ja esta dentro do saldo das contas acima.
   const billsReceita = await sql`
     SELECT due_day, inicio, fim, gerar_a_partir_de FROM bills
     WHERE household_id = ${householdId} AND ativa = true AND tipo = 'receita'
@@ -6765,7 +6808,7 @@ export async function saldoComprometidoDaCasa(householdId: string, opcoes: { car
   }
 
   const saldo = calcularSaldoComprometido({
-    saldoContasCents: Number(saldos[0]?.cents ?? 0) - cofrinhoCents,
+    saldoContasCents,
     pendentesCents,
     faturasFechadasCents,
     faturaAbertaCents,
@@ -6789,6 +6832,7 @@ export async function saldoComprometidoDaCasa(householdId: string, opcoes: { car
     faturaAberta: toReais(saldo.faturaAbertaCents),
     disponivel: toReais(saldo.disponivelCents),
     cofrinho: toReais(cofrinhoCents),
+    foraDoDisponivel: toReais(foraDoDisponivelCents),
     podeGastarPorDia: toReais(saldo.podeGastarPorDiaCents),
     diasRestantes: saldo.diasRestantes,
     basePodeGastar: saldo.basePodeGastar,

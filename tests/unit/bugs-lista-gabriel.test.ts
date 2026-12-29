@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcularSaldoComprometido, liquidoProjecaoCents } from "@/lib/saldo";
+import { calcularSaldoComprometido, liquidoProjecaoCents, podeGastarPorDiaCents } from "@/lib/saldo";
 import { calculatePatrimony } from "@/lib/patrimonio";
 import { mesesDesdePrimeiroLancamento } from "@/lib/dashboardVisoesCalc";
 import { alertasDeParcelas, agruparSino } from "@/lib/sino";
@@ -49,6 +49,62 @@ describe("BUG-09 pode gastar por dia ate o proximo recebimento", () => {
   it("receita de hoje ou do passado nao encurta o periodo", () => {
     expect(calcularSaldoComprometido({ ...base, proximaReceitaEm: "2026-12-27" }).basePodeGastar).toBe("fim_do_mes");
     expect(calcularSaldoComprometido({ ...base, proximaReceitaEm: "2026-12-05" }).basePodeGastar).toBe("fim_do_mes");
+  });
+});
+
+describe("BUG-09 (decisao Cleyton 2026-12-27): base e' SO o saldo disponivel", () => {
+  // Caso real: sobra de R$ 6.368,50 com salario de R$ 4.000 previsto
+  // para 27/01, ainda NAO confirmado ("recebi" nao marcado). O valor
+  // antigo inflado (R$ 1.355,93) vinha de contar com dinheiro que
+  // ainda nao chegou e/ou repartir por poucos dias.
+  const base = {
+    saldoContasCents: 636850,
+    pendentesCents: 0,
+    faturasFechadasCents: 0,
+    faturaAbertaCents: 0,
+    hoje: "2026-12-27",
+  };
+
+  it("salario futuro NAO confirmado nao aumenta o pode gastar por dia", () => {
+    const semReceita = calcularSaldoComprometido(base);
+    const comReceitaFutura = calcularSaldoComprometido({ ...base, proximaReceitaEm: "2027-01-27" });
+    // A data da receita futura so muda o horizonte (dias), nunca a base:
+    // o disponivel e' identico, sem somar os R$ 4.000 que nao chegaram.
+    expect(comReceitaFutura.disponivelCents).toBe(semReceita.disponivelCents);
+    expect(comReceitaFutura.disponivelCents).toBe(636850);
+    // E o valor/dia NAO sobe com a promessa de salario: cai, porque a
+    // sobra atual precisa durar ate ele chegar.
+    expect(comReceitaFutura.podeGastarPorDiaCents).toBe(Math.floor(636850 / 31));
+    expect(comReceitaFutura.podeGastarPorDiaCents).toBeLessThan(semReceita.podeGastarPorDiaCents);
+  });
+
+  it("saldo disponivel X produz exatamente X / dias do horizonte", () => {
+    // X = 5.000 - 1.200 pendentes - 800 fatura fechada - 500 aberta = 2.500.
+    const s = calcularSaldoComprometido({
+      saldoContasCents: 500000,
+      pendentesCents: 120000,
+      faturasFechadasCents: 80000,
+      faturaAbertaCents: 50000,
+      hoje: "2026-12-18",
+    });
+    expect(s.disponivelCents).toBe(250000);
+    expect(s.podeGastarPorDiaCents).toBe(Math.floor(250000 / 14));
+    expect(podeGastarPorDiaCents(250000, 14)).toBe(Math.floor(250000 / 14));
+    expect(podeGastarPorDiaCents(0, 14)).toBe(0);
+    expect(podeGastarPorDiaCents(-100, 14)).toBe(0);
+  });
+
+  it("recebimento ja confirmado ja esta no saldo - nao duplica", () => {
+    // Salario de R$ 4.000 confirmado ("recebi"): ele ja entrou no
+    // saldo das contas (6.368,50 + 4.000,00). A proxima receita futura
+    // nao soma nada por cima: disponivel e' o saldo, centavo a centavo.
+    const s = calcularSaldoComprometido({
+      ...base,
+      saldoContasCents: 636850 + 400000,
+      proximaReceitaEm: "2027-01-27",
+    });
+    expect(s.disponivelCents).toBe(1036850);
+    expect(s.podeGastarPorDiaCents).toBe(Math.floor(1036850 / 31));
   });
 });
 
