@@ -29,6 +29,7 @@ import { avisarSemAcao } from "@/components/AvisoSemAcao";
 import Money from "@/components/Money";
 import OpcoesContasAgrupadas from "@/components/OpcoesContas";
 import { agruparLancamentosPorDia } from "@/lib/inicio";
+import { unificarTransferencias } from "@/lib/transferenciasLista";
 import { idiomaAtual, moedaAtual } from "@/lib/dinheiro";
 import { BotaoPreviaPdf } from "@/components/PreviaPdf";
 import { FolhaLancamento, type LancamentoDetalheDados } from "@/components/DetalheLancamento";
@@ -70,6 +71,8 @@ type Transaction = {
   paidAt?: string | null;
   transferGroupId?: string | null;
   transferDirection?: string | null;
+  /** NOVO-15: linha do par unificado (saida+entrada numa linha so). */
+  transferenciaUnificada?: boolean;
   estornoOfId?: string | null;
   temEstorno?: boolean;
   account: Account;
@@ -417,7 +420,10 @@ function TransacoesLista() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editarId, editarAberto, carregando, transactions]);
 
-  const transacoesPorDia = agruparLancamentosPorDia(transactions, dataDeHojeSP(), idiomaAtual());
+  // NOVO-15: na lista, o par da transferencia vira uma linha so
+  // ("Origem → Destino"); os dados brutos seguem intactos para
+  // detalhe/edicao/resumo, que usam `transactions` direto.
+  const transacoesPorDia = agruparLancamentosPorDia(unificarTransferencias(transactions), dataDeHojeSP(), idiomaAtual());
   const contaFiltrada = accounts.find((a) => a.id === filtros.accountId);
   const recorteTemCartao =
     contaFiltrada?.type === "CARTAO" ||
@@ -441,7 +447,10 @@ function TransacoesLista() {
       : []),
   ];
 
-  const campoFiltro = "input w-full";
+  // VIS-15: min-w-0/max-w-full nos campos e nos rotulos da grade -
+  // no celular o select de Categoria (nomes longos com icone) estourava
+  // a largura da grade e quebrava o texto dos vizinhos.
+  const campoFiltro = "input w-full min-w-0 max-w-full";
   const rotuloFiltro = "mb-1 block text-xs font-medium text-sage";
 
   return (
@@ -544,7 +553,7 @@ function TransacoesLista() {
               </div>
             )}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-              <label className="text-sm">
+              <label className="min-w-0 text-sm">
                 <span className={rotuloFiltro}>Conta ou cartão</span>
                 <select
                   value={filtros.accountId}
@@ -555,7 +564,7 @@ function TransacoesLista() {
                   <OpcoesContasAgrupadas contas={accounts} />
                 </select>
               </label>
-              <label className="text-sm">
+              <label className="min-w-0 text-sm">
                 <span className={rotuloFiltro}>Categoria</span>
                 <select
                   value={filtros.categoryId}
@@ -579,7 +588,7 @@ function TransacoesLista() {
                   )}
                 </select>
               </label>
-              <label className="text-sm">
+              <label className="min-w-0 text-sm">
                 <span className={rotuloFiltro}>Tipo</span>
                 <select
                   value={filtros.tipo}
@@ -594,7 +603,7 @@ function TransacoesLista() {
                   ))}
                 </select>
               </label>
-              <label className="text-sm">
+              <label className="min-w-0 text-sm">
                 <span className={rotuloFiltro}>Pago ou pendente</span>
                 <select
                   value={filtros.status}
@@ -608,7 +617,7 @@ function TransacoesLista() {
                   <option value="pendente">Pendente</option>
                 </select>
               </label>
-              <label className="text-sm">
+              <label className="min-w-0 text-sm">
                 <span className={rotuloFiltro}>Valor de</span>
                 <CampoMoeda
                   valor={valorTexto.min}
@@ -617,7 +626,7 @@ function TransacoesLista() {
                   aria-label="Valor mínimo"
                 />
               </label>
-              <label className="text-sm">
+              <label className="min-w-0 text-sm">
                 <span className={rotuloFiltro}>Valor até</span>
                 <CampoMoeda
                   valor={valorTexto.max}
@@ -702,7 +711,7 @@ function TransacoesLista() {
 
           <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {modoExportar === "conta" && (
-              <label className="text-sm">
+              <label className="min-w-0 text-sm">
                 <span className={rotuloFiltro}>Conta</span>
                 <select value={contaExportarId} onChange={(e) => setContaExportarId(e.target.value)} className={campoFiltro}>
                   <option value="">Escolha a conta…</option>
@@ -713,7 +722,7 @@ function TransacoesLista() {
               </label>
             )}
             {(modoExportar === "cartao" || modoExportar === "fatura") && (
-              <label className="text-sm">
+              <label className="min-w-0 text-sm">
                 <span className={rotuloFiltro}>Cartão</span>
                 <select value={cartaoExportarId} onChange={(e) => setCartaoExportarId(e.target.value)} className={campoFiltro}>
                   <option value="">Escolha o cartão…</option>
@@ -724,7 +733,7 @@ function TransacoesLista() {
               </label>
             )}
             {modoExportar === "fatura" && (
-              <label className="text-sm">
+              <label className="min-w-0 text-sm">
                 <span className={rotuloFiltro}>Mês da fatura (vencimento)</span>
                 <select value={mesFaturaExportar} onChange={(e) => setMesFaturaExportar(e.target.value)} className={campoFiltro}>
                   {Array.from({ length: 19 }, (_, i) => addMonthKey(mesDeHojeSP(), i - 12)).map((m) => (
@@ -947,7 +956,9 @@ function TransacoesLista() {
                             )}
                             {t.type === "transfer" && (
                               <span className="chip bg-honey/15 text-honey-deep">
-                                {t.transferDirection === "saida"
+                                {t.transferenciaUnificada
+                                  ? tr("lancar.transferencia")
+                                  : t.transferDirection === "saida"
                                   ? tr("extrato.transferenciaSaiu")
                                   : tr("extrato.transferenciaEntrou")}
                               </span>

@@ -6,6 +6,9 @@
 // "wefinance:salvo" (src/lib/salvo.ts decide o que merece selo).
 // Curto e discreto: aparece no canto, some sozinho em 3 segundos e
 // nao bloqueia toque nenhum (pointer-events-none).
+// VIS-10: morava no canto inferior direito (bottom-20/right-4) e ficava
+// POR CIMA do botao "Nova transferencia" na tela de Contas. Agora fica
+// no topo, logo abaixo do cabecalho - canto sem nenhuma acao.
 
 import { useEffect, useRef, useState } from "react";
 import { EVENTO_SALVO } from "@/lib/salvo";
@@ -32,7 +35,7 @@ export default function SeloSalvo() {
     <div
       role="status"
       data-testid="selo-salvo"
-      className="pointer-events-none fixed bottom-20 right-4 z-50 rounded-full bg-pine px-3.5 py-1.5 text-sm font-medium text-cream shadow-hero lg:bottom-6"
+      className="pointer-events-none fixed right-4 top-[calc(4.25rem+env(safe-area-inset-top))] z-50 rounded-full bg-pine px-3.5 py-1.5 text-sm font-medium text-cream shadow-hero"
     >
       {rotulo}
     </div>

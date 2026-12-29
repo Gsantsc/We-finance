@@ -5,6 +5,10 @@
 // (apaga o lancamento recem-criado pelo caminho normal, que por sua
 // vez gera o aviso de restauracao) e Editar (abre o Extrato ja na
 // folha de edicao daquele lancamento). Some sozinha em 12 segundos.
+// NOVO-14: morava embaixo (bottom-4) e ficava POR CIMA do botao
+// "Lancar despesa" no fluxo de lancamento. Agora aparece no topo da
+// tela, abaixo do cabecalho, sem cobrir botao nenhum. O AvisoDesfazer
+// (fluxo de apagar) continua embaixo - sao avisos diferentes.
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -70,7 +74,7 @@ export default function AvisoLancado() {
   return (
     <div
       role="status"
-      className="fixed bottom-4 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-xl bg-ink px-4 py-3 text-sm text-white shadow-xl"
+      className="fixed left-1/2 top-[calc(4rem+env(safe-area-inset-top))] z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-xl bg-ink px-4 py-3 text-sm text-white shadow-xl"
     >
       <span className="min-w-0">
         {conf.texto}

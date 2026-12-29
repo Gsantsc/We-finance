@@ -121,9 +121,22 @@ describe("@regression recorrenciaValeNoMes", () => {
 describe("@regression origemDaConta", () => {
   it("classifica pela procedencia, na ordem certa", () => {
     expect(origemDaConta({ billId: "b1" })).toBe("recorrente");
-    expect(origemDaConta({ groupId: "g1", modoDoPlano: "fixed" })).toBe("emprestimo");
     expect(origemDaConta({ groupId: "g1", modoDoPlano: "split" })).toBe("parcela");
     expect(origemDaConta({})).toBe("avulsa");
+  });
+
+  it("NOVO-17: modo fixed so e' emprestimo com categoria de emprestimo", () => {
+    expect(
+      origemDaConta({ groupId: "g1", modoDoPlano: "fixed", categoriaNome: "Empréstimo" })
+    ).toBe("emprestimo");
+    expect(
+      origemDaConta({ groupId: "g1", modoDoPlano: "fixed", categoriaNome: "Financiamento" })
+    ).toBe("emprestimo");
+    // Compra parcelada (inclusive importada, plano "fixed") e' parcela.
+    expect(
+      origemDaConta({ groupId: "g1", modoDoPlano: "fixed", categoriaNome: "Compras" })
+    ).toBe("parcela");
+    expect(origemDaConta({ groupId: "g1", modoDoPlano: "fixed" })).toBe("parcela");
   });
 
   it("recorrente ganha de parcela quando os dois existem", () => {

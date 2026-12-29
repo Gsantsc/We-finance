@@ -316,7 +316,11 @@ function BrandPanel() {
       </Link>
 
       <div className="relative hidden max-w-md lg:block">
-        <p className="eyebrow text-honey-soft/80">Finanças da casa</p>
+        {/* NOVO-18: "Financas da casa" estava em honey-soft/80 (ambar
+            claro com transparencia) e ficava quase invisivel sobre o
+            painel no tema claro. Volta ao ambar pleno da marca
+            (text-honey, #C6892B), sem transparencia. */}
+        <p className="eyebrow text-honey">Finanças da casa</p>
         <p className="mt-4 font-serif text-4xl leading-tight">
           As contas <span className="italic text-honey-soft">da casa</span> e as de cada
           pessoa &mdash; no mesmo lugar, em paz.

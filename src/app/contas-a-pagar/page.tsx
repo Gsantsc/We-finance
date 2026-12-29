@@ -26,7 +26,6 @@ import { formatDateBR, nomesMeses, rotuloMesCurto } from "@/lib/formato";
 import { addMonthKey, dataDeHojeSP, lerValorBR, mesDeHojeSP } from "@/lib/rules";
 import { divisaoPadraoFixa } from "@/lib/divisoes";
 import { FolhaItem } from "@/components/DetalheLancamento";
-import { avisarSemAcao } from "@/components/AvisoSemAcao";
 import { EstadoCarregando, EstadoErro } from "@/components/EstadoLista";
 
 type Status = "pago" | "atrasado" | "em_aberto";
@@ -423,15 +422,15 @@ function ContasAPagar() {
                         >
                           {i.status === "pago" ? "Desmarcar" : "Marcar pago"}
                         </button>
-                        {(i.billId || i.groupId) && (
-                          <button
-                            onClick={() => abrirEdicaoItem(i)}
-                            disabled={ocupado === i.id}
-                            className="ml-3 link-honey disabled:opacity-50"
-                          >
-                            editar
-                          </button>
-                        )}
+                        {/* NOVO-19: avulsa tambem edita aqui (antes o
+                            botao so existia com billId/groupId). */}
+                        <button
+                          onClick={() => abrirEdicaoItem(i)}
+                          disabled={ocupado === i.id}
+                          className="ml-3 link-honey disabled:opacity-50"
+                        >
+                          editar
+                        </button>
                         <button
                           onClick={() => excluir(i)}
                           disabled={ocupado === i.id}
@@ -503,9 +502,8 @@ function ContasAPagar() {
                     <button onClick={() => alternarPago(i)} disabled={ocupado === i.id} className="link-honey disabled:opacity-50">
                       {i.status === "pago" ? "Desmarcar" : "Marcar pago"}
                     </button>
-                    {(i.billId || i.groupId) && (
-                      <button onClick={() => abrirEdicaoItem(i)} disabled={ocupado === i.id} className="link-honey disabled:opacity-50">editar</button>
-                    )}
+                    {/* NOVO-19: editar tambem na conta avulsa (celular). */}
+                    <button onClick={() => abrirEdicaoItem(i)} disabled={ocupado === i.id} className="link-honey disabled:opacity-50">editar</button>
                     <button onClick={() => excluir(i)} disabled={ocupado === i.id} className="text-sage disabled:opacity-50">apagar</button>
                   </>
                 )}
@@ -662,12 +660,10 @@ function ContasAPagar() {
                     className="btn-ghost disabled:opacity-60"
                     disabled={ocupado === detalheItem.id}
                     onClick={() => {
-                      if (detalheItem.billId || detalheItem.groupId) {
-                        abrirEdicaoItem(detalheItem);
-                        setDetalheItem(null);
-                      } else {
-                        avisarSemAcao("Este lançamento avulso se edita no Extrato, tocando na linha dele.");
-                      }
+                      // NOVO-19: avulsa edita na mesma folha/modal das
+                      // parcelas, sem mandar a pessoa para o Extrato.
+                      abrirEdicaoItem(detalheItem);
+                      setDetalheItem(null);
                     }}
                   >
                     Editar
@@ -757,6 +753,10 @@ function ContasAPagar() {
               className="input w-full"
               aria-label="Valor"
             />
+            {/* NOVO-19: na avulsa nao ha "proximos meses" - o escopo so
+                aparece para recorrente/parcelado (o servidor ja ignora
+                escopo em avulsa, mas mostrar a escolha confundia). */}
+            {(editandoItem?.billId || editandoItem?.groupId) && (
             <fieldset className="space-y-2 text-sm text-ink/80">
               <legend className="text-xs text-sage">Vale para</legend>
               <label className="flex items-center gap-2">
@@ -773,6 +773,7 @@ function ContasAPagar() {
               </label>
               <p className="text-xs text-sage">Mês já pago é fato e não muda.</p>
             </fieldset>
+            )}
             <div className="flex flex-wrap justify-end gap-2">
               <button onClick={() => setEditandoItem(null)} disabled={ocupado !== null} className="btn-ghost text-sm disabled:opacity-60">
                 Cancelar

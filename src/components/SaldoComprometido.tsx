@@ -61,8 +61,11 @@ export default function SaldoComprometido({ dados }: { dados?: SaldoDados }) {
 
   return (
     <section className="card p-5">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+      {/* VIS-15: no celular os dois blocos lado a lado espremiam os
+          textos ("Pode gastar por dia" quebrava). Empilha no celular e
+          so volta a ficar lado a lado do sm em diante. */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
+        <div className="min-w-0">
           <p className="eyebrow">Saldo disponível</p>
           <p className={`mt-2 font-serif text-4xl ${negativo ? "text-clay" : ""}`}>
             <Money valor={dados.disponivel} fluxo="auto" />
@@ -78,7 +81,7 @@ export default function SaldoComprometido({ dados }: { dados?: SaldoDados }) {
               : "Contas sem cofrinho − pendentes do mês − faturas. É o que dá para gastar sem faltar para os compromissos."}
           </p>
         </div>
-        <div className="text-right">
+        <div className="min-w-0 sm:text-right">
           <p className="eyebrow">Pode gastar por dia</p>
           <p className="mt-2 font-serif text-3xl">
             <Money valor={dados.podeGastarPorDia} fluxo="neutro" semCor />
@@ -114,7 +117,7 @@ export default function SaldoComprometido({ dados }: { dados?: SaldoDados }) {
       <button
         onClick={() => setAberto((v) => !v)}
         aria-expanded={aberto}
-        className="link-honey mt-3 text-xs"
+        className="link-honey mt-3 whitespace-nowrap text-xs"
       >
         {aberto ? "Esconder a conta" : "Ver a conta"}
       </button>

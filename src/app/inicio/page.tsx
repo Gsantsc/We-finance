@@ -43,6 +43,7 @@ import {
   totalFaturasReservado,
   type VencendoItem,
 } from "@/lib/inicio";
+import { unificarTransferencias } from "@/lib/transferenciasLista";
 
 type Coluna = {
   key: string;
@@ -813,7 +814,9 @@ export default function DashboardPage() {
   const primeiraCarga = carregando && !dados;
   const meses = dados?.mesesDisponiveis?.length ? dados.mesesDisponiveis : [mes];
   const ultimos = dados?.ultimosLancamentos ?? [];
-  const ultimosPorDia = agruparLancamentosPorDia(ultimos, dataDeHojeSP(), idiomaAtual());
+  // NOVO-15: transferencia aparece em UMA linha ("Origem → Destino"),
+  // nao nos dois lados (saida/entrada) como duas linhas.
+  const ultimosPorDia = agruparLancamentosPorDia(unificarTransferencias(ultimos), dataDeHojeSP(), idiomaAtual());
 
   function recarregar() {
     cache.current.delete(mes);

@@ -5,6 +5,8 @@
 // derivacao no banco significava DUAS fontes possiveis para a mesma resposta -
 // a hora em que elas divergissem, ninguem perceberia.
 
+import { modoPadraoDaCategoria } from "./rules";
+
 export type StatusConta = "pago" | "atrasado" | "em_aberto";
 export type OrigemConta = "recorrente" | "emprestimo" | "parcela" | "avulsa";
 
@@ -58,9 +60,18 @@ export function origemDaConta(item: {
   billId?: string | null;
   groupId?: string | null;
   modoDoPlano?: string | null;
+  categoriaNome?: string | null;
 }): OrigemConta {
   if (item.billId) return "recorrente";
-  if (item.modoDoPlano === "fixed") return "emprestimo";
+  // NOVO-17: modo "fixed" NAO e' sinonimo de emprestimo - ele so diz
+  // que o valor digitado era o de cada parcela. Compra parcelada nesse
+  // modo (e todo parcelado importado, cujo plano nasce "fixed") ganhava
+  // o selo "Emprestimo 1/3" sem ser emprestimo. Emprestimo de verdade
+  // e' o da categoria de emprestimo/financiamento/consorcio (a mesma
+  // lista de rules.modoPadraoDaCategoria); o resto e' "Parcela X/Y".
+  if (item.modoDoPlano === "fixed" && modoPadraoDaCategoria(item.categoriaNome) === "fixed") {
+    return "emprestimo";
+  }
   if (item.groupId) return "parcela";
   return "avulsa";
 }
