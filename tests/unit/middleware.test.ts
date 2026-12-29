@@ -30,4 +30,19 @@ describe("@smoke middleware matcher", () => {
       expect.arrayContaining(["/api/cartoes/:path*", "/api/estornos/:path*"])
     );
   });
+
+  it("paginas publicas passam pelo proxy para receber a CSP com nonce (SEG-06)", () => {
+    expect(config.matcher).toEqual(
+      expect.arrayContaining([
+        "/",
+        "/login",
+        "/registrar",
+        "/esqueci-senha",
+        "/redefinir-senha",
+        "/privacidade",
+        "/termos",
+        "/versao-3-0",
+      ])
+    );
+  });
 });

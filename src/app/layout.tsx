@@ -105,6 +105,14 @@ export const metadata: Metadata = {
   },
 };
 
+// SEG-06: a CSP usa nonce por requisicao (src/proxy.ts +
+// src/lib/csp.ts). Pagina pre-renderizada estatica sairia do cache
+// com os scripts SEM o nonce daquela requisicao e seria bloqueada
+// pela propria politica; render dinamico em todas as rotas e' o
+// preco documentado do padrao de nonce do Next. Os dados ja eram
+// buscados na API a cada visita, entao nada muda para quem usa.
+export const dynamic = "force-dynamic";
+
 export const viewport: Viewport = {
   themeColor: "#1C3A31",
   width: "device-width",

@@ -48,42 +48,12 @@ const nextConfig = {
           // Camera e microfone sao usados pela captura rapida (1.3.0):
           // liberados so para a propria origem. Geolocalizacao nao e usada.
           { key: "Permissions-Policy", value: "camera=(self), microphone=(self), geolocation=()" },
-          // CSP EM BLOQUEIO (SEG-06, lista de seguranca 2026-12-27):
-          // saiu do report-only (2.1.0, Fatia 2) para
-          // Content-Security-Policy valendo, e SEM 'unsafe-eval' -
-          // nada no app usa eval/new Function (xlsx, tesseract e
-          // recharts rodam sem; o worker do tesseract entra por blob:).
-          // O report-uri continua: violacao nova aparece em
-          // /api/csp-report mesmo com o bloqueio ligado.
-          //
-          // 'unsafe-inline' FICA em script-src/style-src por ora: o
-          // Next injeta scripts inline de bootstrap em toda pagina e,
-          // sem nonce por requisicao, tirar o unsafe-inline quebra o
-          // app inteiro. Nonce exigiria gerar o valor no middleware
-          // (proxy.ts, hoje ocupado pelo withAuth) e forcar render
-          // dinamico em todas as rotas - troca registrada como passo
-          // seguinte em docs/seguranca-fatia2.md, nao feita aqui para
-          // nao quebrar login/PWA. O ganho desta fatia: bloqueio real
-          // de origem externa + fim do eval.
-          {
-            key: "Content-Security-Policy",
-            value: [
-              "default-src 'self'",
-              "script-src 'self' 'unsafe-inline'",
-              "style-src 'self' 'unsafe-inline'",
-              "img-src 'self' data: blob:",
-              "font-src 'self' data:",
-              "connect-src 'self' https:",
-              "media-src 'self' blob:",
-              "worker-src 'self' blob:",
-              "manifest-src 'self'",
-              "object-src 'none'",
-              "base-uri 'self'",
-              "form-action 'self'",
-              "frame-ancestors 'none'",
-              "report-uri /api/csp-report",
-            ].join("; "),
-          },
+          // A Content-Security-Policy NAO mora mais aqui (SEG-06):
+          // ela passou a ser dinamica, com nonce por requisicao, e e'
+          // montada no proxy (src/proxy.ts + src/lib/csp.ts) - uma CSP
+          // estatica aqui sairia duplicada/conflitante com a do proxy
+          // e, sem nonce, exigiria 'unsafe-inline' em script-src.
+          // Os demais headers de seguranca seguem estaticos aqui.
         ],
       },
     ];

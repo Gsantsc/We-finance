@@ -217,3 +217,56 @@ request e forçar render dinâmico — o middleware hoje é o `withAuth`
 junto com a promoção. Passo seguinte registrado: spike de nonce no
 proxy em staging, medindo login, PWA e captura rápida antes de
 remover o unsafe-inline.
+
+## Atualização SEG-06 — nonce por requisição (2026-12-27)
+
+Feito o passo seguinte: o `'unsafe-inline'` saiu do `script-src`.
+
+- A CSP não é mais estática: saiu do `next.config.mjs` (os demais
+  headers de segurança continuam lá) e passou a ser montada a cada
+  requisição pelo proxy (`src/proxy.ts` + `src/lib/csp.ts`), no
+  padrão oficial do Next para app router.
+- O proxy gera um nonce aleatório por requisição
+  (`Buffer.from(crypto.randomUUID()).toString("base64")`), monta
+  `script-src 'self' 'nonce-<valor>' 'strict-dynamic'`, repassa a
+  CSP nos headers da **request** via
+  `NextResponse.next({ request: { headers } })` — é assim que o Next
+  reconhece o nonce e o aplica nos scripts que ele injeta
+  (bootstrap, chunks, RSC) — e devolve a mesma CSP no header da
+  response. O nonce também vai no header `x-nonce` da request.
+- `'strict-dynamic'`: navegadores atuais confiam nos scripts
+  carregados por um script com nonce e ignoram a lista de origens de
+  `script-src`; o `'self'` segue como fallback. Não há script
+  externo no app; workers (tesseract/PWA) seguem por `blob:`.
+- O proxy continua sendo a fronteira de autenticação: rotas
+  protegidas passam pelo `withAuth` de sempre (redirect 307 para
+  /login; `/api` sem login = 401 JSON, SEG-13), agora respondendo com
+  a CSP de nonce. O matcher ganhou as páginas públicas (`/`, `/login`,
+  `/registrar`, `/esqueci-senha`, `/redefinir-senha`, `/privacidade`,
+  `/termos`, `/versao-3-0`) e as telas internas `/recorrencias` e
+  `/vencimentos`, que passam só pelo nonce, sem mudar a autenticação
+  de nenhuma rota.
+- Preço conhecido do padrão: página com nonce renderiza dinâmica
+  (nonce muda a cada request, não dá para pré-renderizar o HTML).
+  Sem isso, a página pré-renderizada sai do cache com os scripts sem
+  nonce e é bloqueada pela própria política — por isso o layout raiz
+  declara `export const dynamic = "force-dynamic"`.
+- **Resíduo deliberado**: `style-src` mantém `'unsafe-inline'`. O
+  Next não aplica nonce em `<style>`/atributo `style`
+  automaticamente (Tailwind e componentes usam estilo inline) e
+  remover quebraria o visual; o risco de injeção de CSS é bem menor
+  que o de script. Fica como passo futuro.
+- Em desenvolvimento, e só nele, o `script-src` inclui
+  `'unsafe-eval'` (HMR/React Refresh do Next exigem); em produção,
+  nunca.
+- Nenhum script inline próprio existia no app (busca por `<script`,
+  `next/script` e `dangerouslySetInnerHTML` com script: zero) —
+  `RegistrarSW`, `TravaApp`, `layout.tsx` e `providers.tsx` não
+  precisaram de nonce manual.
+- Conferência local (build de produção + `next start`): `/login`
+  responde 200 com CSP de nonce único por requisição, sem
+  `unsafe-inline` em `script-src`, e **todos** os `<script>` do HTML
+  carregam o mesmo nonce do header; `/inicio` sem login segue 307
+  de redirecionamento do NextAuth (comportamento inalterado);
+  `/api/contas` sem login segue 401 JSON com CSP; `/sw.js` segue
+  200 com `Cache-Control: no-store`.
