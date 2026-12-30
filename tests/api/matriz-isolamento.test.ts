@@ -45,6 +45,10 @@ vi.mock("@/lib/repo", () => ({
   createGoal: vi.fn(),
   updateGoal: vi.fn(),
   deleteGoal: vi.fn(),
+  listAssets: vi.fn(),
+  createAsset: vi.fn(),
+  updateAsset: vi.fn(),
+  deleteAsset: vi.fn(),
   listGoalContributions: vi.fn(),
   listGoalProgress: vi.fn(),
   createGoalContribution: vi.fn(),
@@ -192,6 +196,11 @@ import {
   DELETE as DELETE_APORTES,
 } from "@/app/api/metas/aportes/route";
 import {
+  GET as GET_BENS,
+  POST as POST_BENS,
+  DELETE as DELETE_BENS,
+} from "@/app/api/bens/route";
+import {
   GET as GET_METAS,
   POST as POST_METAS,
   DELETE as DELETE_METAS,
@@ -274,6 +283,7 @@ const MATRIZ: Record<string, string[]> = {
   "extrato/exportar": ["ler (json/pdf/csv)"],
   membros: ["ler"],
   metas: ["ler", "criar", "editar", "apagar"],
+  bens: ["ler", "criar", "editar", "apagar"],
   "metas/aportes": ["ler", "criar", "apagar"],
   orcamentos: ["ler", "criar/editar (upsert)", "apagar"],
   regras: ["ler", "criar", "editar", "apagar"],
@@ -402,6 +412,7 @@ describe("@security matriz cross-household: recurso da outra casa -> 404", () =>
     ["DELETE /api/contas", DELETE_CONTAS, () => vi.mocked(repo.deleteAccount).mockRejectedValue(naoEncontrado())],
     ["DELETE /api/entidades", DELETE_ENTIDADES, () => vi.mocked(repo.deleteEntity).mockRejectedValue(naoEncontrado())],
     ["DELETE /api/metas", DELETE_METAS, () => vi.mocked(repo.deleteGoal).mockRejectedValue(naoEncontrado())],
+    ["DELETE /api/bens", DELETE_BENS, () => vi.mocked(repo.deleteAsset).mockRejectedValue(naoEncontrado())],
     ["DELETE /api/metas/aportes", DELETE_APORTES, () => vi.mocked(repo.deleteGoalContribution).mockRejectedValue(naoEncontrado())],
     ["DELETE /api/orcamentos", DELETE_ORCAMENTOS, () => vi.mocked(repo.deleteBudget).mockRejectedValue(naoEncontrado())],
     ["DELETE /api/regras", DELETE_REGRAS, () => vi.mocked(repo.deleteRule).mockRejectedValue(naoEncontrado())],
@@ -486,6 +497,11 @@ describe("@security matriz cross-household: recurso da outra casa -> 404", () =>
       "POST /api/metas (editar meta da casa B)",
       () => POST_METAS(req("POST", "metas", { id: RECURSO_B, name: "Invadida" })),
       () => vi.mocked(repo.updateGoal).mockRejectedValue(naoEncontrado()),
+    ],
+    [
+      "POST /api/bens (editar bem da casa B)",
+      () => POST_BENS(req("POST", "bens", { id: RECURSO_B, name: "Invadido" })),
+      () => vi.mocked(repo.updateAsset).mockRejectedValue(naoEncontrado()),
     ],
     [
       "POST /api/regras (editar regra da casa B)",
@@ -754,6 +770,8 @@ describe("@security matriz cross-household: escopo sempre e' a casa da sessao", 
     expect(repo.listEntities).toHaveBeenCalledWith(CASA_A);
     expect((await GET_METAS()).status).toBe(200);
     expect(repo.listGoals).toHaveBeenCalledWith(CASA_A);
+    expect((await GET_BENS()).status).toBe(200);
+    expect(repo.listAssets).toHaveBeenCalledWith(CASA_A);
     expect((await GET_ORCAMENTOS(req("GET", "orcamentos?month=12&year=2026"))).status).toBe(200);
     expect(repo.listBudgets).toHaveBeenCalledWith(CASA_A, 12, 2026);
     expect((await GET_REGRAS()).status).toBe(200);

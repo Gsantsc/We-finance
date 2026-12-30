@@ -177,6 +177,10 @@ async function aplicarSeedELinhasExtras() {
     values ('rls-casa-apagada-b', 'seed-house-b', '{"casa": "B"}'::jsonb, 'seed-user-caio', '2026-12-19T12:00:00.000Z', '2027-01-18T12:00:00.000Z')
     on conflict (id) do nothing;
 
+    insert into public.assets (id, household_id, entity_id, name, kind, value_cents, debt_cents, created_at, updated_at)
+    values ('rls-asset-b', 'seed-house-b', 'seed-ent-b-casa', 'Apartamento do Caio', 'IMOVEL', 40000000, 30000000, '2026-12-01T12:00:00.000Z', '2026-12-01T12:00:00.000Z')
+    on conflict (id) do nothing;
+
     insert into public.exclusoes_restauraveis (id, household_id, tipo, retrato, apagado_por, apagado_em, expira_em)
     values ('rls-exclusao-b', 'seed-house-b', 'lancamento', '{"tabelas": {}, "saldos": []}'::jsonb, 'seed-user-caio', '2026-12-19T12:00:00.000Z', '2027-01-18T12:00:00.000Z')
     on conflict (id) do nothing;
@@ -265,6 +269,7 @@ async function conferirIsolamento() {
     ["budgets", `SELECT count(*) AS valor FROM budgets WHERE household_id = 'seed-house-b'`],
     ["budget_alert_state", `SELECT count(*) AS valor FROM budget_alert_state WHERE household_id = 'seed-house-b'`],
     ["goals", `SELECT count(*) AS valor FROM goals WHERE household_id = 'seed-house-b'`],
+    ["assets", `SELECT count(*) AS valor FROM assets WHERE household_id = 'seed-house-b'`],
     ["goal_contributions", `SELECT count(*) AS valor FROM goal_contributions WHERE household_id = 'seed-house-b'`],
     ["categorization_rules", `SELECT count(*) AS valor FROM categorization_rules WHERE household_id = 'seed-house-b'`],
     ["import_batches", `SELECT count(*) AS valor FROM import_batches WHERE household_id = 'seed-house-b'`],

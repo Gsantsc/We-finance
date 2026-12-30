@@ -369,6 +369,32 @@ export const goalUpdateSchema = z.object({
   targetDate: data.nullish(),
 });
 
+// ---------- Bens do patrimonio (assets) ----------
+
+// Espelha o CHECK assets.kind (migracao 0052).
+export const assetKindSchema = z.enum(["IMOVEL", "VEICULO", "OUTRO"]);
+
+export const assetCreateSchema = z.object({
+  entityId: id,
+  name: nome,
+  kind: assetKindSchema,
+  // Valor atual do bem (o que ele vale hoje), em reais.
+  value: valorNaoNegativo,
+  // Saldo devedor do financiamento: opcional. Ausente/null = bem
+  // quitado, sem divida no patrimonio.
+  debt: valorNaoNegativo.nullish(),
+});
+
+export const assetUpdateSchema = z.object({
+  id,
+  entityId: id.optional(),
+  name: nome.optional(),
+  kind: assetKindSchema.optional(),
+  value: valorNaoNegativo.optional(),
+  // null explicito = quitou (limpa a divida); ausente = nao mexe.
+  debt: valorNaoNegativo.nullish(),
+});
+
 // Aporte de meta: valor pode ser negativo (retirada/correcao), mas nunca zero.
 export const goalContributionCreateSchema = z.object({
   goalId: id,

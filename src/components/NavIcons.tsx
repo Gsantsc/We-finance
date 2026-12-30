@@ -84,6 +84,14 @@ const TRACOS: Record<NomeIcone, React.ReactNode> = {
       <circle cx="12" cy="12" r="0.5" fill="currentColor" />
     </>
   ),
+  // Casa (bem imovel)
+  bens: (
+    <>
+      <path d="M4 11 12 4l8 7" />
+      <path d="M6 9.5V20h12V9.5" />
+      <path d="M10 20v-5h4v5" />
+    </>
+  ),
   // Pessoa com casa atras
   casaPessoas: (
     <>
