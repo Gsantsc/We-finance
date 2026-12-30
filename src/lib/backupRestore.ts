@@ -78,6 +78,7 @@ export type SecaoBackup =
   | "lotesDeImportacao"
   | "contasAPagar"
   | "metas"
+  | "bens"
   | "transacoes"
   | "aportesDeMetas"
   | "orcamentos"
@@ -100,6 +101,7 @@ export const SECOES_BACKUP: { secao: SecaoBackup; tabela: string; rotulo: string
   { secao: "lotesDeImportacao", tabela: "import_batches", rotulo: "Lotes de importação" },
   { secao: "contasAPagar", tabela: "bills", rotulo: "Contas fixas" },
   { secao: "metas", tabela: "goals", rotulo: "Metas" },
+  { secao: "bens", tabela: "assets", rotulo: "Bens do patrimônio" },
   { secao: "transacoes", tabela: "transactions", rotulo: "Lançamentos" },
   { secao: "aportesDeMetas", tabela: "goal_contributions", rotulo: "Aportes de metas" },
   { secao: "orcamentos", tabela: "budgets", rotulo: "Orçamentos" },
@@ -335,6 +337,17 @@ const COLUNAS: Record<SecaoBackup, Record<string, Coluna>> = {
     transfer_direction: { tipo: "texto", enum: ["saida", "entrada"] },
     estorno_of_id: { tipo: "texto" },
     consumir_limite: { tipo: "bool" },
+    created_at: { tipo: "timestamp" },
+    updated_at: { tipo: "timestamp" },
+  },
+  bens: {
+    id: { tipo: "texto", obrigatorio: true },
+    household_id: { tipo: "texto" },
+    entity_id: { tipo: "texto", obrigatorio: true },
+    name: { tipo: "texto", obrigatorio: true },
+    kind: { tipo: "texto", obrigatorio: true, enum: ["IMOVEL", "VEICULO", "OUTRO"] },
+    value_cents: { tipo: "bigint", min: 0 },
+    debt_cents: { tipo: "bigint", min: 0 },
     created_at: { tipo: "timestamp" },
     updated_at: { tipo: "timestamp" },
   },
@@ -1159,6 +1172,22 @@ export function planejarRestauracao(
             monthly_amount: linha.monthly_amount ?? "0",
             target_date: texto(linha, "target_date"),
             created_at: carimbo(linha, "created_at"),
+          });
+          break;
+        }
+        case "bens": {
+          const entidadeId = resolverFk("entidades", linha.entity_id);
+          if (!entidadeId) { ignorar("divisao-ausente"); break; }
+          registrar(secao, idOriginal, decisao, {
+            id: idFinal,
+            household_id: householdId,
+            entity_id: entidadeId,
+            name: linha.name,
+            kind: linha.kind,
+            value_cents: linha.value_cents ?? "0",
+            debt_cents: linha.debt_cents ?? null,
+            created_at: carimbo(linha, "created_at"),
+            updated_at: carimbo(linha, "updated_at"),
           });
           break;
         }

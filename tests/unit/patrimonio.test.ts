@@ -157,3 +157,53 @@ describe("@regression calculatePatrimony", () => {
     expect(r.passivos.map((p) => p.rotulo)).toEqual(["Cara", "Barata"]);
   });
 });
+
+describe("bens no patrimonio (0052)", () => {
+  it("apartamento financiado: valor no ativo, saldo devedor no passivo", () => {
+    const r = calculatePatrimony({
+      ...vazio,
+      contas: [conta("Corrente", 2000)],
+      bens: [
+        { id: "ape", nome: "Apartamento", tipo: "IMOVEL", valorCents: 40000000, saldoDevedorCents: 30000000 },
+      ],
+    });
+    expect(r.ativosCents).toBe(40002000);
+    expect(r.passivosCents).toBe(30000000);
+    expect(r.liquidoCents).toBe(10002000);
+    expect(r.ativos.find((a) => a.rotulo === "Apartamento")?.detalhe).toBe("Imóvel");
+    expect(r.passivos.find((a) => a.rotulo === "Apartamento")?.detalhe).toBe("Saldo devedor do bem");
+  });
+
+  it("bem quitado (sem divida) entra so no ativo", () => {
+    const r = calculatePatrimony({
+      ...vazio,
+      bens: [{ id: "carro", nome: "Carro", tipo: "VEICULO", valorCents: 8000000, saldoDevedorCents: null }],
+    });
+    expect(r.ativosCents).toBe(8000000);
+    expect(r.passivosCents).toBe(0);
+    expect(r.ativos[0].detalhe).toBe("Veículo");
+  });
+
+  it("editar o valor do bem muda o liquido centavo a centavo", () => {
+    const base = { id: "ape", nome: "Apartamento", tipo: "IMOVEL", saldoDevedorCents: 10000000 };
+    const antes = calculatePatrimony({ ...vazio, bens: [{ ...base, valorCents: 30000000 }] });
+    const depois = calculatePatrimony({ ...vazio, bens: [{ ...base, valorCents: 32000000 }] });
+    expect(depois.liquidoCents - antes.liquidoCents).toBe(2000000);
+  });
+
+  it("sem bens cadastrados o calculo e o de sempre", () => {
+    const semCampo = calculatePatrimony({ ...vazio, contas: [conta("Corrente", 500000)] });
+    const listaVazia = calculatePatrimony({ ...vazio, contas: [conta("Corrente", 500000)], bens: [] });
+    expect(listaVazia).toEqual(semCampo);
+  });
+
+  it("bem de valor zero e sem divida nao polui o detalhamento", () => {
+    const r = calculatePatrimony({
+      ...vazio,
+      bens: [{ id: "x", nome: "Terreno", tipo: "OUTRO", valorCents: 0, saldoDevedorCents: 0 }],
+    });
+    expect(r.ativos).toEqual([]);
+    expect(r.passivos).toEqual([]);
+    expect(r.liquidoCents).toBe(0);
+  });
+});

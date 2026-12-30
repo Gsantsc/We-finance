@@ -5,10 +5,12 @@
 //
 //   ATIVOS   = saldos positivos das contas (corrente, poupança, dinheiro, vales)
 //            + saldos positivos das contas de investimento
+//            + valor atual dos bens (apartamento, carro e afins)
 //
 //   PASSIVOS = saldos NEGATIVOS de conta (fatura de cartão, cheque especial)
 //            + saldo devedor dos parcelamentos
 //            + contas fixas do mês ainda em aberto
+//            + saldo devedor dos bens (financiamento do apartamento/carro)
 // ---------------------------------------------------------------------------
 //
 // Duas regras que o calculo antigo errava:
@@ -62,10 +64,32 @@ export type ContaFixaAberta = {
   valorCents: number;
 };
 
+export type BemPatrimonio = {
+  id: string;
+  nome: string;
+  /** IMOVEL | VEICULO | OUTRO - so para o rotulo do detalhamento. */
+  tipo: string;
+  valorCents: number;
+  /**
+   * O que ainda falta pagar do financiamento. null/0 = bem quitado.
+   * E' ESTE numero que entra como passivo - a parcela mensal continua
+   * despesa do mes e nao soma de novo aqui (sem dupla contagem).
+   */
+  saldoDevedorCents?: number | null;
+};
+
 export type EntradaPatrimonio = {
   contas: ContaSaldo[];
   parcelamentos: ParcelamentoAberto[];
   contasFixas: ContaFixaAberta[];
+  /** Opcional: casas sem bem cadastrado calculam como sempre. */
+  bens?: BemPatrimonio[];
+};
+
+const ROTULO_TIPO_BEM: Record<string, string> = {
+  IMOVEL: "Imóvel",
+  VEICULO: "Veículo",
+  OUTRO: "Bem",
 };
 
 export type ItemPatrimonio = {
@@ -115,6 +139,26 @@ export function calculatePatrimony(entrada: EntradaPatrimonio): PatrimonyBreakdo
       // O valor total do item ja aparece formatado ao lado, na UI.
       detalhe: `${restantes} ${restantes === 1 ? "parcela restante" : "parcelas restantes"}`,
     });
+  }
+
+  for (const bem of entrada.bens ?? []) {
+    const valor = Math.max(0, Math.trunc(bem.valorCents));
+    const divida = Math.max(0, Math.trunc(bem.saldoDevedorCents ?? 0));
+    if (valor > 0) {
+      ativos.push({
+        rotulo: bem.nome,
+        valorCents: valor,
+        detalhe: ROTULO_TIPO_BEM[bem.tipo] ?? "Bem",
+      });
+    }
+    if (divida > 0) {
+      passivos.push({
+        rotulo: bem.nome,
+        valorCents: divida,
+        detalhe: "Saldo devedor do bem",
+      });
+    }
+    // Bem de valor zero e sem divida nao polui nenhum dos lados.
   }
 
   for (const b of entrada.contasFixas) {

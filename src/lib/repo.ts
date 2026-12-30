@@ -308,7 +308,7 @@ export async function exportarDadosDaCasa(
   // apagar casa nasce na mesma transacao que marca deleted_at).
   client: postgres.Sql | postgres.TransactionSql = sql
 ): Promise<Row> {
-  const [casa, membros, entidades, contas, transacoes, metas, aportes, contasAPagar, orcamentos, regras, lotes, divisoes, programadas, pagamentosFatura, reparos, reparosRecusados, contatosPessoas, categorias, cofrinhoConfig, cofrinhoLotes, cofrinhoCreditos] =
+  const [casa, membros, entidades, contas, transacoes, metas, aportes, contasAPagar, orcamentos, regras, lotes, divisoes, programadas, pagamentosFatura, reparos, reparosRecusados, contatosPessoas, categorias, cofrinhoConfig, cofrinhoLotes, cofrinhoCreditos, bens] =
     await Promise.all([
       client`SELECT id, name, created_at, pix_key, inicio_controle FROM households WHERE id = ${householdId}`,
       client`SELECT u.id, u.name, u.email, u.created_at, hm.role, hm.joined_at
@@ -337,6 +337,7 @@ export async function exportarDadosDaCasa(
       client`SELECT * FROM cofrinho_config WHERE household_id = ${householdId}`,
       client`SELECT * FROM cofrinho_lotes WHERE household_id = ${householdId} ORDER BY data_aporte`,
       client`SELECT * FROM cofrinho_creditos WHERE household_id = ${householdId} ORDER BY data_credito`,
+      client`SELECT * FROM assets WHERE household_id = ${householdId} ORDER BY created_at`,
     ]);
 
   return {
@@ -365,6 +366,7 @@ export async function exportarDadosDaCasa(
     cofrinhoConfig,
     cofrinhoLotes,
     cofrinhoCreditos,
+    bens,
   };
 }
 
@@ -399,6 +401,7 @@ export async function excluirCasaEDados(householdId: string): Promise<Row> {
     await apagar("metas", tx`DELETE FROM goals WHERE household_id = ${householdId}`);
     await apagar("regras", tx`DELETE FROM categorization_rules WHERE household_id = ${householdId}`);
     await apagar("contas", tx`DELETE FROM accounts WHERE household_id = ${householdId}`);
+    await apagar("bens", tx`DELETE FROM assets WHERE household_id = ${householdId}`);
     await apagar("entidades", tx`DELETE FROM entities WHERE household_id = ${householdId}`);
     await apagar("vinculos", tx`DELETE FROM household_members WHERE household_id = ${householdId}`);
     await apagar("casa", tx`DELETE FROM households WHERE id = ${householdId}`);
@@ -807,6 +810,7 @@ async function desfazerEstornoAutomatico(
 const ORDEM_RESTAURACAO = [
   "entities",
   "accounts",
+  "assets",
   "goals",
   "bills",
   "budgets",
@@ -3380,6 +3384,7 @@ export async function clearHouseholdFinancialRecords(householdId: string): Promi
     counts.rules = (await tx`
       DELETE FROM categorization_rules WHERE household_id = ${householdId} RETURNING id
     `).length;
+    counts.assets = (await tx`DELETE FROM assets WHERE household_id = ${householdId} RETURNING id`).length;
     counts.accounts = (await tx`DELETE FROM accounts WHERE household_id = ${householdId} RETURNING id`).length;
   });
   return counts;
@@ -3506,6 +3511,93 @@ export async function deleteGoal(
       metaId: id,
     });
     await tx`DELETE FROM goals WHERE id = ${id} AND household_id = ${householdId}`;
+  });
+  return { exclusaoId };
+}
+
+// ---------- Bens do patrimonio (assets) ----------
+
+// Apartamento, carro e afins: valor atual entra como ativo e o saldo
+// devedor do financiamento como passivo (calculatePatrimony). A
+// parcela mensal continua despesa do mes (bill/lancamento) - nao
+// entra de novo no patrimonio, senao a divida contaria duas vezes.
+
+function shapeAsset(row: Row, mapa?: Map<string, Row>): Row {
+  const valorCents = Number(row.value_cents);
+  const dividaCents = row.debt_cents == null ? null : Number(row.debt_cents);
+  return {
+    id: row.id,
+    entityId: row.entity_id,
+    name: row.name,
+    kind: row.kind,
+    value: toReais(valorCents),
+    // null = bem quitado (a tela mostra "sem dívida", nao R$ 0,00).
+    debt: dividaCents == null ? null : toReais(dividaCents),
+    // Quanto do bem ja e' da casa: valor - o que falta pagar.
+    equity: toReais(valorCents - (dividaCents ?? 0)),
+    entity: mapa ? daMapa(mapa, row.entity_id) : null,
+  };
+}
+
+export async function listAssets(householdId: string): Promise<Row[]> {
+  const [rows, mapa] = await Promise.all([
+    sql`SELECT * FROM assets WHERE household_id = ${householdId} ORDER BY created_at ASC`,
+    mapaEntidades(householdId),
+  ]);
+  return rows.map((r) => shapeAsset(r, mapa));
+}
+
+export async function createAsset(householdId: string, a: {
+  entityId: string;
+  name: string;
+  kind: string;
+  value: number;
+  debt?: number | null;
+}): Promise<Row> {
+  await assertEntityInHousehold(householdId, a.entityId);
+  const id = newId();
+  const agora = nowIso();
+  await sql`INSERT INTO assets (id, household_id, entity_id, name, kind, value_cents, debt_cents, created_at, updated_at)
+    VALUES (${id}, ${householdId}, ${a.entityId}, ${a.name}, ${a.kind}, ${toCents(a.value)},
+            ${a.debt == null ? null : toCents(a.debt)}, ${agora}, ${agora})`;
+  const [row] = await sql`SELECT * FROM assets WHERE id = ${id}`;
+  const mapa = await mapaEntidades(householdId);
+  return shapeAsset(row, mapa);
+}
+
+export async function updateAsset(householdId: string, id: string, patch: Row): Promise<Row> {
+  const [cur] = await sql`SELECT * FROM assets WHERE id = ${id} AND household_id = ${householdId}`;
+  if (!cur) throw new ApiError("Bem não encontrado", 404);
+  const entityId = patch.entityId ?? cur.entity_id;
+  if (entityId !== cur.entity_id) await assertEntityInHousehold(householdId, entityId);
+  await sql`UPDATE assets SET entity_id = ${entityId},
+      name = ${patch.name ?? cur.name},
+      kind = ${patch.kind ?? cur.kind},
+      value_cents = ${patch.value === undefined ? Number(cur.value_cents) : toCents(patch.value)},
+      debt_cents = ${patch.debt === undefined ? cur.debt_cents : patch.debt === null ? null : toCents(patch.debt)},
+      updated_at = ${nowIso()}
+    WHERE id = ${id} AND household_id = ${householdId}`;
+  const [row] = await sql`SELECT * FROM assets WHERE id = ${id}`;
+  const mapa = await mapaEntidades(householdId);
+  return shapeAsset(row, mapa);
+}
+
+export async function deleteAsset(
+  householdId: string,
+  id: string,
+  userId?: string | null
+): Promise<{ exclusaoId: string | null }> {
+  const [linha] = await sql`
+    SELECT * FROM assets WHERE id = ${id} AND household_id = ${householdId}
+  `;
+  if (!linha) return { exclusaoId: null };
+  let exclusaoId: string | null = null;
+  await inTransaction(async (tx) => {
+    exclusaoId = await gravarRetrato(tx, householdId, userId, "bem", {
+      tabelas: { assets: [linha] },
+      saldos: [],
+    });
+    await tx`DELETE FROM assets WHERE id = ${id} AND household_id = ${householdId}`;
   });
   return { exclusaoId };
 }
@@ -4578,7 +4670,7 @@ export async function patrimonioDaCasa(householdId: string, saldoPronto?: Row): 
   const cofrinhoCents = toCents(Number(saldo.cofrinho));
   const faturasCents = toCents(Number(saldo.faturasFechadas) + Number(saldo.faturaAberta));
 
-  const [parcelasRows, cartoes, pendentesRows, estornosCartaoRows, estornosRows] = await Promise.all([
+  const [parcelasRows, cartoes, pendentesRows, estornosCartaoRows, estornosRows, bensRows] = await Promise.all([
     sql`
       SELECT t.id, t.description, t.amount_cents, t.date, t.paid_at,
              t.installment_group_id, t.installment_number,
@@ -4620,6 +4712,13 @@ export async function patrimonioDaCasa(householdId: string, saldoPronto?: Row): 
       SELECT amount_cents, estorno_of_id FROM transactions t
       JOIN accounts a ON a.id = t.account_id
       WHERE a.household_id = ${householdId} AND t.type = 'estorno' AND t.estorno_of_id IS NOT NULL
+    `,
+    // Bens (0052): valor atual vira ativo, saldo devedor vira passivo.
+    // A parcela mensal do financiamento ja esta nos pendentes/faturas
+    // como despesa do mes - nao soma de novo aqui.
+    sql`
+      SELECT id, name, kind, value_cents, debt_cents
+      FROM assets WHERE household_id = ${householdId}
     `,
   ]);
 
@@ -4711,6 +4810,13 @@ export async function patrimonioDaCasa(householdId: string, saldoPronto?: Row): 
       parcelaCents: g.parcelaCents,
       parcelasRestantes: g.restantes,
       saldoDevedorCents: g.saldoCents,
+    })),
+    bens: bensRows.map((b) => ({
+      id: b.id as string,
+      nome: String(b.name),
+      tipo: String(b.kind),
+      valorCents: Number(b.value_cents),
+      saldoDevedorCents: b.debt_cents == null ? null : Number(b.debt_cents),
     })),
     contasFixas: [
       ...(pendentesNaoParceladosCents > 0

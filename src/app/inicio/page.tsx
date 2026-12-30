@@ -668,6 +668,13 @@ function Patrimonio({ patrimonio }: { patrimonio?: Dados["patrimonio"] }) {
       </button>
       {aberto && (
         <div className="mt-3 space-y-3 border-t border-pine/10 pt-3 text-sm">
+          <p className="text-xs text-sage">
+            Apartamento e carro entram aqui pelo cadastro de{" "}
+            <Link href="/bens" className="font-semibold text-honey-deep underline">
+              Bens
+            </Link>
+            .
+          </p>
           {lados.map((lado) => (
             <div key={lado.titulo}>
               <p className="text-xs font-semibold uppercase tracking-wider text-sage">

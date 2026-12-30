@@ -21,6 +21,7 @@ export type NomeIconeNav =
   | "dividir"
   | "limites"
   | "metas"
+  | "bens"
   | "casaPessoas"
   | "categorias"
   | "importar"
@@ -117,6 +118,13 @@ export const GRUPOS_MAIS: GrupoNav[] = [
     itens: [
       { href: "/limites", label: "nav.limites", desc: "nav.limitesDesc", icone: "limites" },
       { href: "/metas", label: "nav.metas", desc: "nav.metasDesc", icone: "metas" },
+      {
+        href: "/bens",
+        label: "nav.bens",
+        desc: "nav.bensDesc",
+        icone: "bens",
+        busca: "bem bens patrimonio apartamento imovel casa carro veiculo financiamento saldo devedor asset property house car",
+      },
     ],
   },
   {
